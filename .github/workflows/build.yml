@@ -19,14 +19,15 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install NDK and CMake
-        run: sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
 
       - name: Fetch OpenCV
-        run: ./scripts/fetch-opencv.sh
+        run: |
+          chmod +x scripts/fetch-opencv.sh
+          ./scripts/fetch-opencv.sh
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
