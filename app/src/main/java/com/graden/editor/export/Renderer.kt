@@ -431,6 +431,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
     val previewH: Int = (320f * outH / outW).toInt().coerceAtLeast(2) / 2 * 2
 
     private var gradeProg = 0
+    private var plainProg = 0
     private val looks = com.graden.editor.GradeTextures()
     private var copyProg = 0
     private var fillProg = 0
@@ -1004,6 +1005,35 @@ class Compositor(private val context: Context, private val project: ExportProjec
             cx + tx - (cr * sx * cx - sr * sy * cy), cy + ty - (sr * sx * cx + cr * sy * cy), 1f,
         )
         GLES20.glViewport(canvas[0], outH - canvas[1] - canvas[3], canvas[2], canvas[3])
+        // Atalho: clipe sem efeito nenhum é só desenhado, sem o shader de cor
+        val semEfeito = p.clip.grade.isIdentity && look == null &&
+            project.cinema[p.clip.id] == null && project.stabs[p.clip.id] == null &&
+            project.pipes[p.clip.id]?.let { com.graden.editor.ColorPipe.isOff(it) } != false &&
+            tf.cropL == 0f && tf.cropT == 0f && tf.cropR == 0f && tf.cropB == 0f
+        if (semEfeito) {
+            if (plainProg == 0) plainProg = link(PIC_VERTEX, """
+precision highp float;
+varying vec2 vLocal;
+uniform sampler2D uSrc;
+uniform vec4 uBase;
+uniform float uAlpha;
+void main() {
+    vec2 uv = (vLocal - uBase.xy) / (uBase.zw - uBase.xy);
+    gl_FragColor = vec4(texture2D(uSrc, uv).rgb, 1.0) * uAlpha;
+}
+""")
+            GLES20.glUseProgram(plainProg)
+            fun loc(n: String) = GLES20.glGetUniformLocation(plainProg, n)
+            GLES20.glUniformMatrix3fv(loc("uM"), 1, false, m, 0)
+            GLES20.glUniform2f(loc("uCanvas"), cw, ch)
+            GLES20.glUniform4f(loc("uBase"), bx, by, bx + bw, by + bh)
+            GLES20.glUniform1f(loc("uAlpha"), alpha)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, src)
+            GLES20.glUniform1i(loc("uSrc"), 0)
+            drawQuad(plainProg)
+            return
+        }
         GLES20.glUseProgram(gradeProg)
         fun u(n: String) = GLES20.glGetUniformLocation(gradeProg, n)
         GLES20.glUniformMatrix3fv(u("uM"), 1, false, m, 0)
