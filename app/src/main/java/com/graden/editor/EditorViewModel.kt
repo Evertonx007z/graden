@@ -2129,8 +2129,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
      * any phone smooth. On, playback is the real picture in real time, dropping frames where the phone can't keep up.
      * Scrubbing still uses the light scrub proxy, and export always reads the originals either way.
      */
-    var nativePlayback by mutableStateOf(getApplication<Application>().getSharedPreferences("playback", 0).getBoolean("native", false))
+        var nativePlayback by mutableStateOf(getApplication<Application>().getSharedPreferences("playback", 0).getBoolean("native", true))
         private set
+
+    init { DeviceProfiler.editProxyEnabled = !nativePlayback }
 
     fun chooseNativePlayback(on: Boolean) {
         if (on == nativePlayback) return
