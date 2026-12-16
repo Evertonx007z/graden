@@ -544,6 +544,7 @@ class ExportEngine(
         if (out == com.graden.editor.ColorSpaces.PQ) setByteBuffer(MediaFormat.KEY_HDR_STATIC_INFO, hdrStaticInfo(project.nits))
         // Not real time: the encoder may take as long as it needs for each frame.
         setInteger(MediaFormat.KEY_PRIORITY, 1)
+        setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
     }
 
     /** Marks the file as QuickTime (brand "qt  "), as MOV files are; the boxes inside are the same. */
