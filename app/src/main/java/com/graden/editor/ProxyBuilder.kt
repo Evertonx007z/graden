@@ -380,6 +380,16 @@ class ProxyBuilder(
         pump()
     }
 
+        /** Drops every edit-proxy job, stopping the one running now if it is one. */
+    fun cancelPlay() {
+        queue.removeAll { it.kind == Kind.PLAY }
+        val j = currentJob ?: return
+        if (j.kind != Kind.PLAY) return
+        current?.cancel()
+        currentTmp?.delete()
+        next()
+    }
+    
     /** Drops every job for these files, stopping the one running now if it is theirs. */
     fun cancel(ids: Set<Int>) {
         queue.removeAll { it.asset.id in ids }
