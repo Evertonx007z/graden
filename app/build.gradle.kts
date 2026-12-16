@@ -26,7 +26,7 @@ android {
         versionCode = 11
         versionName = "0.6.0-beta"
         // MotionCam RAW decoding is native, on every phone; the software encoders only on 64-bit ARM.
-        ndk { abiFilters += if (softenc) listOf("arm64-v8a") }
+        ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild {
             cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DGRADEN_SOFTENC=" + (if (softenc) "ON" else "OFF")) }
         }
