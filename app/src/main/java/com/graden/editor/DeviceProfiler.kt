@@ -33,7 +33,9 @@ object DeviceProfiler {
      * Every video gets an edit proxy, even small H.264: what matters for smooth editing is how close each frame is to
      * a keyframe, and ordinary recordings keep them a second or more apart.
      */
-    fun needsPlayProxy(a: MediaAsset): Boolean = !a.isAudio && !a.isImage
+        @Volatile var editProxyEnabled = true
+
+    fun needsPlayProxy(a: MediaAsset): Boolean = editProxyEnabled && !a.isAudio && !a.isImage
 
     fun profile(context: Context, uri: Uri, a: MediaAsset): Result {
         val hardware = hardwareDecoderCovers(a)
