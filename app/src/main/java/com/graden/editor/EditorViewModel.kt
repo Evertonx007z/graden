@@ -2134,10 +2134,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     init { DeviceProfiler.editProxyEnabled = !nativePlayback }
 
-    fun chooseNativePlayback(on: Boolean) {
+        fun chooseNativePlayback(on: Boolean) {
         if (on == nativePlayback) return
         nativePlayback = on
         getApplication<Application>().getSharedPreferences("playback", 0).edit().putBoolean("native", on).apply()
+        DeviceProfiler.editProxyEnabled = !on
+        if (on) {
+            proxyBuilder.cancelPlay()
+            retrying = retrying.filterKeys { it.second != ProxyBuilder.Kind.PLAY }
+        } else assets.values.forEach { proxyBuilder.enqueue(it) }
         itemStamp = null // every lane's item names its source: build them again and reload the players
         syncLayers(true)
     }
