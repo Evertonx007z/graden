@@ -770,7 +770,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val playDone = !DeviceProfiler.needsPlayProxy(a) || a.id in playProxies
         return when {
             !scrubDone || !playDone -> Status("Queued", null, false)
-            else -> Status("Ready · edit proxy ${side}p", null, true)
+                        else -> Status(if (DeviceProfiler.needsPlayProxy(a)) "Ready · edit proxy ${side}p" else "Ready · scrub proxy", null, true)
         }
     }
 
