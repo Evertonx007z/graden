@@ -20,13 +20,13 @@ android {
     namespace = "com.graden.editor"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.graden.editor"
+        applicationId = "com.graden.editor.alt"
         minSdk = 29
         targetSdk = 35
         versionCode = 11
         versionName = "0.6.0-beta"
         // MotionCam RAW decoding is native, on every phone; the software encoders only on 64-bit ARM.
-        ndk { abiFilters += if (softenc) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+        ndk { abiFilters += if (softenc) listOf("arm64-v8a") }
         externalNativeBuild {
             cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DGRADEN_SOFTENC=" + (if (softenc) "ON" else "OFF")) }
         }
