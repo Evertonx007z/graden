@@ -11,7 +11,7 @@
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="Graden"
+        android:label="Graden Alt"
         android:largeHeap="true"
         android:theme="@style/AppTheme">
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
