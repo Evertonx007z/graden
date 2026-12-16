@@ -27,7 +27,7 @@ object DeviceProfiler {
      * Short side of the playback proxy for [tier]. Playback always runs from a proxy, so even a file
      * this device decodes comfortably gets one; heavier files get a smaller one.
      */
-    fun proxyShortSide(tier: Int) = if (tier == TIER_540) 432 else 540
+    fun proxyShortSide(tier: Int) = if (tier == TIER_540) 288 else 360
 
     /**
      * Every video gets an edit proxy, even small H.264: what matters for smooth editing is how close each frame is to
