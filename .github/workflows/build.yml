@@ -1,8 +1,6 @@
 name: Build Graden APK
 
 on:
-  push:
-    branches: [ "main" ]
   workflow_dispatch:
 
 jobs:
