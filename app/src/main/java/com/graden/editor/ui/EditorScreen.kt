@@ -1861,11 +1861,11 @@ internal fun HdrToggle(
  */
 @Composable
 private fun ProxyToggle(vm: EditorViewModel, k: DeckUnit) {
-    val on = !vm.nativePlayback
+    val on = vm.selectedHasProxy
     Row(
         (if (on) Modifier.raised(RoundedCornerShape(50), elevation = 2.dp) else Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF3A2A12))
             .border(1.dp, Palette.Accent.copy(alpha = 0.7f), RoundedCornerShape(50)))
-            .clickable { vm.chooseNativePlayback(on) }.padding(horizontal = k.dp(8f), vertical = k.dp(3f)),
+            .clickable { vm.toggleProxyForSelected() }.padding(horizontal = k.dp(8f), vertical = k.dp(3f)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // A small switch, so it reads as something that turns on and off.
