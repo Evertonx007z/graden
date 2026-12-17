@@ -610,6 +610,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             importSession = emptyList()
             proxies = emptyMap()
             playProxies = emptyMap()
+            proxyWanted = emptySet()
+            DeviceProfiler.wantedProxies = emptySet()
             seekables = emptyMap()
             retrying = emptyMap()
             clearDrop()
@@ -1036,7 +1038,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun proxyWidthOf(c: Clip?): Int {
         val a = c?.let { assets[it.assetId] } ?: return 0
         if (a.width <= 0 || a.height <= 0) return 0
-        if (a.isImage || nativePlayback || a.id !in playProxies) return a.width
+        if (a.isImage || !usesProxy(a) || a.id !in playProxies) return a.width
         val short = minOf(a.width, a.height)
         val ss = DeviceProfiler.proxyShortSide(a.tier)
         return if (short <= ss) a.width else a.width * ss / short
@@ -1046,7 +1048,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         colourProbes
         if (c == null) return null
         val a = assets[c.assetId] ?: return null
-        val proxy = if (native) null else if (scrub) proxies[a.id] else if (nativePlayback) null else playProxies[a.id]
+        val proxy = if (native) null else if (scrub) proxies[a.id] else if (!usesProxy(a)) null else playProxies[a.id]
         val sdrProxy = proxy != null && !proxy.endsWith("h.mp4")
         // An SDR proxy of an HDR clip was tone-mapped to Rec.709 when it was made.
         val input = if (a.isImage || (sdrProxy && a.hdr)) ColorSpaces.REC709 else ColorSpaces.inputOf(c, a)
@@ -2118,8 +2120,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (a.isAudio || a.isImage) return originalOf(a)
         // Proxy turned off: the original plays, however heavy. A fast phone (or a light clip) keeps up; a slow one drops
         // frames, but the picture is always the real one.
-        if (nativePlayback) return originalOf(a)
+                if (!usesProxy(a)) return originalOf(a)
         playProxies[a.id]?.let { return Uri.fromFile(File(it)).toString() }
+        // Proxy pedido à mão e ainda sendo feito: o original toca enquanto isso.
+        if (nativePlayback) return originalOf(a)
         proxies[a.id]?.let { return Uri.fromFile(File(it)).toString() }
         return null
     }
@@ -2129,10 +2133,45 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
      * any phone smooth. On, playback is the real picture in real time, dropping frames where the phone can't keep up.
      * Scrubbing still uses the light scrub proxy, and export always reads the originals either way.
      */
-        var nativePlayback by mutableStateOf(getApplication<Application>().getSharedPreferences("playback", 0).getBoolean("native", true))
+            var nativePlayback by mutableStateOf(true)
         private set
 
     init { DeviceProfiler.editProxyEnabled = !nativePlayback }
+
+    /** Arquivos cujo proxy de edição foi pedido com o botão Proxy (do clipe selecionado na hora). */
+    var proxyWanted by mutableStateOf<Set<Int>>(emptySet())
+        private set
+
+    /** Se a reprodução de [a] lê o proxy de edição: sempre com proxy para todos, senão só nos arquivos pedidos. */
+    private fun usesProxy(a: MediaAsset) = !nativePlayback || a.id in proxyWanted
+
+    /** O arquivo do clipe selecionado, se for vídeo (fotos e sons nunca têm proxy de edição). */
+    val selectedVideoAsset: MediaAsset?
+        get() = selectedClipId?.let(::locate)?.clip?.let { assets[it.assetId] }?.takeIf { !it.isAudio && !it.isImage }
+
+    /** O arquivo do clipe selecionado está com o proxy ligado. */
+    val selectedHasProxy: Boolean get() = selectedVideoAsset?.let { it.id in proxyWanted } == true
+
+    /** Botão Proxy: cria o proxy de edição só do arquivo do clipe selecionado, ou tira de novo. */
+    fun toggleProxyForSelected() {
+        val a = selectedVideoAsset
+        if (a == null) { tell("Select a video clip first"); return }
+        if (a.id in proxyWanted) {
+            proxyWanted = proxyWanted - a.id
+            DeviceProfiler.wantedProxies = proxyWanted
+            // Para o proxy de edição se ainda estiver sendo feito; o proxy leve de scrub volta para a fila.
+            proxyBuilder.cancel(setOf(a.id))
+            proxyBuilder.enqueue(a)
+            tell("Edit proxy off for ${a.name}")
+        } else {
+            proxyWanted = proxyWanted + a.id
+            DeviceProfiler.wantedProxies = proxyWanted
+            proxyBuilder.enqueue(a)
+            tell("Making the edit proxy for ${a.name}…")
+        }
+        itemStamp = null
+        syncLayers(true)
+    }
 
         fun chooseNativePlayback(on: Boolean) {
         if (on == nativePlayback) return
