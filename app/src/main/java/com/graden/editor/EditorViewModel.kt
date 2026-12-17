@@ -617,6 +617,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             clearDrop()
             fxTarget = null
             assets = if (black != null) withBlack(loaded.assets, black) else loaded.assets
+            loadWanted(id)
             probeColours()
             assets.values.forEach {
                 proxyBuilder.enqueue(it)
@@ -2162,13 +2163,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             // Para o proxy de edição se ainda estiver sendo feito; o proxy leve de scrub volta para a fila.
             proxyBuilder.cancel(setOf(a.id))
             proxyBuilder.enqueue(a)
-            tell("Edit proxy off for ${a.name}")
         } else {
             proxyWanted = proxyWanted + a.id
             DeviceProfiler.wantedProxies = proxyWanted
             proxyBuilder.enqueue(a)
-            tell("Making the edit proxy for ${a.name}…")
         }
+        saveWanted()
         itemStamp = null
         syncLayers(true)
     }
@@ -2196,7 +2196,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         get() {
             optimizingHere?.let { (_, pct) -> return Source.OPTIMIZING to ("Optimizing" + (pct?.let { " $it%" } ?: "")) }
             if (scrubbing && showProxy) return Source.SCRUB to "Scrub proxy"
-            if (nativePlayback && !scrubbing) return Source.NATIVE to (if (isPlaying) "Native · live" else "Native")
+            val here = currentAsset
+            val onProxy = here != null && usesProxy(here) && here.id in playProxies
+            if (nativePlayback && !scrubbing && !onProxy) return Source.NATIVE to (if (isPlaying) "Native · live" else "Native")
             if (isPlaying || scrubbing) return Source.EDIT to "Edit proxy"
             // At rest: how many of the video pictures on screen are already the originals' own frames.
             var visible = 0
@@ -2219,11 +2221,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** The clip on screen at the playhead is still waiting for its edit proxy: (asset name, percent or null). */
     val optimizingHere: Pair<String, Int?>?
         get() {
-            if (nativePlayback) return null // the original plays: nothing to wait for
             for (t in tracks) if (t.pictures && t.id !in hiddenTracks) {
                 val c = t.clipAt(playheadUs) ?: continue
                 val a = assets[c.assetId] ?: continue
-                if (a.isAudio || a.isImage || a.id in playProxies) continue
+                if (a.isAudio || a.isImage || a.id in playProxies || !usesProxy(a)) continue
                 return a.name to (if (jobAssetId == a.id && jobKind == ProxyBuilder.Kind.PLAY) jobPercent else null)
             }
             return null
