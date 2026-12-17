@@ -35,7 +35,10 @@ object DeviceProfiler {
      */
         @Volatile var editProxyEnabled = true
 
-    fun needsPlayProxy(a: MediaAsset): Boolean = editProxyEnabled && !a.isAudio && !a.isImage
+        /** Arquivos cujo proxy de edição foi pedido à mão (botão Proxy). */
+    @Volatile var wantedProxies: Set<Int> = emptySet()
+
+    fun needsPlayProxy(a: MediaAsset): Boolean = (editProxyEnabled || a.id in wantedProxies) && !a.isAudio && !a.isImage
 
     fun profile(context: Context, uri: Uri, a: MediaAsset): Result {
         val hardware = hardwareDecoderCovers(a)
