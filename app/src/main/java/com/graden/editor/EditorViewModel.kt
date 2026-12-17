@@ -2153,6 +2153,20 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** O arquivo do clipe selecionado está com o proxy ligado. */
     val selectedHasProxy: Boolean get() = selectedVideoAsset?.let { it.id in proxyWanted } == true
 
+        /** Guarda no aparelho quais arquivos deste projeto estão com o proxy ligado. */
+    private fun saveWanted() {
+        val pid = projectId ?: return
+        val uris = proxyWanted.mapNotNull { assets[it]?.uri }.toSet()
+        getApplication<Application>().getSharedPreferences("proxywanted", 0).edit().putStringSet(pid, uris).apply()
+    }
+
+    /** Liga de novo os proxies que estavam ligados quando o projeto foi fechado. */
+    private fun loadWanted(pid: String) {
+        val uris = getApplication<Application>().getSharedPreferences("proxywanted", 0).getStringSet(pid, null) ?: emptySet()
+        proxyWanted = assets.values.filter { it.uri in uris && !it.isAudio && !it.isImage }.map { it.id }.toSet()
+        DeviceProfiler.wantedProxies = proxyWanted
+    }
+
     /** Botão Proxy: cria o proxy de edição só do arquivo do clipe selecionado, ou tira de novo. */
     fun toggleProxyForSelected() {
         val a = selectedVideoAsset
