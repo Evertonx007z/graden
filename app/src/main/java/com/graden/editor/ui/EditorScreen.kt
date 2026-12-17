@@ -1101,7 +1101,7 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
                             InfoRow("Sound", if (a.hasAudio) "Yes" else "None")
                             InfoRow(
                                 "Showing",
-                                if (a.id in vm.playProxies && !vm.stillVisible && !vm.nativePlayback) "${DeviceProfiler.proxyShortSide(a.tier)}p proxy" else "Original",
+                                if (a.id in vm.playProxies && !vm.stillVisible && (!vm.nativePlayback || a.id in vm.proxyWanted)) "${DeviceProfiler.proxyShortSide(a.tier)}p proxy" else "Original",
                             )
                         }
                     }
