@@ -27,7 +27,7 @@ class ProjectStore(private val dir: File) {
     private val backup = File(dir, "project.json.bak")
 
     @Synchronized
-    fun save(assets: Collection<MediaAsset>, tracks: List<Track>, ui: UiState, meta: ProjectMeta) {
+    fun save(assets: Collection<MediaAsset>, tracks: List<Track>, ui: UiState, meta: ProjectMeta, folders: List<MediaFolder> = emptyList()) {
         dir.mkdirs()
         val root = JSONObject()
         root.put("meta", meta.toJson())
@@ -42,8 +42,10 @@ class ProjectStore(private val dir: File) {
                     .apply { if (a.hlg) put("hlg", true) }
                     .apply { if (a.isRaw) put("raw", a.raw).put("rawCal", a.rawCal).put("rawHalf", a.rawHalf).put("rawShade", a.rawShading).putOpt("rawDev", a.rawDev) }
                     .apply { if (a.bytes > 0) put("bytes", a.bytes); if (a.dateMs > 0) put("date", a.dateMs) }
+                    .apply { a.folderId?.let { put("folder", it) } }
             )
         })
+        root.put("folders", JSONArray().apply { for (f in folders) put(JSONObject().put("id", f.id).put("name", f.name)) })
         root.put("tracks", JSONArray().apply {
             for (t in tracks) put(JSONObject().put("id", t.id).put("video", t.video).put("name", t.name).put("clips", clipsJson(t.clips)).apply { if (t.captions) put("cap", true) })
         })
@@ -176,7 +178,7 @@ class ProjectStore(private val dir: File) {
         return steps("undo") to steps("redo")
     }
 
-    class Loaded(val assets: Map<Int, MediaAsset>, val tracks: List<Track>, val ui: UiState, val meta: ProjectMeta)
+    class Loaded(val assets: Map<Int, MediaAsset>, val tracks: List<Track>, val ui: UiState, val meta: ProjectMeta, val folders: List<MediaFolder> = emptyList())
 
     /** The project, or the backup if the project cannot be read. */
     fun load(): Loaded? = read(file) ?: read(backup)
@@ -196,6 +198,7 @@ class ProjectStore(private val dir: File) {
                     o.optInt("revOf", -1), o.optLong("revIn", 0L), o.optLong("revOut", 0L),
                     o.optString("raw").ifEmpty { null }, o.optString("rawCal").ifEmpty { null }, o.optBoolean("rawHalf"), o.optBoolean("rawShade", true), o.optBoolean("fr"), o.optBoolean("hlg"),
                     o.optString("rawDev").ifEmpty { null }, o.optLong("bytes"), o.optLong("date"),
+                    folderId = o.optString("folder").ifEmpty { null },
                 )
             }
             fun clips(ca: JSONArray) = readClips(ca).filter { it.assetId in assets || it.isCaption }
@@ -222,7 +225,12 @@ class ProjectStore(private val dir: File) {
                 u.optJSONArray("markers")?.let { a -> (0 until a.length()).map { a.getLong(it) }.sorted() } ?: emptyList(),
             )
             val meta = ProjectMeta.fromJson(root.optJSONObject("meta"), ProjectMeta.defaultName(from.lastModified()), from.lastModified())
-            Loaded(assets, ordered, ui, meta)
+            val fa = root.optJSONArray("folders")
+            val folders = if (fa == null) emptyList() else (0 until fa.length()).map { fa.getJSONObject(it) }.map { MediaFolder(it.getString("id"), it.getString("name")) }
+            // A file whose folder is gone goes back to Root.
+            val folderIds = folders.map { it.id }.toSet()
+            val filed = assets.mapValues { (_, a) -> val fid = a.folderId; if (fid != null && fid !in folderIds) a.copy(folderId = null) else a }
+            Loaded(filed, ordered, ui, meta, folders)
         } catch (e: Exception) {
             null
         }

@@ -1,5 +1,8 @@
 package com.graden.editor
 
+/** A folder of the media box. Files are filed into it by [MediaAsset.folderId]; it is only for tidiness, the timeline never sees it. */
+data class MediaFolder(val id: String, val name: String)
+
 /** A source file on the device. All times are microseconds. */
 data class MediaAsset(
     val id: Int,
@@ -39,6 +42,8 @@ data class MediaAsset(
     /** The file's size (bytes) and when it was made (ms since 1970), for sorting the media box; 0 unknown. */
     val bytes: Long = 0L,
     val dateMs: Long = 0L,
+    /** The media box folder it is filed in ([MediaFolder.id]); null: in no folder (Root). */
+    val folderId: String? = null,
 ) {
     val isGif: Boolean get() = mime == "image/gif"
     val developOptions: DevelopOptions get() = DevelopOptions.of(rawDev, rawHalf, rawShading)
