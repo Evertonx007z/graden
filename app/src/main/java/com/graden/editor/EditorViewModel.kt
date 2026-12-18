@@ -621,6 +621,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             fxTarget = null
             assets = if (black != null) withBlack(loaded.assets, black) else loaded.assets
             folders = loaded.folders
+            stopSelecting()
             mediaFolder = FOLDER_ALL
             loadWanted(id)
             probeColours()
@@ -856,6 +857,31 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         private set
     /** What the media box shows: [FOLDER_ALL], [FOLDER_ROOT] (files in no folder) or a folder's id. */
     var mediaFolder by mutableStateOf(FOLDER_ALL)
+
+    /** The media box as a grid of tiles (false) or a list of rows (true); kept for next time. */
+    var mediaList by mutableStateOf(app.getSharedPreferences("media", 0).getBoolean("list", false))
+        private set
+    fun chooseMediaList(v: Boolean) { mediaList = v; getApplication<Application>().getSharedPreferences("media", 0).edit().putBoolean("list", v).apply() }
+
+    /** Selection mode: files ticked to be moved to a folder or removed together. */
+    var selecting by mutableStateOf(false)
+        private set
+    private var mediaSelected by mutableStateOf<Set<Int>>(emptySet())
+    /** The ticked files that still exist. */
+    val picked: Set<Int> get() = mediaSelected.filterTo(HashSet()) { it in assets }
+    fun startSelecting() { selecting = true; mediaSelected = emptySet() }
+    fun stopSelecting() { selecting = false; mediaSelected = emptySet() }
+    fun toggleSelected(id: Int) { mediaSelected = if (id in mediaSelected) mediaSelected - id else mediaSelected + id }
+    fun selectOnly(ids: Set<Int>) { mediaSelected = ids }
+
+    /** Removes the ticked files from the project, with their clips. */
+    fun removeSelected() {
+        val ids = picked.filter { id -> assets[id]?.let { !isBuiltIn(it) } == true }.toSet()
+        stopSelecting()
+        if (ids.isEmpty()) return
+        dropAssets(ids)
+        tell(if (ids.size == 1) "1 file removed" else "${ids.size} files removed")
+    }
 
     /** Whether [a] is in the folder the media box shows. */
     fun inMediaFolder(a: MediaAsset): Boolean = when (mediaFolder) {

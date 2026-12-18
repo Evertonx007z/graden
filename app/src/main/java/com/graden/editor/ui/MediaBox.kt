@@ -94,6 +94,7 @@ fun MediaWindow(
     val shown = docked || (vm.mediaBoxOpen && !dragging)
     val p by animateFloatAsState(if (shown) 1f else 0f, spring(dampingRatio = 0.86f, stiffness = 420f), label = "media sheet")
     androidx.compose.runtime.LaunchedEffect(vm.mediaBoxOpen, docked) { if (vm.mediaBoxOpen || docked) vm.loadOtherMedia() }
+    androidx.compose.runtime.LaunchedEffect(vm.mediaBoxOpen) { if (!vm.mediaBoxOpen && !docked) vm.stopSelecting() }
     // Stay composed during a drag even though invisible: the drag gesture lives in a card of this sheet.
     if (p < 0.004f && !shown && !dragging) return
     // Reversed copies belong to the clips that use them, not to the pool.
@@ -111,6 +112,7 @@ fun MediaWindow(
     // tablet), the usual tiles with their names.
     var narrow by remember { mutableStateOf(true) }
     val dense = docked && narrow
+    val picked = vm.picked
     val dens = androidx.compose.ui.platform.LocalDensity.current
     Box(Modifier.fillMaxSize().onSizeChanged { narrow = with(dens) { it.width.toDp() } < 380.dp }) {
         if (shown && !docked) Box(
@@ -187,10 +189,11 @@ fun MediaWindow(
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Kit.Hair))
             if (tab != "Text") FolderBar(vm)
+            if (tab != "Text" && vm.selecting) SelectionBar(vm, assets.filter { !vm.isBuiltIn(it) })
             if (tab == "Text") TextSection(vm, onTextDragStart, onDrag, onDragEnd)
             else LazyVerticalGrid(
                 // About three across on a phone; fewer in a narrow docked column, more in a wide one.
-                GridCells.Adaptive(if (dense) 52.dp else if (docked) 96.dp else 88.dp), Modifier.fillMaxSize(),
+                (if (vm.mediaList) GridCells.Fixed(1) else GridCells.Adaptive(if (dense) 52.dp else if (docked) 96.dp else 88.dp)), Modifier.fillMaxSize(),
                 contentPadding = if (docked) PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp) else PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (docked) 5.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(if (docked) 5.dp else 14.dp),
             ) {
@@ -198,10 +201,11 @@ fun MediaWindow(
                     Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         val n = assets.count { !vm.isBuiltIn(it) }
                         Text(if (n == 1) "1 file" else "$n files", color = Kit.Dim, fontSize = if (docked) 11.sp else 13.sp, modifier = Modifier.weight(1f))
+                        MediaTools(vm)
                         SortMenu(vm)
                     }
                 }
-                if (tab == "All") items(vm.importQueue, key = { "q" + it.key }) { q ->
+                if (tab == "All" && !vm.mediaList) items(vm.importQueue, key = { "q" + it.key }) { q ->
                     Column {
                         Box(Tile.clickable(enabled = q.failed) { vm.dismissFailed(q.key) }, contentAlignment = Alignment.Center) {
                             if (q.failed) Icon(Lucide.Ban, null, tint = Kit.Bad)
@@ -218,7 +222,16 @@ fun MediaWindow(
                         if (pool.isEmpty()) onImport else null,
                     )
                 }
-                items(assets, key = { it.id }) { a -> androidx.compose.runtime.CompositionLocalProvider(LocalCompact provides dense) { AssetCard(vm, a, null, onDragStart, onDrag, onDragEnd) } }
+                items(assets, key = { it.id }) { a ->
+                    androidx.compose.runtime.CompositionLocalProvider(LocalCompact provides (dense && !vm.mediaList)) {
+                        // Selecting: a tap ticks, and holding does not start a drag to the timeline.
+                        val off = vm.selecting
+                        AssetCard(
+                            vm, a, null, if (off) NoStart else onDragStart, if (off) NoDrag else onDrag, if (off) NoEnd else onDragEnd,
+                            list = vm.mediaList, selecting = off && !vm.isBuiltIn(a), checked = a.id in picked, onToggle = { vm.toggleSelected(a.id) },
+                        )
+                    }
+                }
                 if (others.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Column(Modifier.padding(top = 18.dp)) {
@@ -227,7 +240,7 @@ fun MediaWindow(
                             Text("Drag one in to use it here too", color = Kit.Dim, fontSize = 12.sp)
                         }
                     }
-                    items(others, key = { "o" + it.first + it.second.uri }) { (from, a) -> androidx.compose.runtime.CompositionLocalProvider(LocalCompact provides dense) { AssetCard(vm, a, from, onDragStart, onDrag, onDragEnd) } }
+                    items(others, key = { "o" + it.first + it.second.uri }) { (from, a) -> androidx.compose.runtime.CompositionLocalProvider(LocalCompact provides (dense && !vm.mediaList)) { AssetCard(vm, a, from, onDragStart, onDrag, onDragEnd, list = vm.mediaList) } }
                 }
             }
         }
@@ -365,6 +378,10 @@ private fun AssetCard(
     onDragStart: (MediaAsset, Offset) -> Unit,
     onDrag: (Offset) -> Unit,
     onDragEnd: () -> Unit,
+    list: Boolean = false,
+    selecting: Boolean = false,
+    checked: Boolean = false,
+    onToggle: () -> Unit = {},
 ) {
     val start by rememberUpdatedState(onDragStart)
     val drag by rememberUpdatedState(onDrag)
@@ -375,7 +392,8 @@ private fun AssetCard(
     var moving by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val status = if (from == null) vm.statusOf(a) else null
-    Column(
+    CardSlot(
+        list,
         Modifier
             .onGloballyPositioned { origin = it.positionInRoot() }
             .pointerInput(a.id, from) {
@@ -392,10 +410,10 @@ private fun AssetCard(
                     onDragCancel = { end() },
                 )
             }
-            .clickable { menu = true }
+            .clickable { if (selecting) onToggle() else menu = true }
     ) {
         val small = LocalCompact.current
-        Box(if (small) SmallTile else Tile) {
+        Box(if (list) ListTile else if (small) SmallTile else Tile) {
             if (a.isAudio) Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF1C3D32), Color(0xFF11211C)))), contentAlignment = Alignment.Center) {
                 Icon(Lucide.Music, null, tint = Palette.AudioLabel, modifier = Modifier.size(if (small) 16.dp else 28.dp))
             } else {
@@ -418,6 +436,14 @@ private fun AssetCard(
                 )
             }
             if (!a.isImage) Tag(clipLength(a.durationUs), Modifier.align(Alignment.BottomEnd).padding(if (small) 2.dp else 6.dp), mono = true, small = small)
+            if (selecting) {
+                if (checked) Box(Modifier.fillMaxSize().background(Kit.Accent.copy(alpha = 0.22f)).border(2.dp, Kit.Accent, if (small) SmallTileShape else TileShape))
+                Box(
+                    Modifier.align(Alignment.TopStart).padding(if (small) 3.dp else 6.dp).size(if (small) 16.dp else 20.dp).clip(CircleShape)
+                        .background(if (checked) Kit.Accent else Color(0x99000000)).border(1.5.dp, if (checked) Kit.Accent else Color.White, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) { if (checked) Icon(Lucide.Check, null, tint = Kit.Ink, modifier = Modifier.size(if (small) 10.dp else 13.dp)) }
+            }
             if (status?.percent != null) Box(
                 Modifier.align(Alignment.BottomStart).fillMaxWidth(status.percent / 100f).height(3.dp).background(Kit.Accent)
             )
@@ -448,7 +474,7 @@ private fun AssetCard(
             }
         }
         // Docked, the tiles stand alone (the name is in the tap menu), so many more fit for quick dragging.
-        if (!LocalCompact.current) {
+        if (list || !LocalCompact.current) InfoSlot(list) {
             Label(a.name)
             Text(
                 if (from != null) "From $from" else if (status != null && !status.ready) status.text
@@ -754,6 +780,133 @@ private fun FolderPicker(vm: EditorViewModel, a: MediaAsset, onDone: () -> Unit)
             Column {
                 row("Root (no folder)", a.folderId == null, null)
                 for (f in vm.folders) row(f.name, a.folderId == f.id, f.id)
+                if (vm.folders.isEmpty()) Text("No folders yet. Make one with \u201c+ Folder\u201d.", color = Kit.Dim, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            }
+        },
+        confirmButton = {
+            Text("Cancel", color = Palette.Text, fontSize = 14.sp,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onDone).padding(horizontal = 14.dp, vertical = 10.dp))
+        },
+    )
+}
+
+private val ListTile = Modifier.width(72.dp).aspectRatio(1.6f).clip(SmallTileShape).background(Color(0xFF0B0B0E)).border(1.dp, Color(0xFF26282F), SmallTileShape)
+private val NoStart: (MediaAsset, Offset) -> Unit = { _, _ -> }
+private val NoDrag: (Offset) -> Unit = {}
+private val NoEnd: () -> Unit = {}
+
+/** A file's card: a column (tile, then name and details) in the grid, a row (small picture, then name and details) in the list. */
+@Composable
+private fun CardSlot(list: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+    if (list) Row(modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) { content() }
+    else Column(modifier) { content() }
+}
+
+@Composable
+private fun InfoSlot(list: Boolean, content: @Composable () -> Unit) {
+    if (list) Column(Modifier.padding(start = 12.dp, end = 4.dp)) { content() } else content()
+}
+
+/** Select, and the grid / list switch, in the line of the file count (the icon shows what a tap switches to). */
+@Composable
+private fun MediaTools(vm: EditorViewModel) {
+    val on = vm.selecting
+    Text(
+        if (on) "Cancel" else "Select", color = if (on) Kit.Accent else Kit.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+        modifier = Modifier.clip(CircleShape).clickable { if (on) vm.stopSelecting() else vm.startSelecting() }.padding(horizontal = 10.dp, vertical = 6.dp),
+    )
+    Box(Modifier.size(32.dp).clip(CircleShape).clickable { vm.chooseMediaList(!vm.mediaList) }, contentAlignment = Alignment.Center) {
+        ViewIcon(showList = !vm.mediaList, tint = Kit.Dim)
+    }
+}
+
+/** A tiny drawn icon: four squares (grid) or three lines (list). */
+@Composable
+private fun ViewIcon(showList: Boolean, tint: Color) {
+    androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
+        val r = androidx.compose.ui.geometry.CornerRadius(1.5.dp.toPx())
+        if (showList) {
+            val h = size.height * 0.16f
+            for (i in 0..2) {
+                val y = size.height * (0.2f + 0.3f * i) - h / 2
+                drawRoundRect(color = tint, topLeft = androidx.compose.ui.geometry.Offset(0f, y), size = androidx.compose.ui.geometry.Size(size.width * 0.18f, h), cornerRadius = r)
+                drawRoundRect(color = tint, topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.3f, y), size = androidx.compose.ui.geometry.Size(size.width * 0.7f, h), cornerRadius = r)
+            }
+        } else {
+            val s = size.width * 0.44f
+            for (i in 0..1) for (j in 0..1) drawRoundRect(
+                color = tint, topLeft = androidx.compose.ui.geometry.Offset(i * (size.width - s), j * (size.height - s)),
+                size = androidx.compose.ui.geometry.Size(s, s), cornerRadius = r,
+            )
+        }
+    }
+}
+
+/** The bar while files are being ticked: how many, All / None, Move, Delete and Done. Stays put while the files scroll. */
+@Composable
+private fun SelectionBar(vm: EditorViewModel, visible: List<MediaAsset>) {
+    var moving by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    val picked = vm.picked
+    val allOn = visible.isNotEmpty() && visible.all { it.id in picked }
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(shape).background(Kit.Raised).border(1.dp, Kit.Accent.copy(alpha = 0.6f), shape)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(if (picked.isEmpty()) "Tap files to select them" else "${picked.size} selected", color = Kit.Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            BarAction(if (allOn) "None" else "All", null, Kit.Text) { vm.selectOnly(if (allOn) emptySet() else visible.map { it.id }.toSet()) }
+            if (picked.isNotEmpty()) {
+                BarAction("Move", Lucide.Folder, Kit.Text) { moving = true }
+                BarAction("Delete", Lucide.Trash, Kit.Bad) { confirm = true }
+            }
+            BarAction("Done", null, Kit.Accent) { vm.stopSelecting() }
+        }
+    }
+    if (moving) MoveManyDialog(vm, picked) { moving = false }
+    if (confirm) {
+        val used = picked.sumOf { id -> vm.assets[id]?.let { vm.clipsUsing(it) } ?: 0 }
+        Confirm(
+            title = if (picked.size == 1) "Remove 1 file?" else "Remove ${picked.size} files?",
+            text = if (used > 0) "They are used by $used clip${if (used == 1) "" else "s"} on the timeline. Those will be removed too, and this can't be undone."
+            else "They are removed from this project. The files on your phone are not touched.",
+            yes = "Remove", no = "Keep",
+            onYes = { confirm = false; vm.removeSelected() }, onNo = { confirm = false },
+        )
+    }
+}
+
+@Composable
+private fun BarAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector?, color: Color, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(10.dp)).background(Kit.Group).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) { Icon(icon, null, tint = color, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(5.dp)) }
+        Text(label, color = color, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+/** Where to file all the ticked files: Root or one of the folders. */
+@Composable
+private fun MoveManyDialog(vm: EditorViewModel, ids: Set<Int>, onDone: () -> Unit) {
+    @Composable fun row(label: String, target: String?) = Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { vm.moveToFolder(ids, target); vm.stopSelecting(); onDone() }.padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Lucide.Folder, null, tint = if (target == null) Kit.Dim else Kit.Accent, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(label, color = Kit.Text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDone,
+        containerColor = Kit.Raised,
+        title = { Text(if (ids.size == 1) "Move 1 file" else "Move ${ids.size} files", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column {
+                row("Root (no folder)", null)
+                for (f in vm.folders) row(f.name, f.id)
                 if (vm.folders.isEmpty()) Text("No folders yet. Make one with \u201c+ Folder\u201d.", color = Kit.Dim, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
             }
         },
