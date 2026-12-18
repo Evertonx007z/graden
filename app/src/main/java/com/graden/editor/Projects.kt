@@ -223,7 +223,7 @@ class Projects(private val context: Context) {
         }
         stage.deleteRecursively()
         val meta = l.meta.copy(created = System.currentTimeMillis())
-        st.save(assets.values, l.tracks, l.ui, meta)
+        st.save(assets.values, l.tracks, l.ui, meta, l.folders)
         st.writeSummary(meta, l.tracks, assets)
         return nid
     }
@@ -232,7 +232,7 @@ class Projects(private val context: Context) {
     fun rename(id: String, name: String) {
         val st = store(id)
         val l = st.load() ?: return
-        st.save(l.assets.values, l.tracks, l.ui, l.meta.copy(name = name))
+        st.save(l.assets.values, l.tracks, l.ui, l.meta.copy(name = name), l.folders)
         st.writeSummary(l.meta.copy(name = name), l.tracks, l.assets)
     }
 
@@ -246,7 +246,7 @@ class Projects(private val context: Context) {
         val st = store(nid)
         val l = st.load() ?: return nid
         val m = l.meta.copy(name = name, created = System.currentTimeMillis())
-        st.save(l.assets.values, l.tracks, l.ui, m)
+        st.save(l.assets.values, l.tracks, l.ui, m, l.folders)
         st.writeSummary(m, l.tracks, l.assets)
         return nid
     }
