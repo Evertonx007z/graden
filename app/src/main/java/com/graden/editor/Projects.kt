@@ -134,12 +134,35 @@ class Projects(private val context: Context) {
 
     private fun prefixOf(a: MediaAsset) = "${a.uri.hashCode().toUInt()}_${a.durationUs}"
 
+    /** O quadro preto interno (files/black.png), criado se ainda não existir. */
+    private fun ensureBlack(): String {
+        val f = File(context.filesDir, "black.png")
+        if (!f.exists()) {
+            val b = android.graphics.Bitmap.createBitmap(320, 180, android.graphics.Bitmap.Config.ARGB_8888)
+            b.eraseColor(android.graphics.Color.BLACK)
+            f.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        return android.net.Uri.fromFile(f).toString()
+    }
+
+    /** Asset gerado pelo próprio app (o "Black"): é recriado em vez de copiado. */
+    private fun isBlackLike(a: MediaAsset): Boolean =
+        android.net.Uri.parse(a.uri).path?.endsWith("/files/black.png") == true ||
+            (a.name == "Black" && a.mime == "image/png" && a.width == 320 && a.height == 180 && a.bytes in 0..4000)
+
+    /** O arquivo desse uri abre neste aparelho? (vale no mesmo aparelho; em outro, dá false) */
+    private fun canOpen(uri: String): Boolean = runCatching {
+        val u = android.net.Uri.parse(uri)
+        if (u.scheme == "file") File(u.path!!).exists()
+        else context.contentResolver.openAssetFileDescriptor(u, "r")?.use { true } ?: false
+    }.getOrDefault(false)
+
     /**
      * Writes project [id] as a .graden file: a zip, stored without compression, holding the project folder, every
      * original media file it uses, and the caches made from them (proxies, waveforms, stabilisation, reversed copies),
      * so it opens on another phone ready to edit. [progress] gets 0..1.
      */
-    fun exportBundle(id: String, out: java.io.OutputStream, progress: (Float) -> Unit = {}) {
+    fun exportBundle(id: String, out: java.io.OutputStream, includeMedia: Boolean = true, progress: (Float) -> Unit = {}) {
         val dir = File(root, id)
         val loaded = store(id).load() ?: error("Project can't be read")
         val zip = java.util.zip.ZipOutputStream(out.buffered(1 shl 16))
@@ -154,27 +177,41 @@ class Projects(private val context: Context) {
             zip.closeEntry()
         }
         fun putFile(name: String, f: File) = put(name, f.length(), { f.inputStream() }, { f.inputStream() })
-        dir.walkTopDown().filter { it.isFile }.forEach { putFile("project/" + it.relativeTo(dir).path, it) }
+        if (includeMedia) {
+            dir.walkTopDown().filter { it.isFile }.forEach { putFile("project/" + it.relativeTo(dir).path, it) }
+        } else {
+            // Leve: só a edição. Sem history.json, .bak e summary.json (o import regera o summary).
+            val pj = File(dir, "project.json").takeIf { it.exists() } ?: File(dir, "project.json.bak")
+            putFile("project/project.json", pj)
+        }
         val manifest = org.json.JSONArray()
         val assets = loaded.assets.values.toList()
         assets.forEachIndexed { i, a ->
             val ext = a.name.substringAfterLast('.', "").takeIf { it.length in 1..5 } ?: "bin"
             val name = "media/${a.id}.$ext"
             val uri = android.net.Uri.parse(a.uri)
-            val ok = runCatching {
+            val ok = includeMedia && runCatching {
                 val size = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }?.takeIf { it >= 0 }
                     ?: context.contentResolver.openInputStream(uri)!!.use { s -> var t = 0L; while (true) { val n = s.read(buf); if (n < 0) break; t += n }; t }
                 put(name, size, { context.contentResolver.openInputStream(uri)!! }, { context.contentResolver.openInputStream(uri)!! })
             }.isSuccess
-            manifest.put(org.json.JSONObject().put("id", a.id).put("uri", a.uri).put("prefix", prefixOf(a)).put("media", if (ok) name else null))
+            manifest.put(
+                org.json.JSONObject().put("id", a.id).put("uri", a.uri).put("prefix", prefixOf(a))
+                    .put("name", a.name).put("durationUs", a.durationUs).put("width", a.width).put("height", a.height)
+                    .put("fps", a.fps.toDouble()).put("hasAudio", a.hasAudio).put("hdr", a.hdr).put("mime", a.mime)
+                    .put("bytes", a.bytes).put("date", a.dateMs).putOpt("folder", a.folderId)
+                    .put("media", if (ok) name else org.json.JSONObject.NULL)
+            )
             progress(0.9f * (i + 1) / assets.size.coerceAtLeast(1))
         }
-        // Everything made from these files, from every cache folder.
-        val prefixes = assets.map { prefixOf(it) }
-        context.filesDir.listFiles()?.filter { it.isDirectory && it.name != "projects" }?.forEach { cd ->
-            cd.listFiles()?.filter { f -> f.isFile && prefixes.any { f.name.startsWith(it) } }?.forEach { putFile("cache/${cd.name}/${it.name}", it) }
+        if (includeMedia) {
+            // Everything made from these files, from every cache folder.
+            val prefixes = assets.map { prefixOf(it) }
+            context.filesDir.listFiles()?.filter { it.isDirectory && it.name != "projects" }?.forEach { cd ->
+                cd.listFiles()?.filter { f -> f.isFile && prefixes.any { f.name.startsWith(it) } }?.forEach { putFile("cache/${cd.name}/${it.name}", it) }
+            }
         }
-        val m = org.json.JSONObject().put("graden", 1).put("name", loaded.meta.name).put("assets", manifest).toString().toByteArray()
+        val m = org.json.JSONObject().put("graden", 1).put("name", loaded.meta.name).put("light", !includeMedia).put("assets", manifest).toString().toByteArray()
         put("manifest.json", m.size.toLong(), { m.inputStream() }, { m.inputStream() })
         zip.finish(); zip.flush()
         progress(1f)
@@ -206,12 +243,20 @@ class Projects(private val context: Context) {
         manifest?.optJSONArray("assets")?.let { arr -> for (i in 0 until arr.length()) arr.getJSONObject(i).let { byId[it.getInt("id")] = it } }
         val renames = HashMap<String, String>()
         val assets = l.assets.mapValues { (aid, a) ->
-            val m = byId[aid]?.optString("media")?.takeIf { it.isNotEmpty() && it != "null" } ?: return@mapValues a
-            val f = File(media, m.removePrefix("media/"))
-            if (!f.exists()) return@mapValues a
-            val na = a.copy(uri = android.net.Uri.fromFile(f).toString())
-            renames[prefixOf(a)] = prefixOf(na)
-            na
+            val m = byId[aid]?.optString("media")?.takeIf { it.isNotEmpty() && it != "null" }
+            val f = m?.let { File(media, it.removePrefix("media/")) }?.takeIf { it.exists() }
+            when {
+                // 1) A mídia veio no pacote: igual a antes.
+                f != null -> {
+                    val na = a.copy(uri = android.net.Uri.fromFile(f).toString(), offline = false)
+                    renames[prefixOf(a)] = prefixOf(na)
+                    na
+                }
+                // 2) Asset interno (Black): recriado neste aparelho.
+                isBlackLike(a) -> a.copy(uri = ensureBlack(), offline = false)
+                // 3) Sem mídia no pacote: se o arquivo ainda abre aqui (mesmo aparelho), segue normal; senão, offline.
+                else -> a.copy(offline = !canOpen(a.uri))
+            }
         }
         // Caches back in place, renamed for the media's new home.
         stage.listFiles()?.forEach { cd ->
@@ -222,6 +267,7 @@ class Projects(private val context: Context) {
             }
         }
         stage.deleteRecursively()
+        if (media.list().isNullOrEmpty()) media.delete()
         val meta = l.meta.copy(created = System.currentTimeMillis())
         st.save(assets.values, l.tracks, l.ui, meta, l.folders)
         st.writeSummary(meta, l.tracks, assets)
@@ -311,5 +357,63 @@ object CanvasGeoMath {
         val wide = pictureAspect > w / h
         val bw = if (wide != fill) w else h * pictureAspect
         return bw to bw / pictureAspect
+    }
+}
+
+/** Arquivo escolhido pelo usuário para religar: nome, tamanho e duração lidos do próprio arquivo. */
+class RelinkCandidate(val uri: android.net.Uri, val name: String, val bytes: Long, val durationUs: Long)
+
+object Relink {
+    private const val TOL_US = 100_000L
+
+    /** Lê nome, tamanho e duração de cada arquivo. Rodar fora da thread principal. */
+    fun read(context: Context, uris: List<android.net.Uri>): List<RelinkCandidate> = uris.mapNotNull { u ->
+        runCatching {
+            var name = u.lastPathSegment ?: "file"
+            var size = 0L
+            context.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    c.getString(0)?.let { name = it }
+                    size = if (c.isNull(1)) 0L else c.getLong(1)
+                }
+            }
+            var dur = 0L
+            runCatching {
+                val r = android.media.MediaMetadataRetriever()
+                try {
+                    r.setDataSource(context, u)
+                    dur = (r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000L
+                } finally { r.release() }
+            }
+            RelinkCandidate(u, name, size, dur)
+        }.getOrNull()
+    }
+
+    /** Qual arquivo combina com cada asset offline (id do asset -> arquivo). Cada arquivo é usado uma vez. */
+    fun match(offline: Collection<MediaAsset>, files: List<RelinkCandidate>): Map<Int, RelinkCandidate> {
+        val free = files.toMutableList()
+        val out = HashMap<Int, RelinkCandidate>()
+        fun sameName(a: MediaAsset, f: RelinkCandidate) = a.name.equals(f.name, ignoreCase = true)
+        fun sameBytes(a: MediaAsset, f: RelinkCandidate) = a.bytes > 0 && a.bytes == f.bytes
+        fun sameLen(a: MediaAsset, f: RelinkCandidate) = a.isImage || f.durationUs == 0L || kotlin.math.abs(a.durationUs - f.durationUs) <= TOL_US
+        // Da regra mais forte para a mais fraca.
+        val rules = listOf<(MediaAsset, RelinkCandidate) -> Boolean>(
+            { a, f -> sameName(a, f) && sameBytes(a, f) },
+            { a, f -> sameBytes(a, f) && sameLen(a, f) },
+            { a, f -> sameName(a, f) && sameLen(a, f) },
+        )
+        for (rule in rules) for (a in offline) {
+            if (a.id in out) continue
+            free.firstOrNull { rule(a, it) }?.let { out[a.id] = it; free.remove(it) }
+        }
+        return out
+    }
+
+    /** Copia o arquivo para files/imported/<projeto>/<id>.<ext> (como o import faz) e devolve o uri novo. */
+    fun copyIn(context: Context, projectId: String, a: MediaAsset, from: android.net.Uri): String {
+        val ext = a.name.substringAfterLast('.', "").takeIf { it.length in 1..5 } ?: "bin"
+        val dest = File(context.filesDir, "imported/$projectId/${a.id}.$ext").apply { parentFile?.mkdirs() }
+        context.contentResolver.openInputStream(from)!!.use { i -> dest.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
+        return android.net.Uri.fromFile(dest).toString()
     }
 }

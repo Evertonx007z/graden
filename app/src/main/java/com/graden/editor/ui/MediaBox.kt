@@ -188,6 +188,20 @@ fun MediaWindow(
                 KTabs(tabs, tabs.indexOf(tab)) { vm.mediaTab = tabs[it] }
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Kit.Hair))
+            if (vm.relinkable.isNotEmpty() && tab != "Text") {
+                val relinkAll = rememberRelinker(vm)
+                Row(
+                    Modifier.fillMaxWidth().background(Kit.Bad.copy(alpha = 0.14f)).clickable { relinkAll(null) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Lucide.Folder, null, tint = Kit.Bad, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        if (vm.relinkBusy) "Relinking…" else "${vm.relinkable.size} media offline · tap and pick the files",
+                        color = Kit.Text, fontSize = 13.sp, modifier = Modifier.weight(1f),
+                    )
+                }
+            }
             if (tab != "Text") FolderBar(vm)
             if (tab != "Text" && vm.selecting) SelectionBar(vm, assets.filter { !vm.isBuiltIn(it) })
             if (tab == "Text") TextSection(vm, onTextDragStart, onDrag, onDragEnd)
@@ -392,12 +406,13 @@ private fun AssetCard(
     var moving by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val status = if (from == null) vm.statusOf(a) else null
+    val relink = if (a.offline) rememberRelinker(vm) else null
     CardSlot(
         list,
         Modifier
             .onGloballyPositioned { origin = it.positionInRoot() }
-            .pointerInput(a.id, from) {
-                detectDragGesturesAfterLongPress(
+            .pointerInput(a.id, from, a.offline) {
+                if (!a.offline) detectDragGesturesAfterLongPress(
                     onDragStart = { o ->
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         start(a, origin + o)
@@ -436,8 +451,11 @@ private fun AssetCard(
                 )
             }
             if (!a.isImage) Tag(clipLength(a.durationUs), Modifier.align(Alignment.BottomEnd).padding(if (small) 2.dp else 6.dp), mono = true, small = small)
+            if (a.offline) Box(Modifier.fillMaxSize().background(Color(0xB3000000)), contentAlignment = Alignment.Center) {
+                Text("OFFLINE", color = Kit.Bad, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.5.sp)
+            }
             if (selecting) {
-                if (checked) Box(Modifier.fillMaxSize().background(Kit.Accent.copy(alpha = 0.22f)).border(2.dp, Kit.Accent, if (small) SmallTileShape else TileShape))
+                if (checked) Box(Modifier.fillMaxSize().background(Kit.Accent.copy(alpha = 0.22f)).border(2.dp, Kit.Accent, if (list || small) SmallTileShape else TileShape))
                 Box(
                     Modifier.align(Alignment.TopStart).padding(if (small) 3.dp else 6.dp).size(if (small) 16.dp else 20.dp).clip(CircleShape)
                         .background(if (checked) Kit.Accent else Color(0x99000000)).border(1.5.dp, if (checked) Kit.Accent else Color.White, CircleShape),
@@ -454,7 +472,11 @@ private fun AssetCard(
                 androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
                     Text(a.name, color = Kit.Dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).width(200.dp))
                     Text("Hold and drag it onto the timeline", color = Kit.Faint, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp))
-                    if (from == null) androidx.compose.material3.DropdownMenuItem(
+                    if (from == null && relink != null) androidx.compose.material3.DropdownMenuItem(
+                        { Text("Relink file…", color = Kit.Text, fontSize = 15.sp) }, { menu = false; relink(a.id) },
+                        leadingIcon = { Icon(Lucide.Folder, null, tint = Kit.Text, modifier = Modifier.size(16.dp)) },
+                    )
+                    if (from == null && !a.offline) androidx.compose.material3.DropdownMenuItem(
                         { Text("Add to timeline", color = Kit.Text, fontSize = 15.sp) }, { menu = false; vm.addAsset(a) },
                         leadingIcon = { Icon(Lucide.Plus, null, tint = Kit.Text, modifier = Modifier.size(16.dp)) },
                     )
@@ -477,9 +499,9 @@ private fun AssetCard(
         if (list || !LocalCompact.current) InfoSlot(list) {
             Label(a.name)
             Text(
-                if (from != null) "From $from" else if (status != null && !status.ready) status.text
+                if (from != null) "From $from" else if (a.offline) "Offline · tap to relink" else if (status != null && !status.ready) status.text
                 else if (vm.isBuiltIn(a)) "Built in · for gaps and fades" else specs(a),
-                color = if (from != null) Palette.VideoLabel else if (status != null && !status.ready) Kit.Accent else Kit.Dim,
+                color = if (from != null) Palette.VideoLabel else if (a.offline) Kit.Bad else if (status != null && !status.ready) Kit.Accent else Kit.Dim,
                 fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }

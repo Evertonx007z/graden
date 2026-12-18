@@ -119,6 +119,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var exportOpen: Boolean
         get() = _exportOpen
         set(v) {
+            if (v && hasOfflineClips) { tell("Some media is offline. Relink it before exporting."); return }
             _exportOpen = v
             if (v) {
                 pause()
@@ -625,7 +626,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             mediaFolder = FOLDER_ALL
             loadWanted(id)
             probeColours()
-            assets.values.forEach {
+            assets.values.filter { !it.offline }.forEach {
                 proxyBuilder.enqueue(it)
                 waves.request(it)
             }
@@ -644,6 +645,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             markers = ui.markers
             apply(loaded.tracks, save = false)
             projectId = id
+            if (offlineAssets.isNotEmpty()) tell("${offlineAssets.size} media offline: relink them in the media box")
         }
     }
 
@@ -713,19 +715,57 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var bundleProgress by mutableStateOf<Float?>(null)
     var bundleMessage by mutableStateOf<String?>(null)
 
-    /** Writes project [id] (the open one when null) to [uri] as a .graden file. */
-    fun exportProjectBundle(id: String?, uri: android.net.Uri) {
+    var bundleLight by mutableStateOf(false)
+
+    /** Writes project [id] (the open one when null) to [uri] as a .graden file; [includeMedia] false = light bundle. */
+    fun exportProjectBundle(id: String?, uri: android.net.Uri, includeMedia: Boolean = true) {
         val pid = id ?: projectId ?: return
         if (id == null) flush()
         viewModelScope.launch {
+            bundleLight = !includeMedia
             bundleProgress = 0f
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    getApplication<Application>().contentResolver.openOutputStream(uri, "w")!!.use { o -> projects.exportBundle(pid, o) { p -> bundleProgress = p } }
+                    getApplication<Application>().contentResolver.openOutputStream(uri, "w")!!.use { o -> projects.exportBundle(pid, o, includeMedia) { p -> bundleProgress = p } }
                 }.isSuccess
             }
             bundleProgress = null
             bundleMessage = if (ok) "Project exported" else "Couldn't export the project"
+        }
+    }
+
+    var relinkBusy by mutableStateOf(false)
+        private set
+
+    /**
+     * Religa mídia offline aos arquivos escolhidos. [only] = um asset específico (usa o primeiro arquivo, sem exigir
+     * que bata); null = casa todos por nome + bytes + duração. O asset é atualizado (mesmo id), nunca recriado.
+     */
+    fun relink(uris: List<Uri>, only: Int? = null) {
+        val pid = projectId ?: return
+        if (uris.isEmpty() || relinkBusy) return
+        val app = getApplication<Application>()
+        val wanted = relinkable.filter { only == null || it.id == only }
+        viewModelScope.launch {
+            relinkBusy = true
+            val done: Map<Int, String> = withContext(Dispatchers.IO) {
+                val files = Relink.read(app, uris)
+                val pairs: Map<Int, RelinkCandidate> =
+                    if (only != null) wanted.firstOrNull()?.let { a -> files.firstOrNull()?.let { mapOf(a.id to it) } } ?: emptyMap()
+                    else Relink.match(wanted, files)
+                pairs.mapNotNull { (id, f) ->
+                    val a = assets[id] ?: return@mapNotNull null
+                    runCatching { id to Relink.copyIn(app, pid, a, f.uri) }.getOrNull()
+                }.toMap()
+            }
+            if (done.isNotEmpty()) {
+                assets = assets.mapValues { (id, a) -> done[id]?.let { a.copy(uri = it, offline = false) } ?: a }
+                assets.values.filter { it.id in done }.forEach { proxyBuilder.enqueue(it); waves.request(it) }
+                save()
+            }
+            relinkBusy = false
+            val left = wanted.size - done.size
+            tell(if (done.isEmpty()) "No file matched" else "${done.size} relinked" + if (left > 0) ", $left still offline" else "")
         }
     }
 
@@ -766,6 +806,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Where [a] is in the import pipeline, for the media window. */
     fun statusOf(a: MediaAsset): Status {
+        if (a.offline) return Status("Offline", null, true)
         if (a.isAudio) return Status("Ready · audio", null, true)
         if (a.isImage) return Status("Ready · picture", null, true)
         val side = DeviceProfiler.proxyShortSide(a.tier)
@@ -815,7 +856,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     val photoUs = 3_000_000L
 
     /** Puts [list] one after another at the end of V0 (sounds on the first audio lane), as one undo step. */
-    fun addAssets(list: List<MediaAsset>) {
+    fun addAssets(all: List<MediaAsset>) {
+        val list = all.filter { !it.offline }
         if (list.isEmpty() || V0 in lockedTracks) return
         var ts = tracks
         var last: Long? = null
@@ -849,6 +891,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     // Asked for every tile on every frame: compare against the path, never touch the disk here.
     private val blackPath by lazy { Uri.fromFile(File(getApplication<Application>().filesDir, "black.png")).toString() }
     fun isBuiltIn(a: MediaAsset) = a.uri == blackPath
+
+    /** Mídias deste projeto cujo arquivo não está no aparelho. */
+    val offlineAssets: List<MediaAsset> get() = assets.values.filter { it.offline }
+    /** As que o usuário pode religar (cópias reversas e RAW desenvolvido não são arquivos dele). */
+    val relinkable: List<MediaAsset> get() = offlineAssets.filter { !it.isReversed && !it.isRaw }
+    /** Há clipes de mídia (não texto) apontando para um arquivo offline. */
+    val hasOfflineClips: Boolean
+        get() = offlineAssets.isNotEmpty() && tracks.any { t -> t.clips.any { c -> !c.isCaption && assets[c.assetId]?.offline == true } }
 
     // ---- media folders -------------------------------------------------------------------------------------
 
@@ -969,7 +1019,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 val seen = HashSet<String>()
                 projects.list().filter { it.id != here }.flatMap { p ->
                     val loaded = runCatching { projects.store(p.id).load() }.getOrNull() ?: return@flatMap emptyList()
-                    loaded.assets.values.filter { !it.isReversed && it.uri != black && seen.add(it.raw ?: it.uri) }.map { p.meta.name to it }
+                    loaded.assets.values.filter { !it.isReversed && !it.offline && it.uri != black && seen.add(it.raw ?: it.uri) }.map { p.meta.name to it }
                 }
             }
             val mine = assets.values.map { it.raw ?: it.uri }.toSet()
@@ -993,7 +1043,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** Sizes and dates of media imported before they were kept, read now for sorting. */
     private fun fillFileInfo() {
         val app = getApplication<Application>()
-        val missing = assets.values.filter { it.dateMs == 0L && !isBuiltIn(it) && !it.isReversed }
+        val missing = assets.values.filter { it.dateMs == 0L && !isBuiltIn(it) && !it.isReversed && !it.offline }
         if (missing.isEmpty()) return
         viewModelScope.launch {
             val info = withContext(Dispatchers.IO) { missing.associate { a -> a.id to MediaProbe.fileInfo(app, Uri.parse(a.raw ?: a.uri)) } }

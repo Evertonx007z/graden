@@ -713,6 +713,10 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                         g, paints, path, icons, a, peaks, track.video, alt, clip.inUs, clip.durationUs,
                         bx0, bx1, by, bh, usPerPx, lifted, clip.snd, norm, clip.speed, rev, thumb, clip.blend, selected,
                     )
+                    if (a?.offline == true) {
+                        drawRoundRect(Color(0x66E5484D), Offset(bx0, by), Size(bx1 - bx0, bh), CornerRadius(g.corner))
+                        drawRoundRect(Color(0xFFE5484D), Offset(bx0, by), Size(bx1 - bx0, bh), CornerRadius(g.corner), style = Stroke(1.5f * g.dp))
+                    }
                 }
                 // On every cut of a video lane: a "+" to add a transition, or the transition that is there.
                 if (track.pictures && moving == null) for (ci in ordered.firstEndingAfter(laneClips, tL) until laneClips.size) {

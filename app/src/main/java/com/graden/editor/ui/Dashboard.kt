@@ -434,12 +434,26 @@ private fun Cover(vm: EditorViewModel, p: ProjectSummary, modifier: Modifier, si
 
 /** Asks where to save project [id] as a .graden file, then writes it there. */
 @Composable
-fun rememberBundleSaver(vm: EditorViewModel): (String?, String) -> Unit {
+fun rememberBundleSaver(vm: EditorViewModel): (String?, String, Boolean) -> Unit {
     var pending by remember { mutableStateOf<String?>(null) }
+    var withMedia by remember { mutableStateOf(true) }
     val launcher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")) { u ->
-        if (u != null) vm.exportProjectBundle(pending, u)
+        if (u != null) vm.exportProjectBundle(pending, u, withMedia)
     }
-    return { id, name -> pending = id; launcher.launch(name.replace(Regex("[^A-Za-z0-9 _.-]"), "_") + ".graden") }
+    return { id, name, media ->
+        pending = id; withMedia = media
+        launcher.launch(name.replace(Regex("[^A-Za-z0-9 _.-]"), "_") + (if (media) "" else "_light") + ".graden")
+    }
+}
+
+/** Abre o seletor de arquivos para religar mídia offline. Passe o id de um asset, ou null para casar todos. */
+@Composable
+fun rememberRelinker(vm: EditorViewModel): (Int?) -> Unit {
+    var only by remember { mutableStateOf<Int?>(null) }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { list ->
+        if (list.isNotEmpty()) vm.relink(list, only)
+    }
+    return { id -> only = id; launcher.launch(arrayOf("*/*")) }
 }
 
 /** A small card while a .graden file is written or read, and a word when it is done. */
@@ -458,7 +472,7 @@ fun BundleStatus(vm: EditorViewModel, modifier: Modifier) {
     ) {
         androidx.compose.material3.CircularProgressIndicator(progress = { p.coerceIn(0.02f, 1f) }, modifier = Modifier.size(22.dp), color = Kit.Accent, strokeWidth = 2.5.dp)
         Spacer(Modifier.width(12.dp))
-        Text("Packing the project with its media…", color = Kit.Text, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text(if (vm.bundleLight) "Packing the project…" else "Packing the project with its media…", color = Kit.Text, fontSize = 14.sp, modifier = Modifier.weight(1f))
         Text("${(p * 100).toInt()}%", color = Kit.Dim, fontSize = 13.sp)
     } }
 }
@@ -535,7 +549,9 @@ private fun ProjectActions(vm: EditorViewModel, p: ProjectSummary?, modifier: Mo
                     KRow("Duplicate", "A full copy: edit, grades and all", icon = Lucide.Copy, onClick = { vm.duplicateProject(pr.id); onClose() })
                     KDivider(58.dp)
                     val saver = rememberBundleSaver(vm)
-                    KRow("Export project", "One .graden file with its media, to move or back up", icon = Lucide.Upload, onClick = { saver(pr.id, pr.meta.name); onClose() })
+                    KRow("Export project", "One .graden file with its media, to move or back up", icon = Lucide.Upload, onClick = { saver(pr.id, pr.meta.name, true); onClose() })
+                    KDivider(58.dp)
+                    KRow("Export project (light)", "Only the edit, no media. Relink the files on the other phone", icon = Lucide.Upload, onClick = { saver(pr.id, pr.meta.name, false); onClose() })
                 }
                 Spacer(Modifier.height(10.dp))
                 KGroup {

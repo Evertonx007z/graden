@@ -2226,7 +2226,8 @@ private fun ExportMenu(vm: EditorViewModel) {
                         .background(Kit.RaisedFill).border(1.dp, Kit.Rim, shape).padding(6.dp),
                 ) {
                     ExportChoice(Lucide.Film, "Export media", "The finished video") { open = false; vm.exportOpen = true }
-                    ExportChoice(Lucide.Folder, "Export project", "A .graden file with all its media") { open = false; saver(null, vm.meta.name) }
+                    ExportChoice(Lucide.Folder, "Export project", "A .graden file with all its media") { open = false; saver(null, vm.meta.name, true) }
+                    ExportChoice(Lucide.Folder, "Export project (light)", "Only the edit, no media") { open = false; saver(null, vm.meta.name, false) }
                 }
             }
         }
