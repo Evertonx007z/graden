@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.graden.editor.EditorViewModel
 import com.graden.editor.MediaAsset
+import com.graden.editor.MediaFolder
 import com.graden.editor.timecode
 import kotlin.math.min
 
@@ -103,8 +104,9 @@ fun MediaWindow(
     }
     val tab = vm.mediaTab.takeIf { it in tabs } ?: "All"
     // The built-in black picture (for gaps and fades) is a tool, not one of the user's files: always last, not counted.
-    val assets = vm.sortMedia(pool.filter { vm.inMediaTab(it, tab) }) { it }.sortedBy { vm.isBuiltIn(it) }
-    val others = vm.sortMedia(vm.otherMedia.filter { vm.inMediaTab(it.second, tab) }) { it.second }
+    val assets = vm.sortMedia(pool.filter { vm.inMediaTab(it, tab) && vm.inMediaFolder(it) }) { it }.sortedBy { vm.isBuiltIn(it) }
+    // The other projects' files have no folder here: they show only in "All folders".
+    val others = if (vm.mediaFolder != EditorViewModel.FOLDER_ALL) emptyList() else vm.sortMedia(vm.otherMedia.filter { vm.inMediaTab(it.second, tab) }) { it.second }
     // Docked in a narrow column (a phone on its side): small tiles without names, so many fit. In a wide panel (a
     // tablet), the usual tiles with their names.
     var narrow by remember { mutableStateOf(true) }
@@ -184,6 +186,7 @@ fun MediaWindow(
                 KTabs(tabs, tabs.indexOf(tab)) { vm.mediaTab = tabs[it] }
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Kit.Hair))
+            if (tab != "Text") FolderBar(vm)
             if (tab == "Text") TextSection(vm, onTextDragStart, onDrag, onDragEnd)
             else LazyVerticalGrid(
                 // About three across on a phone; fewer in a narrow docked column, more in a wide one.
@@ -210,7 +213,10 @@ fun MediaWindow(
                     }
                 }
                 if (assets.isEmpty() && (tab != "All" || vm.importQueue.isEmpty())) item(span = { GridItemSpan(maxLineSpan) }) {
-                    Empty(if (pool.isEmpty()) "Nothing here yet" else "No ${tab.lowercase()} in this project", if (pool.isEmpty()) onImport else null)
+                    Empty(
+                        if (pool.isEmpty()) "Nothing here yet" else if (vm.mediaFolder != EditorViewModel.FOLDER_ALL) "Nothing in this folder" else "No ${tab.lowercase()} in this project",
+                        if (pool.isEmpty()) onImport else null,
+                    )
                 }
                 items(assets, key = { it.id }) { a -> androidx.compose.runtime.CompositionLocalProvider(LocalCompact provides dense) { AssetCard(vm, a, null, onDragStart, onDrag, onDragEnd) } }
                 if (others.isNotEmpty()) {
@@ -366,6 +372,7 @@ private fun AssetCard(
     val haptics = LocalHapticFeedback.current
     var origin by remember { mutableStateOf(Offset.Zero) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val status = if (from == null) vm.statusOf(a) else null
     Column(
@@ -425,6 +432,10 @@ private fun AssetCard(
                         { Text("Add to timeline", color = Kit.Text, fontSize = 15.sp) }, { menu = false; vm.addAsset(a) },
                         leadingIcon = { Icon(Lucide.Plus, null, tint = Kit.Text, modifier = Modifier.size(16.dp)) },
                     )
+                    if (from == null && !vm.isBuiltIn(a)) androidx.compose.material3.DropdownMenuItem(
+                        { Text("Move to folder…", color = Kit.Text, fontSize = 15.sp) }, { menu = false; moving = true },
+                        leadingIcon = { Icon(Lucide.Folder, null, tint = Kit.Text, modifier = Modifier.size(16.dp)) },
+                    )
                     if (from != null) androidx.compose.material3.DropdownMenuItem(
                         { Text("Add to this project", color = Kit.Text, fontSize = 15.sp) }, { menu = false; vm.adopt(a) },
                         leadingIcon = { Icon(Lucide.Plus, null, tint = Kit.Text, modifier = Modifier.size(16.dp)) },
@@ -447,6 +458,7 @@ private fun AssetCard(
             )
         }
     }
+    if (moving) FolderPicker(vm, a) { moving = false }
     if (confirmDelete) {
         val used = vm.clipsUsing(a)
         Confirm(
@@ -624,6 +636,131 @@ fun ImportWindow(vm: EditorViewModel) {
         text = "Clips that aren't ready yet won't be imported. Clips that are ready stay in your media.",
         yes = "Cancel import", no = "Keep importing",
         onYes = { confirmClose = false; vm.cancelImport() }, onNo = { confirmClose = false },
+    )
+}
+
+/**
+ * The folder chips above the files: All folders, Root (files in no folder), each folder, and "+ Folder". Tapping the
+ * chosen folder again opens its menu (rename, delete).
+ */
+@Composable
+private fun FolderBar(vm: EditorViewModel) {
+    var creating by remember { mutableStateOf(false) }
+    var menuFor by remember { mutableStateOf<String?>(null) }
+    var renaming by remember { mutableStateOf<MediaFolder?>(null) }
+    var deleting by remember { mutableStateOf<MediaFolder?>(null) }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FolderChip("All folders", null, vm.mediaFolder == EditorViewModel.FOLDER_ALL) { vm.mediaFolder = EditorViewModel.FOLDER_ALL }
+        FolderChip("Root", null, vm.mediaFolder == EditorViewModel.FOLDER_ROOT) { vm.mediaFolder = EditorViewModel.FOLDER_ROOT }
+        for (f in vm.folders) Box {
+            val on = vm.mediaFolder == f.id
+            FolderChip(f.name, Lucide.Folder, on, trailing = if (on) Lucide.MoreVertical else null) { if (on) menuFor = f.id else vm.mediaFolder = f.id }
+            androidx.compose.material3.MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(surface = Kit.Raised, surfaceContainer = Kit.Raised)) {
+                androidx.compose.material3.DropdownMenu(menuFor == f.id, { menuFor = null }) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        { Text("Rename", color = Kit.Text, fontSize = 15.sp) }, { menuFor = null; renaming = f },
+                        leadingIcon = { Icon(Lucide.Pencil, null, tint = Kit.Text, modifier = Modifier.size(16.dp)) },
+                    )
+                    androidx.compose.material3.DropdownMenuItem(
+                        { Text("Delete folder", color = Kit.Bad, fontSize = 15.sp) }, { menuFor = null; deleting = f },
+                        leadingIcon = { Icon(Lucide.Trash, null, tint = Kit.Bad, modifier = Modifier.size(16.dp)) },
+                    )
+                }
+            }
+        }
+        FolderChip("Folder", Lucide.Plus, false, outlined = true) { creating = true }
+    }
+    if (creating) NameDialog("New folder", "", "Create", onYes = { creating = false; vm.createFolder(it) }, onNo = { creating = false })
+    renaming?.let { f ->
+        NameDialog("Rename folder", f.name, "Rename", onYes = { renaming = null; vm.renameFolder(f.id, it) }, onNo = { renaming = null })
+    }
+    deleting?.let { f ->
+        Confirm(
+            title = "Delete folder ${f.name}?",
+            text = "Only the folder goes. Its files stay in the project and move back to Root.",
+            yes = "Delete", no = "Keep",
+            onYes = { deleting = null; vm.deleteFolder(f.id) }, onNo = { deleting = null },
+        )
+    }
+}
+
+@Composable
+private fun FolderChip(
+    label: String, icon: androidx.compose.ui.graphics.vector.ImageVector?, on: Boolean, outlined: Boolean = false,
+    trailing: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val ink = if (on || outlined) Kit.Accent else Kit.Dim
+    Row(
+        Modifier.clip(shape).background(if (on) Kit.AccentSoft else Kit.Group).border(1.dp, if (on || outlined) Kit.Accent else Kit.Hair, shape)
+            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) { Icon(icon, null, tint = ink, modifier = Modifier.size(13.dp)); Spacer(Modifier.width(5.dp)) }
+        Text(label, color = ink, fontSize = 12.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
+        if (trailing != null) { Spacer(Modifier.width(3.dp)); Icon(trailing, null, tint = ink, modifier = Modifier.size(13.dp)) }
+    }
+}
+
+/** A small box asking for a name (a new folder, or a folder's new name). */
+@Composable
+private fun NameDialog(title: String, initial: String, yes: String, onYes: (String) -> Unit, onNo: () -> Unit) {
+    var text by remember { mutableStateOf(initial) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onNo,
+        containerColor = Kit.Raised,
+        title = { Text(title, color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            androidx.compose.material3.OutlinedTextField(
+                value = text, onValueChange = { text = it.take(40) }, singleLine = true,
+                placeholder = { Text("e.g. B-roll, Music", color = Kit.Faint) },
+                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Kit.Text, unfocusedTextColor = Kit.Text,
+                    focusedBorderColor = Kit.Accent, unfocusedBorderColor = Kit.Hair, cursorColor = Kit.Accent,
+                ),
+            )
+        },
+        confirmButton = {
+            Text(yes, color = if (text.isBlank()) Kit.Faint else Kit.Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = text.isNotBlank()) { onYes(text) }.padding(horizontal = 14.dp, vertical = 10.dp))
+        },
+        dismissButton = {
+            Text("Cancel", color = Palette.Text, fontSize = 14.sp,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onNo).padding(horizontal = 14.dp, vertical = 10.dp))
+        },
+    )
+}
+
+/** Where to file one file: Root or one of the folders. */
+@Composable
+private fun FolderPicker(vm: EditorViewModel, a: MediaAsset, onDone: () -> Unit) {
+    @Composable fun row(label: String, here: Boolean, target: String?) = Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { vm.moveToFolder(setOf(a.id), target); onDone() }.padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Lucide.Folder, null, tint = if (here) Kit.Accent else Kit.Dim, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(label, color = if (here) Kit.Accent else Kit.Text, fontSize = 15.sp, fontWeight = if (here) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, modifier = Modifier.weight(1f))
+        if (here) Icon(Lucide.Check, null, tint = Kit.Accent, modifier = Modifier.size(16.dp))
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDone,
+        containerColor = Kit.Raised,
+        title = { Text("Move ${a.name}", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column {
+                row("Root (no folder)", a.folderId == null, null)
+                for (f in vm.folders) row(f.name, a.folderId == f.id, f.id)
+                if (vm.folders.isEmpty()) Text("No folders yet. Make one with \u201c+ Folder\u201d.", color = Kit.Dim, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            }
+        },
+        confirmButton = {
+            Text("Cancel", color = Palette.Text, fontSize = 14.sp,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onDone).padding(horizontal = 14.dp, vertical = 10.dp))
+        },
     )
 }
 

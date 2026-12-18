@@ -66,6 +66,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         /** Drop targets that create a track. */
         const val NEW_VIDEO = -1
         const val NEW_AUDIO = -2
+        /** The media box's folder views besides the folders themselves: every file, or the files in no folder. */
+        const val FOLDER_ALL = "__all__"
+        const val FOLDER_ROOT = "__root__"
         /** The media box's orders. */
         val MEDIA_SORTS = listOf("Newest", "Oldest", "Name A–Z", "Name Z–A", "Largest", "Longest")
     }
@@ -617,6 +620,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             clearDrop()
             fxTarget = null
             assets = if (black != null) withBlack(loaded.assets, black) else loaded.assets
+            folders = loaded.folders
+            mediaFolder = FOLDER_ALL
             loadWanted(id)
             probeColours()
             assets.values.forEach {
@@ -844,6 +849,58 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private val blackPath by lazy { Uri.fromFile(File(getApplication<Application>().filesDir, "black.png")).toString() }
     fun isBuiltIn(a: MediaAsset) = a.uri == blackPath
 
+    // ---- media folders -------------------------------------------------------------------------------------
+
+    /** This project's media box folders, in the order they were made. */
+    var folders by mutableStateOf<List<MediaFolder>>(emptyList())
+        private set
+    /** What the media box shows: [FOLDER_ALL], [FOLDER_ROOT] (files in no folder) or a folder's id. */
+    var mediaFolder by mutableStateOf(FOLDER_ALL)
+
+    /** Whether [a] is in the folder the media box shows. */
+    fun inMediaFolder(a: MediaAsset): Boolean = when (mediaFolder) {
+        FOLDER_ALL -> true
+        FOLDER_ROOT -> a.folderId == null
+        else -> a.folderId == mediaFolder
+    }
+
+    fun createFolder(name: String) {
+        val clean = name.trim().take(40)
+        if (clean.isEmpty()) return
+        folders.firstOrNull { it.name.equals(clean, ignoreCase = true) }?.let { mediaFolder = it.id; return }
+        val f = MediaFolder(java.util.UUID.randomUUID().toString(), clean)
+        folders = folders + f
+        mediaFolder = f.id
+        save()
+        tell("Folder \"$clean\" created")
+    }
+
+    fun renameFolder(id: String, name: String) {
+        val clean = name.trim().take(40)
+        if (clean.isEmpty() || folders.none { it.id == id }) return
+        folders = folders.map { if (it.id == id) it.copy(name = clean) else it }
+        save()
+    }
+
+    /** Removes the folder only: its files stay in the project and go back to Root. */
+    fun deleteFolder(id: String) {
+        if (folders.none { it.id == id }) return
+        assets = assets.mapValues { (_, a) -> if (a.folderId == id) a.copy(folderId = null) else a }
+        folders = folders.filterNot { it.id == id }
+        if (mediaFolder == id) mediaFolder = FOLDER_ALL
+        save()
+        tell("Folder removed · its files are in Root")
+    }
+
+    /** Files the given assets into [folderId] (null: Root). */
+    fun moveToFolder(ids: Set<Int>, folderId: String?) {
+        if (ids.isEmpty()) return
+        val target = if (folderId == null) null else folders.firstOrNull { it.id == folderId } ?: return
+        assets = assets.mapValues { (id, a) -> if (id in ids && !isBuiltIn(a)) a.copy(folderId = folderId) else a }
+        save()
+        tell(if (target == null) "Moved to Root" else "Moved to ${target.name}")
+    }
+
     // ---- the media box: sections, order, and the media of other projects -----------------------------------
 
     /** The media box section shown: "All", "Video", "Text", "Images", "GIFs", "Audio" or "MCRAW". */
@@ -897,7 +954,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** Brings [a] from another project into this one (its proxies are shared, so it is ready at once); this one's copy. */
     fun adopt(a: MediaAsset): MediaAsset {
         assets.values.firstOrNull { (it.raw ?: it.uri) == (a.raw ?: a.uri) }?.let { return it }
-        val b = a.copy(id = (assets.keys.maxOrNull() ?: 0) + 1)
+        val b = a.copy(id = (assets.keys.maxOrNull() ?: 0) + 1, folderId = null)
         assets = assets + (b.id to b)
         otherMedia = otherMedia.filter { it.second.uri != a.uri }
         proxyBuilder.enqueue(b)
@@ -2047,9 +2104,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val a = assets.values.toList()
         val t = tracks
         val ui = uiState()
+        val fl = folders
         allSaved = false
         viewModelScope.launch(saver) {
-            runCatching { st.save(a, t, ui, m) }.onSuccess {
+            runCatching { st.save(a, t, ui, m, fl) }.onSuccess {
                 main.post {
                     lastSavedAt = System.currentTimeMillis()
                     allSaved = true
@@ -2075,7 +2133,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             store?.let { st -> runCatching { st.saveHistory(undo.toList().takeLast(HISTORY_KEPT), redo.toList().takeLast(HISTORY_KEPT)) } }
         }
         val st = store ?: return
-        runCatching { st.save(assets.values.toList(), tracks, uiState(), meta) }.onSuccess {
+        runCatching { st.save(assets.values.toList(), tracks, uiState(), meta, folders) }.onSuccess {
             lastSavedAt = System.currentTimeMillis()
             allSaved = true
         }
