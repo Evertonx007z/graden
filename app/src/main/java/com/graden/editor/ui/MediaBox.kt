@@ -193,20 +193,22 @@ fun MediaWindow(
             if (vm.relinkable.isNotEmpty() && tab != "Text") {
                 val pickFiles = rememberRelinker(vm)
                 val pickFolder = rememberFolderRelinker(vm)
-                Column(Modifier.fillMaxWidth().background(Kit.Bad.copy(alpha = 0.14f)).padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Lucide.Folder, null, tint = Kit.Bad, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            if (vm.relinkBusy) "Working…" else "${vm.relinkable.size} media offline",
-                            color = Kit.Text, fontSize = 13.sp, modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        KSecondary("Select files", Modifier.weight(1f)) { pickFiles(null) }
-                        KSecondary("Select folder", Modifier.weight(1f)) { pickFolder() }
-                    }
+                val shape = RoundedCornerShape(16.dp)
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                        .clip(shape).background(Color(0x0DFFFFFF)).border(1.dp, Kit.Hair, shape)
+                        .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Lucide.Folder, null, tint = Kit.Bad, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (vm.relinkBusy) "Working…" else "${vm.relinkable.size} media offline",
+                        color = Kit.Text, fontSize = 13.sp, maxLines = 2, modifier = Modifier.weight(1f),
+                    )
+                    RelinkChip(Lucide.Film, "Select files") { pickFiles(null) }
+                    Spacer(Modifier.width(6.dp))
+                    RelinkChip(Lucide.Folder, "Select folder") { pickFolder() }
                 }
             }
             RelinkDialogs(vm)
@@ -1056,4 +1058,19 @@ fun RelinkDialogs(vm: EditorViewModel) {
                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.keepDuplicates() }.padding(horizontal = 14.dp, vertical = 10.dp))
         },
     )
+}
+
+/** Botão pequeno da faixa de mídia offline: ícone e texto numa linha. */
+@Composable
+private fun RelinkChip(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        Modifier.clip(shape).background(Kit.Raised).border(1.dp, Kit.Hair, shape).clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = Kit.Text, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = Kit.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
 }
