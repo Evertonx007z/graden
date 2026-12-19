@@ -1,6 +1,7 @@
 package com.graden.editor
 
 import android.content.Context
+import android.provider.DocumentsContract
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -422,27 +423,26 @@ object Relink {
     /** Lista os arquivos de uma pasta escolhida e suas subpastas (até 6 níveis e 20 mil arquivos). */
     fun listTree(context: Context, tree: android.net.Uri, maxFiles: Int = 20_000): List<Found> {
         val out = ArrayList<Found>()
-        val docs = android.provider.DocumentsContract
         val cols = arrayOf(
-            docs.Document.COLUMN_DOCUMENT_ID, docs.Document.COLUMN_DISPLAY_NAME,
-            docs.Document.COLUMN_MIME_TYPE, docs.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE,
         )
         fun walk(docId: String, depth: Int) {
             if (depth > 6 || out.size >= maxFiles) return
             val dirs = ArrayList<String>()
             runCatching {
-                context.contentResolver.query(docs.buildChildDocumentsUriUsingTree(tree, docId), cols, null, null, null)?.use { c ->
+                context.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId), cols, null, null, null)?.use { c ->
                     while (c.moveToNext()) {
                         val id = c.getString(0) ?: continue
                         val name = c.getString(1) ?: continue
-                        if (c.getString(2) == docs.Document.MIME_TYPE_DIR) dirs += id
-                        else out += Found(docs.buildDocumentUriUsingTree(tree, id), name, if (c.isNull(3)) 0L else c.getLong(3))
+                        if (c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) dirs += id
+                        else out += Found(DocumentsContract.buildDocumentUriUsingTree(tree, id), name, if (c.isNull(3)) 0L else c.getLong(3))
                     }
                 }
             }
             dirs.forEach { walk(it, depth + 1) }
         }
-        walk(docs.getTreeDocumentId(tree), 0)
+        walk(DocumentsContract.getTreeDocumentId(tree), 0)
         return out
     }
 
