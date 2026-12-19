@@ -456,6 +456,15 @@ fun rememberRelinker(vm: EditorViewModel): (Int?) -> Unit {
     return { id -> only = id; launcher.launch(arrayOf("*/*")) }
 }
 
+/** Abre o seletor de pasta e procura nela as mídias offline. */
+@Composable
+fun rememberFolderRelinker(vm: EditorViewModel): () -> Unit {
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) vm.relinkFromFolder(tree)
+    }
+    return { launcher.launch(null) }
+}
+
 /** A small card while a .graden file is written or read, and a word when it is done. */
 @Composable
 fun BundleStatus(vm: EditorViewModel, modifier: Modifier) {

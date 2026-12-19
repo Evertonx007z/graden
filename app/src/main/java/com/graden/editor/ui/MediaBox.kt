@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -189,19 +191,25 @@ fun MediaWindow(
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Kit.Hair))
             if (vm.relinkable.isNotEmpty() && tab != "Text") {
-                val relinkAll = rememberRelinker(vm)
-                Row(
-                    Modifier.fillMaxWidth().background(Kit.Bad.copy(alpha = 0.14f)).clickable { relinkAll(null) }.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Lucide.Folder, null, tint = Kit.Bad, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        if (vm.relinkBusy) "Relinking…" else "${vm.relinkable.size} media offline · tap and pick the files",
-                        color = Kit.Text, fontSize = 13.sp, modifier = Modifier.weight(1f),
-                    )
+                val pickFiles = rememberRelinker(vm)
+                val pickFolder = rememberFolderRelinker(vm)
+                Column(Modifier.fillMaxWidth().background(Kit.Bad.copy(alpha = 0.14f)).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Lucide.Folder, null, tint = Kit.Bad, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            if (vm.relinkBusy) "Working…" else "${vm.relinkable.size} media offline",
+                            color = Kit.Text, fontSize = 13.sp, modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KSecondary("Select files", Modifier.weight(1f)) { pickFiles(null) }
+                        KSecondary("Select folder", Modifier.weight(1f)) { pickFolder() }
+                    }
                 }
             }
+            RelinkDialogs(vm)
             if (tab != "Text") FolderBar(vm)
             if (tab != "Text" && vm.selecting) SelectionBar(vm, assets.filter { !vm.isBuiltIn(it) })
             if (tab == "Text") TextSection(vm, onTextDragStart, onDrag, onDragEnd)
@@ -963,3 +971,89 @@ private fun specs(a: MediaAsset): String {
 }
 
 private fun Float.roundToIntSafe() = kotlin.math.round(this).toInt()
+
+/** O resultado da busca por pasta (achadas e não achadas, com marca em cada uma) e a oferta de mesclar duplicatas. */
+@Composable
+fun RelinkDialogs(vm: EditorViewModel) {
+    val plan = vm.relinkPlan
+    if (plan != null) {
+        val pickFiles = rememberRelinker(vm)
+        val pickFolder = rememberFolderRelinker(vm)
+        val chosen = plan.matches.count { it.asset.id !in vm.relinkSkip }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { vm.cancelRelinkPlan() },
+            containerColor = Kit.Raised,
+            title = { Text("${plan.matches.size} of ${plan.total} media found", color = Kit.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                    if (plan.matches.isNotEmpty()) Text("Untick any you don't want to relink.", color = Kit.Dim, fontSize = 13.sp)
+                    for (m in plan.matches) {
+                        val on = m.asset.id !in vm.relinkSkip
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { vm.toggleRelink(m.asset.id) }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(20.dp).clip(CircleShape).background(if (on) Kit.Accent else Color(0x33FFFFFF)), contentAlignment = Alignment.Center) {
+                                if (on) Icon(Lucide.Check, null, tint = Kit.Ink, modifier = Modifier.size(13.dp))
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(m.asset.name, color = Kit.Text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "→ ${m.file.name}" + if (m.twins.isNotEmpty()) "  ·  +${m.twins.size} identical" else "",
+                                    color = Kit.Dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    if (plan.missing.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text("${plan.missing.size} not found", color = Kit.Bad, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        for (a in plan.missing) Text(a.name, color = Kit.Dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(10.dp))
+                        Text("Try another folder, or pick the files by hand.", color = Kit.Faint, fontSize = 12.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            KSecondary("Another folder", Modifier.weight(1f)) { vm.cancelRelinkPlan(); pickFolder() }
+                            KSecondary("Pick files", Modifier.weight(1f)) { vm.cancelRelinkPlan(); pickFiles(null) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Text(
+                    "Relink ($chosen)", color = if (chosen > 0) Kit.Accent else Kit.Faint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = chosen > 0) { vm.applyRelink() }.padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            },
+            dismissButton = {
+                Text("Cancel", color = Kit.Text, fontSize = 14.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.cancelRelinkPlan() }.padding(horizontal = 14.dp, vertical = 10.dp))
+            },
+        )
+    }
+    val dups = vm.dupGroups
+    if (dups.isNotEmpty()) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { vm.keepDuplicates() },
+        containerColor = Kit.Raised,
+        title = { Text("Merge duplicate media?", color = Kit.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                Text(
+                    "The same file is in this project more than once. Merging keeps one, and the clips that used the extra copies will use it.",
+                    color = Kit.Dim, fontSize = 14.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                for (g in dups) Text("${g.first().name}  ×${g.size}", color = Kit.Text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        },
+        confirmButton = {
+            Text("Merge", color = Kit.Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.mergeDuplicates() }.padding(horizontal = 14.dp, vertical = 10.dp))
+        },
+        dismissButton = {
+            Text("Keep both", color = Kit.Text, fontSize = 14.sp,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.keepDuplicates() }.padding(horizontal = 14.dp, vertical = 10.dp))
+        },
+    )
+}

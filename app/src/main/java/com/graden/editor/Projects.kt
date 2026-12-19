@@ -409,6 +409,68 @@ object Relink {
         return out
     }
 
+    /** Mídias idênticas (mesmo nome, duração, tamanho...) formam um grupo; a de menor id lidera. */
+    fun dupKey(a: MediaAsset): List<Any> =
+        if (a.bytes > 0) listOf(a.name, a.durationUs, a.bytes, a.width, a.height, a.mime, a.fps)
+        else listOf(a.name, a.durationUs, a.width, a.height, a.mime, a.fps, a.uri)
+
+    fun groups(list: Collection<MediaAsset>): List<List<MediaAsset>> =
+        list.sortedBy { it.id }.groupBy { dupKey(it) }.values.toList()
+
+    class Found(val uri: android.net.Uri, val name: String, val bytes: Long)
+
+    /** Lista os arquivos de uma pasta escolhida e suas subpastas (até 6 níveis e 20 mil arquivos). */
+    fun listTree(context: Context, tree: android.net.Uri, maxFiles: Int = 20_000): List<Found> {
+        val out = ArrayList<Found>()
+        val docs = android.provider.DocumentsContract
+        val cols = arrayOf(
+            docs.Document.COLUMN_DOCUMENT_ID, docs.Document.COLUMN_DISPLAY_NAME,
+            docs.Document.COLUMN_MIME_TYPE, docs.Document.COLUMN_SIZE,
+        )
+        fun walk(docId: String, depth: Int) {
+            if (depth > 6 || out.size >= maxFiles) return
+            val dirs = ArrayList<String>()
+            runCatching {
+                context.contentResolver.query(docs.buildChildDocumentsUriUsingTree(tree, docId), cols, null, null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getString(0) ?: continue
+                        val name = c.getString(1) ?: continue
+                        if (c.getString(2) == docs.Document.MIME_TYPE_DIR) dirs += id
+                        else out += Found(docs.buildDocumentUriUsingTree(tree, id), name, if (c.isNull(3)) 0L else c.getLong(3))
+                    }
+                }
+            }
+            dirs.forEach { walk(it, depth + 1) }
+        }
+        walk(docs.getTreeDocumentId(tree), 0)
+        return out
+    }
+
+    /** Nome, tamanho e duração de um arquivo. */
+    fun probe(context: Context, uri: android.net.Uri, name: String, bytes: Long): RelinkCandidate {
+        var dur = 0L
+        runCatching {
+            val r = android.media.MediaMetadataRetriever()
+            try {
+                r.setDataSource(context, uri)
+                dur = (r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000L
+            } finally { r.release() }
+        }
+        return RelinkCandidate(uri, name, bytes, dur)
+    }
+
+    /**
+     * Procura na pasta os arquivos que podem ser dos [wanted]. A duração (lenta de ler) só é lida
+     * para os que já batem por nome ou por tamanho, então pastas grandes não pesam.
+     */
+    fun scan(context: Context, tree: android.net.Uri, wanted: List<MediaAsset>): List<RelinkCandidate> {
+        val names = wanted.map { it.name.lowercase() }.toSet()
+        val sizes = wanted.map { it.bytes }.filter { it > 0 }.toSet()
+        return listTree(context, tree)
+            .filter { it.name.lowercase() in names || it.bytes in sizes }
+            .map { probe(context, it.uri, it.name, it.bytes) }
+    }
+
     /** Copia o arquivo para files/imported/<projeto>/<id>.<ext> (como o import faz) e devolve o uri novo. */
     fun copyIn(context: Context, projectId: String, a: MediaAsset, from: android.net.Uri): String {
         val ext = a.name.substringAfterLast('.', "").takeIf { it.length in 1..5 } ?: "bin"
@@ -417,3 +479,9 @@ object Relink {
         return android.net.Uri.fromFile(dest).toString()
     }
 }
+
+/** Um casamento encontrado: o asset (e suas cópias idênticas, [twins]) e o arquivo que combinou. */
+class RelinkMatch(val asset: MediaAsset, val twins: List<MediaAsset>, val file: RelinkCandidate)
+
+/** O resultado de uma busca por pasta: o que achou, o que não achou e quantas mídias distintas eram. */
+class RelinkPlan(val matches: List<RelinkMatch>, val missing: List<MediaAsset>, val total: Int)

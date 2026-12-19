@@ -746,27 +746,113 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (uris.isEmpty() || relinkBusy) return
         val app = getApplication<Application>()
         val wanted = relinkable.filter { only == null || it.id == only }
+        // Mídias idênticas contam como uma só; as gêmeas são mescladas depois.
+        val leaders = if (only != null) wanted else Relink.groups(wanted).map { it.first() }
         viewModelScope.launch {
             relinkBusy = true
             val done: Map<Int, String> = withContext(Dispatchers.IO) {
                 val files = Relink.read(app, uris)
                 val pairs: Map<Int, RelinkCandidate> =
-                    if (only != null) wanted.firstOrNull()?.let { a -> files.firstOrNull()?.let { mapOf(a.id to it) } } ?: emptyMap()
-                    else Relink.match(wanted, files)
+                    if (only != null) leaders.firstOrNull()?.let { a -> files.firstOrNull()?.let { mapOf(a.id to it) } } ?: emptyMap()
+                    else Relink.match(leaders, files)
                 pairs.mapNotNull { (id, f) ->
                     val a = assets[id] ?: return@mapNotNull null
                     runCatching { id to Relink.copyIn(app, pid, a, f.uri) }.getOrNull()
                 }.toMap()
             }
-            if (done.isNotEmpty()) {
-                assets = assets.mapValues { (id, a) -> done[id]?.let { a.copy(uri = it, offline = false) } ?: a }
-                assets.values.filter { it.id in done }.forEach { proxyBuilder.enqueue(it); waves.request(it) }
-                save()
+            finishRelink(done, leaders.size)
+        }
+    }
+
+    /** Resultado da busca por pasta, à espera de confirmação; e os que o usuário desmarcou. */
+    var relinkPlan by mutableStateOf<RelinkPlan?>(null)
+        private set
+    var relinkSkip by mutableStateOf<Set<Int>>(emptySet())
+        private set
+    /** Grupos de mídias idênticas, à espera de "Merge" ou "Keep both". */
+    var dupGroups by mutableStateOf<List<List<MediaAsset>>>(emptyList())
+        private set
+
+    fun toggleRelink(id: Int) { relinkSkip = if (id in relinkSkip) relinkSkip - id else relinkSkip + id }
+    fun cancelRelinkPlan() { relinkPlan = null; relinkSkip = emptySet() }
+    fun keepDuplicates() { dupGroups = emptyList() }
+
+    /** Procura as mídias offline numa pasta (e subpastas) e mostra o que achou, sem religar nada ainda. */
+    fun relinkFromFolder(tree: Uri) {
+        if (relinkBusy) return
+        val app = getApplication<Application>()
+        val groups = Relink.groups(relinkable)
+        if (groups.isEmpty()) return
+        viewModelScope.launch {
+            relinkBusy = true
+            val plan = withContext(Dispatchers.IO) {
+                val leaders = groups.map { it.first() }
+                val found = Relink.match(leaders, Relink.scan(app, tree, leaders))
+                RelinkPlan(
+                    matches = groups.filter { it.first().id in found }.map { g -> RelinkMatch(g.first(), g.drop(1), found.getValue(g.first().id)) },
+                    missing = leaders.filter { it.id !in found },
+                    total = groups.size,
+                )
             }
             relinkBusy = false
-            val left = wanted.size - done.size
-            tell(if (done.isEmpty()) "No file matched" else "${done.size} relinked" + if (left > 0) ", $left still offline" else "")
+            relinkSkip = emptySet()
+            relinkPlan = plan
         }
+    }
+
+    /** Religa os casamentos que continuam marcados. */
+    fun applyRelink() {
+        val pid = projectId ?: return
+        val plan = relinkPlan ?: return
+        val chosen = plan.matches.filter { it.asset.id !in relinkSkip }
+        cancelRelinkPlan()
+        if (chosen.isEmpty()) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            relinkBusy = true
+            val done: Map<Int, String> = withContext(Dispatchers.IO) {
+                chosen.mapNotNull { m -> runCatching { m.asset.id to Relink.copyIn(app, pid, m.asset, m.file.uri) }.getOrNull() }.toMap()
+            }
+            finishRelink(done, plan.total)
+        }
+    }
+
+    private fun finishRelink(done: Map<Int, String>, asked: Int) {
+        if (done.isNotEmpty()) {
+            assets = assets.mapValues { (id, a) -> done[id]?.let { a.copy(uri = it, offline = false) } ?: a }
+            assets.values.filter { it.id in done }.forEach { proxyBuilder.enqueue(it); waves.request(it) }
+            save()
+        }
+        relinkBusy = false
+        val left = asked - done.size
+        tell(if (done.isEmpty()) "No file matched" else "${done.size} relinked" + if (left > 0) ", $left still offline" else "")
+        dupGroups = duplicateGroups(done.keys)
+    }
+
+    /** Grupos de mídias idênticas ligadas a este relink: tocadas por ele ([touched]) ou ainda offline. */
+    private fun duplicateGroups(touched: Set<Int>): List<List<MediaAsset>> =
+        assets.values.filter { !isBuiltIn(it) && !it.isReversed && !it.isRaw }
+            .groupBy { Relink.dupKey(it) }.values
+            .filter { g -> g.size > 1 && g.any { it.id in touched || it.offline } }
+
+    /** Mescla cada grupo: fica a que já está online (ou a de menor id); os clipes das outras passam para ela. */
+    fun mergeDuplicates() {
+        val groups = dupGroups
+        dupGroups = emptyList()
+        val remap = HashMap<Int, Int>()
+        for (g in groups) {
+            val keep = g.sortedWith(compareBy<MediaAsset>({ it.offline }, { it.id })).first()
+            g.filter { it.id != keep.id }.forEach { remap[it.id] = keep.id }
+        }
+        if (remap.isEmpty()) return
+        fun fix(ts: List<Track>) = ts.map { t -> t.copy(clips = t.clips.map { c -> remap[c.assetId]?.let { c.copy(assetId = it) } ?: c }) }
+        // Desfazer/refazer também apontam para os assets antigos: sem isso, um "undo" traria clipes sem mídia.
+        val u = undo.map { fix(it) }; undo.clear(); undo.addAll(u)
+        val r = redo.map { fix(it) }; redo.clear(); redo.addAll(r)
+        assets = assets.filterKeys { it !in remap }.mapValues { (_, a) -> remap[a.reverseOf]?.let { a.copy(reverseOf = it) } ?: a }
+        apply(fix(tracks), save = false)
+        save()
+        tell("${remap.size} duplicate media merged")
     }
 
     /** Opens a .graden file as a new project. */
