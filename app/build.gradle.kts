@@ -20,7 +20,7 @@ android {
     namespace = "com.graden.editor"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.graden.editor.alt"
+        applicationId = "com.graden.editor.alt.demo"
         minSdk = 29
         targetSdk = 35
         versionCode = 11
