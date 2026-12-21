@@ -358,7 +358,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
         // Making room on V0, launcher-style: hold a dragged clip over a cut for a moment and the clips after it
         // slide aside; move away and they close up again before anything opens elsewhere.
         val liveDrop = vm.drop
-        val slotKey = liveDrop?.takeIf { it.trackId == V0 }?.index
+        val slotKey = liveDrop?.takeIf { it.trackId == V0 && vm.v0Ripple }?.index
         val slot = remember { mutableStateOf<EditorViewModel.DropTarget?>(null) }
         val room = remember { Animatable(0f) }
         // On V1 and up: a clip dropped into a gap too small for it pushes the clips after the gap along; they slide
@@ -373,7 +373,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
         val pushUs = androidx.compose.animation.core.animateFloatAsState(freePush?.pushUs?.toFloat() ?: 0f, spring(0.8f, 420f), label = "push").value
         LaunchedEffect(slotKey) {
             room.animateTo(0f, tween(110))
-            slot.value = liveDrop?.takeIf { it.trackId == V0 }
+            slot.value = liveDrop?.takeIf { it.trackId == V0 && vm.v0Ripple }
             if (slotKey != null) {
                 delay(180)
                 room.animateTo(1f, spring(0.72f, 320f))
@@ -674,6 +674,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     // A text: its words on a coloured bar (caption, lyrics and music, or a text added by hand).
                     val cap = clip.caption
                     if (cap != null) {
+                        if (clip.id == moving && !vm.v0Ripple) continue
                         drawCaptionBlock(g, cap, xOf(clip.startUs) + push, xOf(clip.endUs) - 2.5f * g.dp + push, top + 3 * g.dp, h - 6 * g.dp, clip.id == moving)
                         continue
                     }
@@ -686,6 +687,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     val by = top + 3 * g.dp
                     val bh = h - 6 * g.dp
                     val lifted = clip.id == moving
+                    if (lifted && !vm.v0Ripple) continue
                     val rev = vm.reversing[clip.id]
                     val selected = clip.id == selectedId
                     // A clip looks the same from frame to frame while the timeline scrolls; it is recorded once and
@@ -758,7 +760,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 drawRoundRect(Color.White.copy(alpha = 0.10f), Offset(x0, (la.top.value - sc)), Size(gapPx - g.dp, la.height.value), CornerRadius(g.corner))
                 drawRoundRect(slotEdge, Offset(x0, (la.top.value - sc)), Size(gapPx - g.dp, la.height.value), CornerRadius(g.corner), style = Stroke(1.5f * g.dp))
             }
-            vm.drop?.let { d ->
+            vm.drop?.takeIf { vm.v0Ripple }?.let { d ->
                 val la = anims.firstOrNull { it.lane.key == d.trackId } ?: return@let
                 val top = (la.top.value - sc)
                 val h = la.height.value
@@ -946,7 +948,10 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 // A tall lane: the name over its lock / hide / mute button. A short one (landscape): side by side, so the
                 // button is always there and always inside the card.
                 if (!low) {
-                    Text(label, color = ink, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(label, color = ink, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                        if (id == V0) V0Mode(vm)
+                    }
                     if (id >= 0) LaneControls(vm, id, la.lane.video, sound)
                 } else Row(Modifier.fillMaxSize().padding(start = 8.dp, end = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                     // Sized from the lane, not the font setting: it always fits.
@@ -1012,6 +1017,7 @@ private fun LaneControls(vm: EditorViewModel, id: Int, visual: Boolean, sound: B
                 LaneSwitch(if (locked) Lucide.Lock else Lucide.LockOpen, if (locked) "Locked" else "Lock", locked) { vm.toggleLock(id) }
                 if (visual) LaneSwitch(if (hidden) Lucide.EyeOff else Lucide.Eye, if (hidden) "Hidden" else "Hide", hidden) { vm.toggleHidden(id) }
                 if (sound) LaneSwitch(if (muted) Lucide.VolumeX else Lucide.Volume, if (muted) "Muted" else "Mute", muted) { vm.toggleMute(id) }
+                if (id == V0) LaneSwitch(null, if (vm.v0Ripple) "Ripple" else "Free", vm.v0Ripple, glyph = { GlueIcon(vm.v0Ripple, it, Modifier.size(20.dp)) }) { vm.toggleV0Ripple() }
             }
         }
     }
@@ -1019,7 +1025,7 @@ private fun LaneControls(vm: EditorViewModel, id: Int, visual: Boolean, sound: B
 
 /** One big switch in a lane's panel: icon and word, lit when on. */
 @Composable
-private fun LaneSwitch(icon: ImageVector, label: String, on: Boolean, onClick: () -> Unit) {
+private fun LaneSwitch(icon: ImageVector?, label: String, on: Boolean, glyph: (@Composable (Color) -> Unit)? = null, onClick: () -> Unit) {
     val view = LocalView.current
     val shape = RoundedCornerShape(12.dp)
     Column(
@@ -1028,7 +1034,8 @@ private fun LaneSwitch(icon: ImageVector, label: String, on: Boolean, onClick: (
             .clickable { view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK); onClick() },
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, label, tint = if (on) Palette.Accent else Palette.Text, modifier = Modifier.size(20.dp))
+        val tint = if (on) Palette.Accent else Palette.Text
+        if (glyph != null) glyph(tint) else icon?.let { Icon(it, label, tint = tint, modifier = Modifier.size(20.dp)) }
         Text(label, color = if (on) Palette.Accent else Palette.TextDim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
     }
 }
@@ -1579,4 +1586,31 @@ private fun hitHandle(vm: EditorViewModel, g: Geo, lanes: List<Lane>, cx: Float,
     if (p.x >= x0 - g.handleW - slack && p.x <= x0 + inner) return -1
     if (p.x >= x1 - inner && p.x <= x1 + g.handleW + slack) return 1
     return 0
+}
+
+/** Chave da V0: Ripple (clips colados, original) ou Free (espaços livres). */
+@Composable
+private fun V0Mode(vm: EditorViewModel) {
+    val ripple = vm.v0Ripple
+    val view = LocalView.current
+    Box(
+        Modifier.width(22.dp).height(20.dp).clip(RoundedCornerShape(7.dp))
+            .background(if (ripple) Palette.Accent.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.22f))
+            .clickable { view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK); vm.toggleV0Ripple() },
+        contentAlignment = Alignment.Center,
+    ) { GlueIcon(ripple, if (ripple) Palette.Accent else Palette.TextDim, Modifier.size(14.dp)) }
+}
+
+/** Dois elos: sobrepostos (colado) ou separados (livre). */
+@Composable
+private fun GlueIcon(glued: Boolean, tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val sw = size.minDimension * 0.12f
+        val lh = size.height * 0.46f
+        val lw = size.width * (if (glued) 0.62f else 0.40f)
+        val y = (size.height - lh) / 2
+        val style = Stroke(sw, cap = StrokeCap.Round)
+        drawRoundRect(tint, Offset(sw / 2, y), Size(lw - sw, lh), CornerRadius(lh / 2), style = style)
+        drawRoundRect(tint, Offset(size.width - lw + sw / 2, y), Size(lw - sw, lh), CornerRadius(lh / 2), style = style)
+    }
 }

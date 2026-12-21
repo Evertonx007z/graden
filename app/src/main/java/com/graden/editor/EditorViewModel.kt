@@ -246,6 +246,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var lockedTracks by mutableStateOf<Set<Int>>(emptySet())
         private set
+    /** Modo da V0 (botão no cabeçalho). true = Ripple (original, V0 sem espaços). false = Free (espaços, nada se move, sobrescreve). */
+    var v0Ripple by mutableStateOf(getApplication<Application>().getSharedPreferences("timeline", 0).getBoolean("v0Ripple", false))
+        private set
     /** Video layers that currently have a clip under the playhead. */
     val trackVisible = mutableStateMapOf<Int, Boolean>()
     /** Which of a lane's two players is the one on screen. */
@@ -1555,6 +1558,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The landing spot on [target] for a clip wanting to start at [wantUs]: snapped, then moved clear of other clips. */
     private fun slot(target: Int, wantUs: Long, durationUs: Long, exceptClip: Long?): DropTarget {
+        if (target == V0 && v0Ripple) { guide(null); return cut(wantUs, durationUs, exceptClip) }
         val others = (tracks.firstOrNull { it.id == target }?.clips ?: emptyList()).filter { it.id != exceptClip }
         val raw = wantUs.coerceAtLeast(0L)
         val snapped = snap(raw, durationUs, exceptClip)
@@ -1563,7 +1567,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (target != lastDropLane) hapticTick++
         lastDropLane = target
         lastDropSlot = slotId
-        val (start, push) = landing(others, snapped, durationUs)
+        // Free: cai exatamente onde a linha do magnet está; o que estiver ali é sobrescrito, nada é empurrado.
+        val (start, push) = if (v0Ripple) landing(others, snapped, durationUs) else Pair<Long, Pair<Long, Long>?>(snapped, null)
         if (push != null && push.second > 0L && (lastPushFrom != push.first)) hapticTick++
         lastPushFrom = push?.first ?: -1L
         return DropTarget(target, start, durationUs, pushFromUs = push?.first ?: 0L, pushUs = push?.second ?: 0L)
@@ -1593,6 +1598,45 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         return gapStart to (gapEnd to durationUs - (gapEnd - gapStart))
     }
 
+    /** Rule 2 (Ripple mode): the cut on V0 nearest to [wantUs], as an insertion point. */
+    private fun cut(wantUs: Long, durationUs: Long, exceptClip: Long?): DropTarget {
+        val v0 = tracks.first { it.id == V0 }.clips
+        val own = v0.firstOrNull { it.id == exceptClip }
+        val rest = v0.filter { it.id != exceptClip }
+        // Measure against V0 as it will be without the clip being moved.
+        val t = when {
+            own == null -> wantUs
+            wantUs >= own.endUs -> wantUs - own.durationUs
+            wantUs > own.startUs -> own.startUs
+            else -> wantUs
+        }.coerceAtLeast(0L)
+        var at = 0L
+        var index = rest.size
+        for ((i, c) in rest.withIndex()) {
+            if (t < at + c.durationUs / 2) {
+                index = i
+                break
+            }
+            at += c.durationUs
+        }
+        val cutUs = rest.take(index).sumOf { it.durationUs }
+        if (V0 != lastDropLane || index.toLong() != lastDropSlot) hapticTick++
+        lastDropLane = V0
+        lastDropSlot = index.toLong()
+        // Shown where that cut is now: after the moved clip's footprint if the cut lies beyond it.
+        val shown = cutUs + if (own != null && index > v0.indexOf(own)) own.durationUs else 0L
+        return DropTarget(V0, shown, durationUs, index)
+    }
+
+    /** V0 with [clip] put into cut [index] (taking it out first if it is already there), packed from zero. */
+    private fun insertV0(ts: List<Track>, clip: Clip, index: Int): List<Track> = ts.map { t ->
+        if (t.id != V0) t else {
+            val rest = t.clips.filter { it.id != clip.id }.sortedBy { it.startUs }.toMutableList()
+            rest.add(index.coerceIn(0, rest.size), clip)
+            t.copy(clips = pack(rest))
+        }
+    }
+
     private fun pack(ordered: List<Clip>): List<Clip> {
         var at = 0L
         return ordered.map { c -> c.copy(startUs = at).also { at += c.durationUs } }
@@ -1602,8 +1646,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
      * Clips on the unlocked lanes that start at or after [fromUs] move by [deltaUs] (ripple delete),
      * re-seated in order so a shift can never make two overlap.
      */
-    private fun ripple(ts: List<Track>, fromUs: Long, deltaUs: Long): List<Track> = if (deltaUs == 0L) ts else ts.map { t ->
-        if (t.id in lockedTracks) t
+    private fun ripple(ts: List<Track>, fromUs: Long, deltaUs: Long, includeV0: Boolean = false): List<Track> = if (deltaUs == 0L) ts else ts.map { t ->
+        if ((t.id == V0 && !includeV0) || t.id in lockedTracks) t
         else {
             var floor = 0L
             t.copy(clips = t.clips.sortedBy { it.startUs }.map { c ->
@@ -1626,7 +1670,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         clearDrop()
         confirmTick++
         val clip = Clip(nextClipId++, a.id, 0L, a.durationUs)
-        commit(insert(pushed(tracks, d, null), clip, d.trackId, !a.isAudio, d.startUs))
+        if (!v0Ripple) commit(overwrite(tracks, clip, d.trackId, !a.isAudio, d.startUs))
+        else if (d.trackId == V0) commit(ripple(insertV0(tracks, clip, d.index), d.startUs, clip.durationUs))
+        else commit(insert(pushed(tracks, d, null), clip, d.trackId, !a.isAudio, d.startUs))
         selectedClipId = clip.id
     }
 
@@ -1656,6 +1702,39 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         var s = desired.coerceAtLeast(0L)
         for (c in others.sortedBy { it.startUs }) if (s < c.endUs && s + durationUs > c.startUs) s = c.endUs
         return s
+    }
+
+    /**
+     * Modo Free: limpa o trecho [fromUs, toUs) da faixa para o clip solto ali, como o overwrite do Premiere:
+     * o que está dentro some, o que é cortado pelas bordas é aparado, um clip que envolve o trecho é dividido em dois.
+     */
+    private fun carve(clips: List<Clip>, fromUs: Long, toUs: Long): List<Clip> = clips.flatMap { c ->
+        val kept: List<Clip> = when {
+            c.endUs <= fromUs || c.startUs >= toUs -> listOf(c)
+            c.startUs >= fromUs && c.endUs <= toUs -> emptyList()
+            c.startUs < fromUs && c.endUs > toUs -> {
+                val (left, rest) = halves(c, fromUs - c.startUs)
+                listOf(left, halves(rest, toUs - rest.startUs).second)
+            }
+            c.startUs < fromUs -> listOf(halves(c, fromUs - c.startUs).first)
+            else -> listOf(halves(c, toUs - c.startUs).second.copy(id = c.id))
+        }
+        kept.filter { it.durationUs >= MIN_CLIP_US }
+    }
+
+    /** Modo Free: [clip] vai exatamente em [startUs] na faixa [trackId] (criada se for NEW_VIDEO / NEW_AUDIO), sobrescrevendo o que estiver ali. */
+    private fun overwrite(ts: List<Track>, clip: Clip, trackId: Int, video: Boolean, startUs: Long): List<Track> {
+        val at = startUs.coerceAtLeast(0L)
+        val placed = clip.copy(startUs = at)
+        val list = ts.toMutableList()
+        var i = list.indexOfFirst { it.id == trackId }
+        if (i < 0) {
+            i = if (video) list.indexOfLast { it.pictures } + 1 else 0
+            list.add(i, Track(nextTrackId++, video, emptyList(), nextName(video, list)))
+        }
+        val t = list[i]
+        list[i] = t.copy(clips = carve(t.clips.filter { it.id != clip.id }, at, placed.endUs) + placed)
+        return list
     }
 
     /** Pulls [startUs] onto a nearby edge (timeline start, playhead, other clips) by either end of the clip. */
@@ -1752,9 +1831,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         var nc = old.copy(ramp = if (Ramp.isFree(r)) r else r.map { it.coerceIn(0.1f, 10f) })
         // The average speed, which the rest of the editor reads where it only needs a rough figure.
         nc = if (r.isEmpty()) nc.copy(speed = 1f) else nc.copy(speed = (nc.srcLenUs.toFloat() / nc.durationUs.coerceAtLeast(1L)).coerceIn(0.1f, 10f))
-        // What comes after it on its lane only moves if the new end would overlap it, so gaps are kept.
+        // Ripple: what comes after it moves with its new end. Free: only what would overlap moves, gaps are kept.
+        val delta = nc.endUs - old.endUs
         val ts = tracks.map { t ->
             if (t.id != l.trackId) t
+            else if (v0Ripple) t.copy(clips = t.clips.map { x -> if (x.id == old.id) nc else if (x.startUs >= old.endUs) x.copy(startUs = x.startUs + delta) else x })
             else {
                 var floor = nc.endUs
                 t.copy(clips = t.clips.map { x ->
@@ -2071,7 +2152,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             at += piece.durationUs
         }
         if (pieces.isEmpty()) return 0
-        commit(withClip(c.id) { pieces })
+        val removedUs = c.durationUs - pieces.sumOf { it.durationUs }
+        var next = withClip(c.id) { pieces }
+        if (l.trackId == V0 && v0Ripple) next = ripple(next.map { t -> if (t.id != V0) t else t.copy(clips = pack(t.clips)) }, c.endUs, -removedUs)
+        commit(next)
         if (soundClipId != null) soundClipId = pieces.first().id
         selectedClipId = pieces.first().id
         return cuts.size
@@ -2081,14 +2165,36 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val l = selectedClipId?.let(::locate) ?: return
         if (l.trackId in lockedTracks) return
         val removed = withClip(l.clip.id) { emptyList() }
-        commit(removed)
+        commit(if (l.trackId == V0 && v0Ripple) ripple(removed, l.clip.endUs, -l.clip.durationUs) else removed)
+    }
+
+    fun toggleV0Ripple() {
+        val on = !v0Ripple
+        v0Ripple = on
+        getApplication<Application>().getSharedPreferences("timeline", 0).edit().putBoolean("v0Ripple", on).apply()
+        clearDrop()
+        if (on && V0 !in lockedTracks) {
+            // Voltando a V0 sem espaços: os buracos fecham e as outras faixas acompanham (sincronia mantida). Um passo de undo.
+            val gaps = ArrayList<Pair<Long, Long>>()
+            var cursor = 0L
+            for (c in tracks.first { it.id == V0 }.clips.sortedBy { it.startUs }) {
+                if (c.startUs > cursor) gaps += cursor to c.startUs
+                cursor = c.endUs
+            }
+            if (gaps.isNotEmpty()) {
+                var ts = tracks
+                for ((from, to) in gaps.asReversed()) ts = ripple(ts, to, from - to)
+                commit(ts)
+            }
+        }
+        tell(if (on) "V0: Ripple · clips stay glued" else "V0: Free · gaps allowed, nothing moves")
     }
 
     /** Deleta e fecha o espaço em todas as faixas destravadas (áudio acompanha). */
     fun rippleDeleteSelected() {
         val l = selectedClipId?.let(::locate) ?: return
         if (l.trackId in lockedTracks) return
-        commit(ripple(withClip(l.clip.id) { emptyList() }, l.clip.endUs, -l.clip.durationUs))
+        commit(ripple(withClip(l.clip.id) { emptyList() }, l.clip.endUs, -l.clip.durationUs, includeV0 = true))
     }
 
     /**
@@ -2170,6 +2276,16 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             fun carry(set: Set<Int>) = if (above.id in set) set - above.id + V0 else set - V0
             hiddenTracks = carry(hiddenTracks)
             mutedTracks = carry(mutedTracks)
+            if (v0Ripple) {
+                // Os espaços da camada fecham ao virar V0 sem espaços; as outras faixas acompanham.
+                val gaps = ArrayList<Pair<Long, Long>>()
+                var cursor = 0L
+                for (c in above.clips) {
+                    if (c.startUs > cursor) gaps += cursor to c.startUs
+                    cursor = c.endUs
+                }
+                for ((from, to) in gaps.asReversed()) list = ripple(list, to, from - to)
+            }
             list = list.filter { it.id != above.id }.map { if (it.id == V0) it.copy(clips = above.clips) else it }
         }
         val v0 = list.indexOfFirst { it.id == V0 }
@@ -2181,7 +2297,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             for (t in list) named += if (t.captions && t.name.startsWith("C")) t.copy(name = nextName(true, list.filter { o -> !(o.captions && o.name.startsWith("C")) } + named)) else t
             list = named
         }
-        return list
+        return list.map { if (it.id == V0 && v0Ripple) it.copy(clips = pack(it.clips)) else it }
     }
 
     private fun apply(ts: List<Track>, save: Boolean = true) {
@@ -3146,14 +3262,33 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // now, the start). The timeline never moves for a trim (except the edge auto-scroll), so these stay put while
         // the finger looks for them. A V0 end moves the clips after it along, so it snaps against the other lanes only.
         val deltaUs = run {
+            val v0Right = l.trackId == V0 && !trimLeft && v0Ripple
             val moving = if (trimLeft) orig.startUs + fingerUs else orig.endUs + fingerUs
-            val edge = nearEdge(moving, orig.id)
+            val edge = nearEdge(moving, orig.id, exceptLane = if (v0Right) V0 else null)
             guide(edge)
             if (edge == null) fingerUs else edge - (if (trimLeft) orig.startUs else orig.endUs)
         }
         val sp = orig.speed
         // The finger moves in timeline time; the source moves at the clip's speed.
         val srcDelta = (deltaUs * sp).toLong()
+        if (l.trackId == V0 && v0Ripple) {
+            // Rule 2: on V0 the clip keeps its place and the clips after it follow its new length.
+            val longest = if (a.isImage) Long.MAX_VALUE / 4 else a.durationUs
+            if (trimLeft) {
+                val newIn = (orig.inUs + srcDelta).coerceIn(if (a.isImage) orig.outUs - longest else 0L, orig.outUs - MIN_CLIP_US)
+                if (!a.isImage) trimProxy?.let { scrub.show(it, newIn) }
+                val moved = orig.copy(inUs = newIn, startUs = orig.startUs + ((newIn - orig.inUs) / sp).toLong())
+                tracks = tracks.map { t -> if (t.id != V0) t else t.copy(clips = t.clips.map { if (it.id == orig.id) moved else it }) }
+                return
+            }
+            val updated = run {
+                val newOut = (orig.outUs + srcDelta).coerceIn(orig.inUs + MIN_CLIP_US, longest)
+                if (!a.isImage) trimProxy?.let { scrub.show(it, newOut - (1_000_000f / a.fps).toLong()) }
+                orig.copy(outUs = newOut)
+            }
+            tracks = tracks.map { t -> if (t.id != V0) t else t.copy(clips = pack(t.clips.map { if (it.id == orig.id) updated else it })) }
+            return
+        }
         val others = tracks.first { it.id == l.trackId }.clips.filter { it.id != orig.id }
         val updated = if (a.isImage) {
             // Rule 3: a picture has no source length, so either edge can be pulled out as far as its neighbours allow.
@@ -3189,6 +3324,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val before = trimBefore
         val now = locate(l.clip.id)?.clip
         if (before != null && now != l.clip) pushUndo(before)
+        if (l.trackId == V0 && trimLeft && v0Ripple) tracks = tracks.map { t -> if (t.id != V0) t else t.copy(clips = pack(t.clips)) }
+        if (l.trackId == V0 && now != null && v0Ripple) tracks = ripple(tracks, l.clip.endUs, now.durationUs - l.clip.durationUs)
         apply(tracks)
         settle()
     }
@@ -4810,7 +4947,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val clip = Clip(nextClipId++, CAPTION_ASSET, 0L, textUs, d.startUs, caption = cap)
         val list = pushed(tracks, d, null).toMutableList()
         val i = list.indexOfFirst { it.id == d.trackId }
-        if (i >= 0) list[i] = list[i].copy(clips = list[i].clips + clip.copy(startUs = freeStart(list[i].clips, d.startUs, textUs)))
+        if (i >= 0) list[i] = list[i].copy(clips = if (v0Ripple) list[i].clips + clip.copy(startUs = freeStart(list[i].clips, d.startUs, textUs))
+            else carve(list[i].clips, d.startUs, d.startUs + textUs) + clip.copy(startUs = d.startUs))
         else list.add(list.indexOfLast { it.video } + 1, Track(nextTrackId++, true, listOf(clip), nextName(true, list), captions = true))
         commit(list)
         selectedClipId = clip.id
@@ -4982,8 +5120,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
      * a gap can be seen and closed. On V0 the clips always touch (what follows moves along), so there are no
      * limits; on other lanes an edge may go up to its neighbour, or to the start of the timeline.
      */
-    class TrimSession(val trackId: Int, val asset: MediaAsset, val orig: Clip, val prev: Clip?, val next: Clip?) {
-        val onV0: Boolean get() = false
+    class TrimSession(val trackId: Int, val asset: MediaAsset, val orig: Clip, val prev: Clip?, val next: Clip?, val ripple: Boolean = true) {
+        val onV0: Boolean get() = trackId == 0 && ripple
     }
 
     var trimSession by mutableStateOf<TrimSession?>(null)
@@ -5226,7 +5364,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val lane = tracks.first { it.id == l.trackId }.clips
         val next = lane.filter { it.startUs >= l.clip.endUs && it.id != l.clip.id }.minByOrNull { it.startUs }
         val prev = lane.filter { it.endUs <= l.clip.startUs && it.id != l.clip.id }.maxByOrNull { it.endUs }
-        trimSession = TrimSession(l.trackId, a, l.clip, prev, next)
+        trimSession = TrimSession(l.trackId, a, l.clip, prev, next, v0Ripple)
         trimStartUs = l.clip.startUs
         trimIn = l.clip.inUs
         trimOut = l.clip.outUs
@@ -5303,7 +5441,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val updated = trimmedClip(t)
         if (updated == t.orig) return
         val lane = trimLaneNow()
-        val ts = tracks.map { tr -> if (tr.id == t.trackId) tr.copy(clips = lane) else tr }
+        var ts = tracks.map { tr -> if (tr.id == t.trackId) tr.copy(clips = lane) else tr }
+        if (t.trackId == V0 && v0Ripple) ts = ripple(ts, t.orig.endUs, updated.durationUs - t.orig.durationUs)
         tracks = normalize(ts)
     }
 
@@ -5550,10 +5689,18 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         clearDrop()
         if (d == null) return
         val c = l.clip
-        if (d.trackId == l.trackId && d.startUs == c.startUs) return
+        val v0 = tracks.first { it.id == V0 }.clips
+        if (d.trackId == l.trackId && (if (l.trackId == V0 && v0Ripple) d.index == v0.indexOfFirst { it.id == c.id } else d.startUs == c.startUs)) return
         val video = tracks.first { it.id == l.trackId }.video
         var ts = withClip(c.id) { emptyList() }
-        ts = insert(pushed(ts, d, c.id), c, d.trackId, video, d.startUs)
+        if (!v0Ripple) ts = overwrite(ts, c, d.trackId, video, d.startUs)
+        else if (d.trackId == V0) {
+            ts = insertV0(ts, c, d.index)
+            if (l.trackId != V0) ts = ripple(ts, v0.take(d.index).sumOf { it.durationUs }, c.durationUs)
+        } else {
+            ts = insert(pushed(ts, d, c.id), c, d.trackId, video, d.startUs)
+            if (l.trackId == V0) ts = ripple(ts, c.endUs, -c.durationUs)
+        }
         confirmTick++
         commit(ts)
         selectedClipId = c.id
