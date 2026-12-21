@@ -553,9 +553,9 @@ private fun AssetCard(
             }
         }
         // Docked, the tiles stand alone (the name is in the tap menu), so many more fit for quick dragging.
-        if (list || !LocalCompact.current) InfoSlot(list) {
+        InfoSlot(list) {
             Label(a.name)
-            Text(
+            if (list || !LocalCompact.current) Text(
                 if (from != null) "From $from" else if (a.offline) "Offline · tap to relink" else if (status != null && !status.ready) status.text
                 else if (vm.isBuiltIn(a)) "Built in · for gaps and fades" else specs(a),
                 color = if (from != null) Palette.VideoLabel else if (a.offline) Kit.Bad else if (status != null && !status.ready) Kit.Accent else Kit.Dim,

@@ -118,72 +118,101 @@ fun SourcePreviewDialog(vm: EditorViewModel, a: MediaAsset, onClose: () -> Unit)
         playing = !playing
     }
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
-            Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 28.dp).clip(sq(22)).background(Palette.Bg).padding(5.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Row(Modifier.fillMaxWidth().height(48.dp).pane().padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                BarKey(Lucide.X, "Close") { onClose() }
-                Text(
-                    a.name, color = Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-                )
-                Text(clipLength(a.durationUs), color = Palette.TextDim, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-            }
-            // A imagem
-            Box(Modifier.fillMaxWidth().weight(1f).pane().background(Color.Black), contentAlignment = Alignment.Center) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { c ->
-                        (LayoutInflater.from(c).inflate(R.layout.preview_player, null) as PlayerView).apply { this.player = exo }
-                    },
-                )
-                // Toque na imagem: play/pause.
-                Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null) { toggle() })
-            }
-            // Controles
-            Column(Modifier.fillMaxWidth().pane().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PageDeck(
-                    left = { k ->
-                        Column {
-                            DeckTime(Palette.Accent, 12.5f, k) { pvClock(pos) }
-                            Text(pvClock(dur), color = Palette.TextDim, fontSize = k.sp(10f), lineHeight = k.sp(12f), fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
-                        }
-                    },
-                    right = { },
-                ) { k ->
-                    DeckButton(Lucide.ChevronsLeft, "Back", k, side = 33f) { seek(pos - jump) }
-                    DeckButton(Lucide.FrameBack, "Back one frame", k, side = 33f) { playing = false; seek(pos - frame) }
-                    PlayKey(playing, k.dp(44f), if (playing) "Pause" else "Play") { toggle() }
-                    DeckButton(Lucide.FrameForward, "Forward one frame", k, side = 33f) { playing = false; seek(pos + frame) }
-                    DeckButton(Lucide.ChevronsRight, "Forward", k, side = 33f) { seek(pos + jump) }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        // Janela inteira, descontando o recorte da câmera e as barras laterais.
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+            val wide = maxWidth > maxHeight
+
+            val header: @Composable () -> Unit = {
+                Row(Modifier.fillMaxWidth().height(if (wide) 44.dp else 48.dp).pane().padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BarKey(Lucide.X, "Close") { onClose() }
+                    Text(
+                        a.name, color = Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                    )
+                    Text(clipLength(a.durationUs), color = Palette.TextDim, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                 }
-                Filmstrip(
-                    vm, a, pos, dur, inUs, outUs,
-                    onSeek = { us, fast -> seek(us, fast) },
-                    onSettle = { seek(pos) },
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                )
-                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    MarkKey("IN", inUs, Modifier.weight(1f), onMark = {
-                        inUs = pos
-                        if ((outUs ?: Long.MAX_VALUE) <= pos) outUs = null
-                    }, onClear = { inUs = null })
-                    MarkKey("OUT", outUs, Modifier.weight(1f), onMark = {
-                        outUs = pos
-                        if ((inUs ?: -1L) >= pos) inUs = null
-                    }, onClear = { outUs = null })
+            }
+
+            val video: @Composable (Modifier) -> Unit = { m ->
+                Box(m.pane().background(Color.Black), contentAlignment = Alignment.Center) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { c ->
+                            (LayoutInflater.from(c).inflate(R.layout.preview_player, null) as PlayerView).apply { this.player = exo }
+                        },
+                    )
+                    // Toque na imagem: play/pause.
+                    Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null) { toggle() })
                 }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    LoopKey(loop, Modifier.width(92.dp)) { loop = !loop }
-                    val s = inUs ?: 0L
-                    val e = outUs ?: dur
-                    AddKey(
-                        when (added) { true -> "Added"; false -> "Can't add"; null -> "Add to timeline" },
-                        "${pvClock(e - s)} · at ${vm.tc(vm.playheadUs)}",
-                        Modifier.weight(1f),
-                    ) { added = vm.addRange(a, s, e) }
+            }
+
+            val controls: @Composable (Modifier) -> Unit = { m ->
+                Column(m.pane().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(if (wide) 6.dp else 8.dp)) {
+                    PageDeck(
+                        left = { k ->
+                            Column {
+                                DeckTime(Palette.Accent, 12.5f, k) { pvClock(pos) }
+                                Text(pvClock(dur), color = Palette.TextDim, fontSize = k.sp(10f), lineHeight = k.sp(12f), fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
+                            }
+                        },
+                        right = { },
+                    ) { k ->
+                        DeckButton(Lucide.ChevronsLeft, "Back", k, side = 33f) { seek(pos - jump) }
+                        DeckButton(Lucide.FrameBack, "Back one frame", k, side = 33f) { playing = false; seek(pos - frame) }
+                        PlayKey(playing, k.dp(44f), if (playing) "Pause" else "Play") { toggle() }
+                        DeckButton(Lucide.FrameForward, "Forward one frame", k, side = 33f) { playing = false; seek(pos + frame) }
+                        DeckButton(Lucide.ChevronsRight, "Forward", k, side = 33f) { seek(pos + jump) }
+                    }
+                    Filmstrip(
+                        vm, a, pos, dur, inUs, outUs,
+                        onSeek = { us, fast -> seek(us, fast) },
+                        onSettle = { seek(pos) },
+                        // Paisagem: a faixa estica e ocupa a altura que sobrar. Retrato: altura fixa.
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                            .then(if (wide) Modifier.weight(1f).heightIn(min = 40.dp) else Modifier.height(64.dp)),
+                    )
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        MarkKey("IN", inUs, Modifier.weight(1f), onMark = {
+                            inUs = pos
+                            if ((outUs ?: Long.MAX_VALUE) <= pos) outUs = null
+                        }, onClear = { inUs = null })
+                        MarkKey("OUT", outUs, Modifier.weight(1f), onMark = {
+                            outUs = pos
+                            if ((inUs ?: -1L) >= pos) inUs = null
+                        }, onClear = { outUs = null })
+                    }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        LoopKey(loop, Modifier.width(92.dp)) { loop = !loop }
+                        val s = inUs ?: 0L
+                        val e = outUs ?: dur
+                        AddKey(
+                            when (added) { true -> "Added"; false -> "Can't add"; null -> "Add to timeline" },
+                            "${pvClock(e - s)} · at ${vm.tc(vm.playheadUs)}",
+                            Modifier.weight(1f),
+                        ) { added = vm.addRange(a, s, e) }
+                    }
+                }
+            }
+
+            Column(
+                Modifier.fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = if (wide) 8.dp else 28.dp)
+                    .clip(sq(22)).background(Palette.Bg).padding(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                header()
+                if (wide) {
+                    Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        video(Modifier.weight(1.15f).fillMaxHeight())
+                        controls(Modifier.weight(1f).fillMaxHeight())
+                    }
+                } else {
+                    video(Modifier.fillMaxWidth().weight(1f))
+                    controls(Modifier.fillMaxWidth())
                 }
             }
         }
@@ -201,7 +230,7 @@ private fun Filmstrip(
     val proxy = vm.proxies[a.id]
     fun timeAt(x: Float, w: Int): Long = (x / w.coerceAtLeast(1) * dur).toLong().coerceIn(0L, dur)
     BoxWithConstraints(
-        modifier.fillMaxWidth().height(64.dp).well(sq(10))
+        modifier.fillMaxWidth().well(sq(10))
             .pointerInput(dur) { detectTapGestures { o -> seekNow(timeAt(o.x, size.width), false) } }
             .pointerInput(dur) {
                 detectDragGestures(
