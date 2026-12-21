@@ -227,6 +227,13 @@ fun EditorScreen(vm: EditorViewModel) {
     var phoneShare by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(-1f) }
     val layoutPrefs = remember { context.getSharedPreferences("layout", android.content.Context.MODE_PRIVATE) }
     var sideSwap by remember { mutableStateOf(layoutPrefs.getBoolean("sideSwap", false)) }
+    // Paisagem: fração da coluna lateral ocupada pelo Tools (0 = recolhido).
+    var toolsShare by remember { mutableFloatStateOf(layoutPrefs.getFloat("toolsShare", 0.55f)) }
+    var toolsColumnPx by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(toolsShare) {
+        kotlinx.coroutines.delay(300) // grava só quando o dedo para
+        layoutPrefs.edit().putFloat("toolsShare", toolsShare).apply()
+    }
     // Tapping the Edit tab opens its tools above the tab bar; tapping it again folds them away.
 
     // A light tick when a dragged clip clicks into a slot, a firmer one when it is dropped.
@@ -474,9 +481,20 @@ fun EditorScreen(vm: EditorViewModel) {
                                 page == Page.SOUND -> SoundBody(vm, soon, Modifier.fillMaxWidth().weight(1f).pageMotion(edge).pane(), strip = false)
                                 pages -> Column(Modifier.fillMaxWidth().weight(1f).pageMotion(edge).pane()) { body() }
                                 else -> Box(Modifier.fillMaxWidth().weight(1f).pageMotion(Edge.UNDER)) {
-                                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        Box(Modifier.fillMaxWidth().weight(0.45f).pane()) { media(true) }
-                                        ToolPanel(vm, soon, Modifier.fillMaxWidth().weight(0.55f).pane(), onSwap = { sideSwap = !sideSwap; layoutPrefs.edit().putBoolean("sideSwap", sideSwap).apply() })
+                                    Column(
+                                        Modifier.fillMaxSize().onGloballyPositioned { toolsColumnPx = it.size.height.toFloat() },
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Box(Modifier.fillMaxWidth().weight(1f - toolsShare).pane()) { media(true) }
+                                        // Altura que sobra para os dois painéis (sem o divisor de 20dp e os dois vãos de 5dp).
+                                        val freePx = (toolsColumnPx - with(LocalDensity.current) { 30.dp.toPx() }).coerceAtLeast(1f)
+                                        SplitGrip(freePx, toolsShare, 0f, 0.75f, 0.55f) {
+                                            toolsShare = if (it < 0.12f) 0f else it.coerceAtMost(0.75f)
+                                        }
+                                        // weight(0f) derruba o app, por isso o painel sai da tela quando recolhido.
+                                        if (toolsShare > 0f) {
+                                            ToolPanel(vm, soon, Modifier.fillMaxWidth().weight(toolsShare).pane(), onSwap = { sideSwap = !sideSwap; layoutPrefs.edit().putBoolean("sideSwap", sideSwap).apply() })
+                                        }
                                     }
                                     DockPanel(vm, dock, edge, Modifier.fillMaxSize())
                                 }

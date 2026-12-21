@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +72,10 @@ import com.graden.editor.EditorViewModel
 @Composable
 internal fun ClipActionBar(vm: EditorViewModel, l: com.graden.editor.EditorViewModel.Located, show: Boolean, rulerH: Float, headerW: Float, laneTop: () -> Float, laneH: () -> Float, gap: Boolean = false) {
     val picture = vm.motionClip() != null
+    // Só corta o clipe desta barra: a agulha precisa estar dentro dele.
+    val canCut by remember(l.startUs, l.clip.endUs) {
+        derivedStateOf { vm.playheadUs > l.startUs && vm.playheadUs < l.clip.endUs && vm.canSplit }
+    }
     // 1: the pointer is at the bottom (the bar is above its clip); -1: at the top; 0: none.
     var side by remember { mutableIntStateOf(1) }
     var tipX by remember { mutableFloatStateOf(0f) }
@@ -130,6 +135,7 @@ internal fun ClipActionBar(vm: EditorViewModel, l: com.graden.editor.EditorViewM
                     Action(null, "Curve", curve = true, enabled = vm.curveSegment() != null) { vm.openCurve() }
                     Seam()
                 }
+                Action(Lucide.Split, "Split", enabled = canCut) { vm.split() }
                 Action(Lucide.Lock, "Lock") { vm.toggleLock(l.trackId) }
                 Action(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
                 Seam()
