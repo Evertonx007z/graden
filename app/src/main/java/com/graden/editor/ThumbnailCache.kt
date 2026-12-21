@@ -34,7 +34,7 @@ class ThumbnailCache(private val context: Context) {
     private val failed = HashSet<Long>()
     private val main = Handler(Looper.getMainLooper())
     /** Every thumbnail is also kept on disk, small, so the next time (the project list, reopening) it is there at once. */
-    private val disk = java.io.File(context.cacheDir, "thumbs").apply { mkdirs() }
+    private val disk = java.io.File(context.cacheDir, "thumbs2").apply { mkdirs() }
     private fun diskFile(key: Long) = java.io.File(disk, java.lang.Long.toHexString(key) + ".jpg")
 
     /** Whether the thumbnail is ready in memory (for the start-up screen to wait for the first covers). */
@@ -52,6 +52,7 @@ class ThumbnailCache(private val context: Context) {
 
     init {
         repeat(WORKERS) { i -> Thread({ work() }, "thumbs-$i").apply { isDaemon = true; priority = Thread.MIN_PRIORITY + 1 }.start() }
+        Thread { java.io.File(context.cacheDir, "thumbs").deleteRecursively() }.start()
     }
 
     /** [proxyPath], when present, is decoded instead of the original: it is small and every frame is a keyframe. */
@@ -93,7 +94,17 @@ class ThumbnailCache(private val context: Context) {
                         if (req.source.startsWith("/")) setDataSource(req.source) else setDataSource(context, Uri.parse(req.source))
                     }
                 }
-                r.getScaledFrameAtTime(req.timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, THUMB_W, THUMB_H)
+                // Tamanho na proporção do vídeo (com a rotação aplicada), lado maior = THUMB_W.
+                val vw = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val vh = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val dw = if (rot == 90 || rot == 270) vh else vw
+                val dh = if (rot == 90 || rot == 270) vw else vh
+                val (ow, oh) = if (dw > 0 && dh > 0) {
+                    val k = THUMB_W.toFloat() / maxOf(dw, dh)
+                    (dw * k).toInt().coerceAtLeast(2) to (dh * k).toInt().coerceAtLeast(2)
+                } else THUMB_W to THUMB_W * 9 / 16
+                r.getScaledFrameAtTime(req.timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, ow, oh)
             } catch (e: Exception) {
                 retrievers.remove(req.source)?.let { runCatching { it.release() } }
                 null
@@ -132,7 +143,7 @@ class ThumbnailCache(private val context: Context) {
         const val WORKERS = 2
         // A screen of eight lanes can ask for a couple of hundred filmstrip pictures at once.
         const val MAX_QUEUE = 256
-        const val THUMB_W = 160
+        const val THUMB_W = 256
         const val THUMB_H = 160
     }
 }

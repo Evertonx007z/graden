@@ -532,7 +532,6 @@ private fun AssetCard(
     }
 }
 
-@Composable
 /** Botão pequeno de play no canto da miniatura: abre a pré-visualização rápida. */
 @Composable
 private fun PreviewButton(modifier: Modifier, onClick: () -> Unit) {
@@ -549,6 +548,7 @@ private fun PreviewButton(modifier: Modifier, onClick: () -> Unit) {
     }
 }
 
+@Composable
 private fun Tag(text: String, modifier: Modifier, mono: Boolean = false, small: Boolean = false) {
     Text(
         text, color = Color.White, fontSize = if (small) 8.sp else 10.sp, fontWeight = FontWeight.SemiBold, fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
