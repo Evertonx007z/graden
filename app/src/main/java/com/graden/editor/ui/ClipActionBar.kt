@@ -69,7 +69,7 @@ import com.graden.editor.EditorViewModel
  * [laneH] are the clip's lane inside the timeline, in pixels, read as it is placed so it moves without recomposing.
  */
 @Composable
-internal fun ClipActionBar(vm: EditorViewModel, l: com.graden.editor.EditorViewModel.Located, show: Boolean, rulerH: Float, headerW: Float, laneTop: () -> Float, laneH: () -> Float) {
+internal fun ClipActionBar(vm: EditorViewModel, l: com.graden.editor.EditorViewModel.Located, show: Boolean, rulerH: Float, headerW: Float, laneTop: () -> Float, laneH: () -> Float, gap: Boolean = false) {
     val picture = vm.motionClip() != null
     // 1: the pointer is at the bottom (the bar is above its clip); -1: at the top; 0: none.
     var side by remember { mutableIntStateOf(1) }
@@ -121,17 +121,20 @@ internal fun ClipActionBar(vm: EditorViewModel, l: com.graden.editor.EditorViewM
                 .padding(horizontal = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (picture) {
-                val onKey = vm.keyHere() != null
-                Action(null, if (onKey) "Remove" else "Keyframe", ink = Palette.Accent, diamond = if (onKey) -1 else 1) { vm.toggleKey() }
-                // Only between two keyframes is there a stretch to shape; elsewhere it stays greyed.
-                Action(null, "Curve", curve = true, enabled = vm.curveSegment() != null) { vm.openCurve() }
+            if (gap) {
+                Action(Lucide.Trash, "Delete", ink = Color(0xFFFF7B74)) { vm.deleteGap() }
+            } else {
+                if (picture) {
+                    val onKey = vm.keyHere() != null
+                    Action(null, if (onKey) "Remove" else "Keyframe", ink = Palette.Accent, diamond = if (onKey) -1 else 1) { vm.toggleKey() }
+                    Action(null, "Curve", curve = true, enabled = vm.curveSegment() != null) { vm.openCurve() }
+                    Seam()
+                }
+                Action(Lucide.Lock, "Lock") { vm.toggleLock(l.trackId) }
+                Action(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
                 Seam()
+                Action(Lucide.Trash, "Delete", ink = Color(0xFFFF7B74)) { vm.deleteSelected() }
             }
-            Action(Lucide.Lock, "Lock") { vm.toggleLock(l.trackId) }
-            Action(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
-            Seam()
-            Action(Lucide.Trash, "Delete", ink = Color(0xFFFF7B74)) { vm.deleteSelected() }
         }
     }
 }

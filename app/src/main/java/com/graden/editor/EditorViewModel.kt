@@ -73,6 +73,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     data class Located(val trackId: Int, val clip: Clip, val startUs: Long)
 
+    /** Um vão numa faixa: entre dois clips, ou entre o zero e o primeiro. */
+    class Gap(val trackId: Int, val startUs: Long, val endUs: Long)
+
     /**
      * Where a dragged clip would land: at [startUs] on track [trackId] (or on a new one). On V0 it is
      * an insertion: [index] is the cut it goes into (counted without the clip itself, if it is already
@@ -190,6 +193,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
      *  draws a guide line there, as other editors do, so it is clear what lined up with what. Null when nothing is held. */
     var snapGuideUs by mutableStateOf<Long?>(null)
         private set
+    /** Outras bordas alinhadas no mesmo instante da guia principal (as duas pontas de um clip encostadas). */
+    var snapGuideMore by mutableStateOf<List<Long>>(emptyList())
+        private set
     private var lastGuide = -1L
 
     /** Shows the guide at [edge] (null hides it), with a tick each time it lands on a new edge. */
@@ -197,6 +203,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (edge != null && edge != lastGuide) hapticTick++
         lastGuide = edge ?: -1L
         snapGuideUs = edge
+        snapGuideMore = emptyList()
     }
 
     /**
@@ -248,6 +255,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         private set
     /** Modo da V0 (botão no cabeçalho). true = Ripple (original, V0 sem espaços). false = Free (espaços, nada se move, sobrescreve). */
     var v0Ripple by mutableStateOf(getApplication<Application>().getSharedPreferences("timeline", 0).getBoolean("v0Ripple", false))
+        private set
+    /** O espaço vazio selecionado (toque num vão da faixa). */
+    var selectedGap by mutableStateOf<Gap?>(null)
         private set
     /** Video layers that currently have a clip under the playhead. */
     val trackVisible = mutableStateMapOf<Int, Boolean>()
@@ -1743,10 +1753,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         var best = startUs
         var bestEdge: Long? = null
         var bestDistance = (snapPx / pxPerSec * 1e6f).toLong()
-        // What of the clip can catch: its two ends, and any beat marked in it.
         val own = excludeId?.let(::locate)?.clip
         val parts = listOf(0L, durationUs) + (own?.beatTimes?.map { it - own.startUs } ?: emptyList())
+        val edges = ArrayList<Long>()
         fun consider(edge: Long) {
+            edges += edge
             for (part in parts) {
                 val candidate = edge - part
                 val d = abs(candidate - startUs)
@@ -1766,6 +1777,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
         for (m in markers) consider(m)
         guide(bestEdge)
+        if (bestEdge != null) {
+            // As outras pontas do clip que também encostaram em alguma borda ganham a sua linha.
+            val tol = (1_000_000f / pxPerSec).toLong().coerceAtLeast(500L)
+            snapGuideMore = parts.mapNotNull { part -> edges.firstOrNull { abs(it - (best + part)) <= tol } }.distinct().filter { it != bestEdge }
+        }
         return best
     }
 
@@ -2168,6 +2184,39 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         commit(if (l.trackId == V0 && v0Ripple) ripple(removed, l.clip.endUs, -l.clip.durationUs) else removed)
     }
 
+    /** O vão da faixa [trackId] que contém [us], se houver. */
+    fun gapAt(trackId: Int, us: Long): Gap? {
+        val t = tracks.firstOrNull { it.id == trackId } ?: return null
+        var prevEnd = 0L
+        for (c in t.clips.sortedBy { it.startUs }) {
+            if (us < c.startUs) return if (us >= prevEnd && c.startUs - prevEnd >= 1000L) Gap(trackId, prevEnd, c.startUs) else null
+            prevEnd = maxOf(prevEnd, c.endUs)
+        }
+        return null
+    }
+
+    /** Toque num vão: seleciona (outro toque no mesmo, ou fora, solta). */
+    fun tapGap(trackId: Int, us: Long) {
+        val found = gapAt(trackId, us)
+        if (found == null || trackId in lockedTracks) { tapClip(null); return }
+        val same = selectedGap?.let { it.trackId == found.trackId && it.startUs == found.startUs } == true
+        selectedClip(null)
+        selectedGap = if (same) null else found
+    }
+
+    private fun selectedClip(id: Long?) { selectedClipId = id; actionClipId = null; cutMarksHidden = false }
+
+    /** Fecha o vão selecionado. Na V0 as outras faixas acompanham, para o som não perder a sincronia. */
+    fun deleteGap() {
+        val gp = selectedGap ?: return
+        if (gp.trackId in lockedTracks) return
+        val len = gp.endUs - gp.startUs
+        val ts = if (gp.trackId == V0) ripple(tracks, gp.endUs, -len, includeV0 = true)
+        else tracks.map { t -> if (t.id != gp.trackId) t else t.copy(clips = t.clips.map { if (it.startUs >= gp.endUs) it.copy(startUs = it.startUs - len) else it }) }
+        confirmTick++
+        commit(ts)
+    }
+
     fun toggleV0Ripple() {
         val on = !v0Ripple
         v0Ripple = on
@@ -2187,7 +2236,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 commit(ts)
             }
         }
-        tell(if (on) "V0: Ripple · clips stay glued" else "V0: Free · gaps allowed, nothing moves")
     }
 
     /** Deleta e fecha o espaço em todas as faixas destravadas (áudio acompanha). */
@@ -2301,6 +2349,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun apply(ts: List<Track>, save: Boolean = true) {
+        selectedGap = null
         tracks = normalize(ts)
         playheadUs = playheadUs.coerceIn(0L, totalUs)
         if (selectedClipId?.let(::locate) == null) selectedClipId = null
@@ -3213,6 +3262,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** First tap selects (white frame); a second tap on it brings up its action bar (accent frame); a third lets go. */
     fun tapClip(clipId: Long?) {
+        selectedGap = null
         if (clipId != null && clipId == selectedClipId) {
             if (actionClipId == clipId) { selectedClipId = null; actionClipId = null } else actionClipId = clipId
         } else {

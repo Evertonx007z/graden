@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -429,6 +430,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     val onMark = (junction != null && hitJunction(vm, g, target[0], cx, downInLanes, tight = true) != null) || keyAt != null
                     val handle = if (onLanes && !onMark) hitHandle(vm, g, target[0], cx, downInLanes) else 0
                     val hit = if (onLanes && !overHeader) hitClip(vm, target[0], cx, downInLanes) else null
+                    val gapHit = if (onLanes && !overHeader && hit == null) hitGap(vm, target[0], cx, downInLanes) else null
                     // A lane (other than the base) is picked up by holding its header or any empty part of it. The
                     // header alone is not enough: it lies along the screen edge, where the system's back gesture can take the touch.
                     val headerLane = if (onLanes && (overHeader || hit == null)) {
@@ -465,7 +467,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                                 }
                                 else if (junction != null) vm.openFx(junction, EditorViewModel.FxSlot.TRANSITION)
                                 // A tap on an empty part of a lane is a tap on nothing (it deselects); on a header it does nothing.
-                                else if (!overHeader) vm.tapClip(hit)
+                                else if (!overHeader) { if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit) }
                                 return@awaitEachGesture
                             }
                             else -> {
@@ -561,7 +563,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                                     val now = android.os.SystemClock.uptimeMillis()
                                     if (now - timeTap[0] < 350L) { timeTap[0] = 0L; vm.toggleMarker(); haptics.performHapticFeedback(HapticFeedbackType.LongPress) } else timeTap[0] = now
                                 }
-                            else if (junction != null) vm.openFx(junction, EditorViewModel.FxSlot.TRANSITION) else vm.tapClip(hit)
+                            else if (junction != null) vm.openFx(junction, EditorViewModel.FxSlot.TRANSITION) else if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit)
                         Mode.LANES -> Unit
                         Mode.REORDER -> vm.reorderEnd()
                         else -> {
@@ -779,6 +781,18 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 }
             }
 
+            vm.selectedGap?.let { gp ->
+                val la = anims.firstOrNull { it.lane.key == gp.trackId } ?: return@let
+                val x0 = xOf(gp.startUs)
+                val x1 = xOf(gp.endUs) - 2.5f * g.dp
+                val gt = (la.top.value - sc) + 3 * g.dp
+                val gh = la.height.value - 6 * g.dp
+                if (x1 - x0 < 2f || gh <= 2f) return@let
+                drawRoundRect(Palette.Accent.copy(alpha = 0.14f), Offset(x0, gt), Size(x1 - x0, gh), CornerRadius(g.corner))
+                drawRoundRect(Palette.Accent, Offset(x0, gt), Size(x1 - x0, gh), CornerRadius(g.corner), style = Stroke(1.5f * g.dp))
+                if (x1 - x0 > 34 * g.dp) drawIntoCanvas { it.nativeCanvas.drawText(secondsLabel(gp.endUs - gp.startUs), (x0 + x1) / 2, gt + gh / 2 + 3.2f * g.dp, paints.fx) }
+            }
+
             // Selection frame and trim handles
             val sel = vm.selectedClipId?.let(vm::locate)
             val selLane = sel?.let { s -> anims.firstOrNull { it.lane.key == s.trackId } }
@@ -865,7 +879,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
             }
 
             // The magnet's guide: a fine white line down through the lanes where an edge or the playhead just snapped.
-            vm.snapGuideUs?.let { gu ->
+            (listOfNotNull(vm.snapGuideUs) + vm.snapGuideMore).forEach { gu ->
                 val gx = xOf(gu)
                 if (gx >= g.headerW && gx <= size.width) {
                     drawLine(Color.White.copy(alpha = 0.18f), Offset(gx, g.rulerH), Offset(gx, size.height), 4 * g.dp)
@@ -948,11 +962,11 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 // A tall lane: the name over its lock / hide / mute button. A short one (landscape): side by side, so the
                 // button is always there and always inside the card.
                 if (!low) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(label, color = ink, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                        if (id == V0) V0Mode(vm)
-                    }
-                    if (id >= 0) LaneControls(vm, id, la.lane.video, sound)
+                    Text(label, color = ink, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    if (id == V0) Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        LaneControls(vm, id, la.lane.video, sound, slim = true)
+                        V0Mode(vm)
+                    } else if (id >= 0) LaneControls(vm, id, la.lane.video, sound)
                 } else Row(Modifier.fillMaxSize().padding(start = 8.dp, end = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                     // Sized from the lane, not the font setting: it always fits.
                     val fs = with(density) { ((lowH * 0.36f).coerceIn(8.dp, 11.dp) * (if (label.length > 2) 0.76f else 1f)).toSp() }
@@ -973,12 +987,22 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 ClipActionBar(vm, l, bar, g.rulerH, g.headerW, { la.top.value - vm.laneScroll }, { la.height.value })
             }
         }
+        val gapNow = vm.selectedGap
+        val gapShown = remember { mutableStateOf<EditorViewModel.Gap?>(null) }
+        if (gapNow != null) gapShown.value = gapNow
+        gapShown.value?.let { gp ->
+            anims.firstOrNull { it.lane.key == gp.trackId }?.let { la ->
+                val pseudo = EditorViewModel.Located(gp.trackId, Clip(-1L, 0, 0L, gp.endUs - gp.startUs, gp.startUs), gp.startUs)
+                val show = gapNow != null && vm.dock == null && vm.movingClipId == null && vm.trimSide == 0 && vm.drop == null
+                ClipActionBar(vm, pseudo, show, g.rulerH, g.headerW, { la.top.value - vm.laneScroll }, { la.height.value }, gap = true)
+            }
+        }
     }
 }
 
 /** A lane's state at a glance, and the way to its switches. */
 @Composable
-private fun LaneControls(vm: EditorViewModel, id: Int, visual: Boolean, sound: Boolean, inline: Boolean = false) {
+private fun LaneControls(vm: EditorViewModel, id: Int, visual: Boolean, sound: Boolean, inline: Boolean = false, slim: Boolean = false) {
     val locked = id in vm.lockedTracks
     val hidden = id in vm.hiddenTracks
     val muted = id in vm.mutedTracks
@@ -989,13 +1013,13 @@ private fun LaneControls(vm: EditorViewModel, id: Int, visual: Boolean, sound: B
         Row(
             // Short: the tag's whole right part is the button, with only its sign drawn.
             (if (inline) Modifier.width(14.dp).fillMaxHeight().clip(RoundedCornerShape(5.dp)).background(if (open) Palette.Accent.copy(alpha = 0.3f) else Color.Transparent)
-            else Modifier.padding(top = 2.dp).width(30.dp).height(17.dp).clip(shape)
+            else Modifier.padding(top = 2.dp).width(if (slim) 18.dp else 30.dp).height(17.dp).clip(shape)
                 .background(if (open) Palette.Accent.copy(alpha = 0.3f) else if (any) Palette.Accent.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.22f)))
                 .clickable { open = true },
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!any) Icon(Lucide.Settings, "Track settings", tint = Palette.TextDim, modifier = Modifier.size(if (inline) 11.dp else 12.dp))
-            else if (inline) {
+            else if (inline || slim) {
                 // One small sign is all that fits: what matters most of what is set.
                 Icon(if (locked) Lucide.Lock else if (visual && hidden) Lucide.EyeOff else Lucide.VolumeX, "Track settings", tint = Palette.Accent, modifier = Modifier.size(10.dp))
             } else {
@@ -1591,26 +1615,42 @@ private fun hitHandle(vm: EditorViewModel, g: Geo, lanes: List<Lane>, cx: Float,
 /** Chave da V0: Ripple (clips colados, original) ou Free (espaços livres). */
 @Composable
 private fun V0Mode(vm: EditorViewModel) {
-    val ripple = vm.v0Ripple
+    val glued = vm.v0Ripple
     val view = LocalView.current
+    val blue = Palette.VideoLabel
     Box(
-        Modifier.width(22.dp).height(20.dp).clip(RoundedCornerShape(7.dp))
-            .background(if (ripple) Palette.Accent.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.22f))
+        Modifier.padding(top = 2.dp).width(18.dp).height(17.dp).clip(RoundedCornerShape(9.dp))
+            .background(if (glued) blue.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.22f))
             .clickable { view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK); vm.toggleV0Ripple() },
         contentAlignment = Alignment.Center,
-    ) { GlueIcon(ripple, if (ripple) Palette.Accent else Palette.TextDim, Modifier.size(14.dp)) }
+    ) { GlueIcon(glued, if (glued) blue else blue.copy(alpha = 0.55f), Modifier.size(13.dp)) }
 }
 
-/** Dois elos: sobrepostos (colado) ou separados (livre). */
+/** Dois elos na diagonal: encaixados (colado) ou afastados (livre). */
 @Composable
 private fun GlueIcon(glued: Boolean, tint: Color, modifier: Modifier = Modifier) {
     Canvas(modifier) {
-        val sw = size.minDimension * 0.12f
-        val lh = size.height * 0.46f
-        val lw = size.width * (if (glued) 0.62f else 0.40f)
-        val y = (size.height - lh) / 2
-        val style = Stroke(sw, cap = StrokeCap.Round)
-        drawRoundRect(tint, Offset(sw / 2, y), Size(lw - sw, lh), CornerRadius(lh / 2), style = style)
-        drawRoundRect(tint, Offset(size.width - lw + sw / 2, y), Size(lw - sw, lh), CornerRadius(lh / 2), style = style)
+        val s = size.minDimension
+        val len = s * 0.42f
+        val thick = s * 0.24f
+        val d = (if (glued) 0.13f else 0.27f) * s
+        val k = 0.7071f
+        val style = Stroke(s * 0.11f, cap = StrokeCap.Round)
+        for (dir in listOf(-1f, 1f)) {
+            val c = Offset(center.x + dir * d * k, center.y - dir * d * k)
+            rotate(-45f, c) {
+                drawRoundRect(tint, Offset(c.x - len / 2, c.y - thick / 2), Size(len, thick), CornerRadius(thick / 2), style = style)
+            }
+        }
     }
+}
+
+/** O vão sob [p] (espaço da faixa), ignorando faixas travadas. O tempo do toque vai em startUs de um Tap. */
+private class GapTap(val trackId: Int, val startUs: Long)
+
+private fun hitGap(vm: EditorViewModel, lanes: List<Lane>, cx: Float, p: Offset): GapTap? {
+    val lane = lanes.firstOrNull { p.y >= it.top && p.y <= it.bottom } ?: return null
+    if (lane.key in vm.lockedTracks) return null
+    val us = vm.playheadUs + ((p.x - cx) / vm.pxPerSec * 1e6f).toLong()
+    return vm.gapAt(lane.key, us)?.let { GapTap(lane.key, us) }
 }
