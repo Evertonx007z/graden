@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.height
@@ -154,6 +155,8 @@ fun laneKeyAt(y: Float, lanes: List<Lane>, slack: Float): Int {
     return lanes.firstOrNull { y >= it.top - slack && y < it.bottom + slack }?.key ?: if (y < top.top) NEW_VIDEO else NEW_AUDIO
 }
 
+private val HeaderW = 58.dp
+
 internal class Geo(
     val dp: Float,
     val rulerH: Float,
@@ -263,7 +266,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
     val g = remember(density, compact) {
         with(density) {
             Geo(
-                dp = 1.dp.toPx(), rulerH = (if (compact) 26.dp else 34.dp).toPx(), headerW = 46.dp.toPx(), handleW = 18.dp.toPx(), corner = 6.dp.toPx(),
+                dp = 1.dp.toPx(), rulerH = (if (compact) 26.dp else 34.dp).toPx(), headerW = HeaderW.toPx(), handleW = 18.dp.toPx(), corner = 6.dp.toPx(),
                 minTick = 44.dp.toPx(), minPps = 0.02.dp.toPx(), maxPps = 320.dp.toPx(), basePps = 48.dp.toPx(),
             )
         }
@@ -917,14 +920,14 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
         // The headers run down the left edge of the screen, where the system's back gesture would
         // otherwise take touches away; this strip is kept for the app so a lane can be held and dragged.
         val rulerDp = with(density) { g.rulerH.toDp() }
-        Box(Modifier.padding(top = rulerDp).width(46.dp).fillMaxHeight().systemGestureExclusion())
+        Box(Modifier.padding(top = rulerDp).width(HeaderW).fillMaxHeight().systemGestureExclusion())
         // One dark strip behind every header (clips slide under it), drawn once, so no header's shadow is cut off by
         // the next one; its right edge fades into the lanes instead of ending in a hard line.
         Box(
-            Modifier.padding(top = rulerDp).width(70.dp).fillMaxHeight().background(
+            Modifier.padding(top = rulerDp).width(HeaderW + 24.dp).fillMaxHeight().background(
                 Brush.horizontalGradient(
-                    0f to Color(0xFF07080A), 0.62f to Color(0xFF07080A), 0.72f to Color(0xD907080A), 0.82f to Color(0x8007080A),
-                    0.91f to Color(0x3007080A), 1f to Color.Transparent,
+                    0f to Color(0xFF07080A), 0.67f to Color(0xFF07080A), 0.76f to Color(0xD907080A), 0.85f to Color(0x8007080A),
+                    0.93f to Color(0x3007080A), 1f to Color.Transparent,
                 )
             )
         )
@@ -936,20 +939,19 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
             val low = h <= 46 * g.dp
             val lowH = with(density) { h.toDp() }
             val tag = RoundedCornerShape(if (low) (lowH * 0.22f).coerceIn(4.dp, 9.dp) else 10.dp)
+            val edge = if (la.lane.video) Palette.VideoLabel else Palette.AudioLabel
             if (h >= 2f) Column(
-                Modifier.offset { IntOffset(0, (la.top.value - vm.laneScroll - g.rulerH).roundToInt()) }.width(46.dp).height(lowH)
+                Modifier.offset { IntOffset(0, (la.top.value - vm.laneScroll - g.rulerH).roundToInt()) }.width(HeaderW).height(lowH)
                     .padding(horizontal = 3.dp, vertical = if (low) (lowH * 0.07f).coerceIn(1.dp, 3.dp) else 3.dp)
                     .then(if (id == vm.reorderingTrack) Modifier.raised(tag, on = true) else Modifier.raised(tag, elevation = if (low) 2.dp else 3.dp))
                     .alpha(if (id < 0) 0.5f else 1f)
-                    // A coloured edge says what the lane holds: blue for pictures, green for sound.
-                    .drawBehind {
-                        val ink = if (la.lane.video) Palette.VideoLabel else Palette.AudioLabel
-                        if (!low) drawRect(ink, Offset.Zero, Size(3.dp.toPx(), size.height))
-                        else {
+                    .then(
+                        if (!low) Modifier.background(edge.copy(alpha = 0.08f), tag).border(1.5.dp, edge.copy(alpha = 0.55f), tag)
+                        else Modifier.drawBehind {
                             val bw = 2.5.dp.toPx(); val bh = size.height * 0.56f
-                            drawRoundRect(ink, Offset(4.dp.toPx(), (size.height - bh) / 2), Size(bw, bh), CornerRadius(bw / 2))
+                            drawRoundRect(edge, Offset(4.dp.toPx(), (size.height - bh) / 2), Size(bw, bh), CornerRadius(bw / 2))
                         }
-                    },
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
             ) {
                 val label = when (id) {
@@ -961,12 +963,16 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 val sound = if (la.lane.video) vm.laneHasSound(id) else true
                 // A tall lane: the name over its lock / hide / mute button. A short one (landscape): side by side, so the
                 // button is always there and always inside the card.
-                if (!low) {
-                    Text(label, color = ink, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                    if (id == V0) Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        LaneControls(vm, id, la.lane.video, sound, slim = true)
-                        V0Mode(vm)
-                    } else if (id >= 0) LaneControls(vm, id, la.lane.video, sound)
+                if (!low) Column(
+                    Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                ) {
+                    Row(Modifier.weight(1f, fill = false).fillMaxWidth().height(19.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, color = ink, fontSize = 13.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace,
+                            maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+                        if (id == V0) V0Mode(vm)
+                    }
+                    if (id >= 0) LaneControls(vm, id, la.lane.video, sound, modifier = Modifier.weight(1f, fill = false).fillMaxWidth().height(19.dp))
                 } else Row(Modifier.fillMaxSize().padding(start = 8.dp, end = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                     // Sized from the lane, not the font setting: it always fits.
                     val fs = with(density) { ((lowH * 0.36f).coerceIn(8.dp, 11.dp) * (if (label.length > 2) 0.76f else 1f)).toSp() }
@@ -1002,24 +1008,25 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
 
 /** A lane's state at a glance, and the way to its switches. */
 @Composable
-private fun LaneControls(vm: EditorViewModel, id: Int, visual: Boolean, sound: Boolean, inline: Boolean = false, slim: Boolean = false) {
+private fun LaneControls(vm: EditorViewModel, id: Int, visual: Boolean, sound: Boolean, inline: Boolean = false, modifier: Modifier = Modifier) {
     val locked = id in vm.lockedTracks
     val hidden = id in vm.hiddenTracks
     val muted = id in vm.mutedTracks
     var open by remember { mutableStateOf(false) }
     val any = locked || (visual && hidden) || (sound && muted)
-    val shape = RoundedCornerShape(9.dp)
-    Box {
+    val shape = RoundedCornerShape(6.dp)
+    Box(modifier) {
         Row(
             // Short: the tag's whole right part is the button, with only its sign drawn.
             (if (inline) Modifier.width(14.dp).fillMaxHeight().clip(RoundedCornerShape(5.dp)).background(if (open) Palette.Accent.copy(alpha = 0.3f) else Color.Transparent)
-            else Modifier.padding(top = 2.dp).width(if (slim) 18.dp else 30.dp).height(17.dp).clip(shape)
-                .background(if (open) Palette.Accent.copy(alpha = 0.3f) else if (any) Palette.Accent.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.22f)))
+            else Modifier.fillMaxSize().clip(shape)
+                .background(if (open) Palette.Accent.copy(alpha = 0.3f) else if (any) Palette.Accent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.07f))
+                .border(1.dp, Color.White.copy(alpha = 0.10f), shape))
                 .clickable { open = true },
-            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!any) Icon(Lucide.Settings, "Track settings", tint = Palette.TextDim, modifier = Modifier.size(if (inline) 11.dp else 12.dp))
-            else if (inline || slim) {
+            if (!any) Icon(Lucide.Settings, "Track settings", tint = Palette.TextDim, modifier = Modifier.size(if (inline) 11.dp else 15.dp))
+            else if (inline) {
                 // One small sign is all that fits: what matters most of what is set.
                 Icon(if (locked) Lucide.Lock else if (visual && hidden) Lucide.EyeOff else Lucide.VolumeX, "Track settings", tint = Palette.Accent, modifier = Modifier.size(10.dp))
             } else {
@@ -1029,7 +1036,7 @@ private fun LaneControls(vm: EditorViewModel, id: Int, visual: Boolean, sound: B
             }
         }
         if (open) androidx.compose.ui.window.Popup(
-            alignment = Alignment.TopStart, offset = IntOffset(with(LocalDensity.current) { 44.dp.roundToPx() }, with(LocalDensity.current) { (-18).dp.roundToPx() }),
+            alignment = Alignment.TopStart, offset = IntOffset(with(LocalDensity.current) { (if (inline) 44.dp else 52.dp).roundToPx() }, with(LocalDensity.current) { (-18).dp.roundToPx() }),
             onDismissRequest = { open = false }, properties = androidx.compose.ui.window.PopupProperties(focusable = true),
         ) {
             val card = RoundedCornerShape(16.dp)
@@ -1618,12 +1625,14 @@ private fun V0Mode(vm: EditorViewModel) {
     val glued = vm.v0Ripple
     val view = LocalView.current
     val blue = Palette.VideoLabel
+    val shape = RoundedCornerShape(6.dp)
     Box(
-        Modifier.padding(top = 2.dp).width(18.dp).height(17.dp).clip(RoundedCornerShape(9.dp))
-            .background(if (glued) blue.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.22f))
+        Modifier.width(22.dp).fillMaxHeight().clip(shape)
+            .background(if (glued) blue.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.07f))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
             .clickable { view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK); vm.toggleV0Ripple() },
         contentAlignment = Alignment.Center,
-    ) { GlueIcon(glued, if (glued) blue else blue.copy(alpha = 0.55f), Modifier.size(13.dp)) }
+    ) { GlueIcon(glued, if (glued) blue else blue.copy(alpha = 0.55f), Modifier.size(15.dp)) }
 }
 
 /** Dois elos na diagonal: encaixados (colado) ou afastados (livre). */
