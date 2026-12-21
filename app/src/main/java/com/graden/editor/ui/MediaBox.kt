@@ -220,7 +220,7 @@ fun MediaWindow(
             if (tab == "Text") TextSection(vm, onTextDragStart, onDrag, onDragEnd)
             else LazyVerticalGrid(
                 // About three across on a phone; fewer in a narrow docked column, more in a wide one.
-                (if (vm.mediaList) GridCells.Fixed(1) else if (!docked) GridCells.Fixed(3) else GridCells.Adaptive(if (dense) 52.dp else 96.dp)), Modifier.fillMaxSize(),
+                (if (vm.mediaList) GridCells.Fixed(1) else if (!docked) GridCells.Fixed(3) else GridCells.Adaptive(96.dp)), Modifier.fillMaxSize(),
                 contentPadding = if (docked) PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp) else PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (docked) 5.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(if (docked) 5.dp else 14.dp),
             ) {
@@ -278,7 +278,6 @@ private val SheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 /** True inside the docked media column, where everything is drawn smaller so more fits. */
 private val LocalCompact = androidx.compose.runtime.compositionLocalOf { false }
 private val SmallTileShape = RoundedCornerShape(8.dp)
-private val SmallTile = Modifier.fillMaxWidth().aspectRatio(1f).clip(SmallTileShape).background(Color(0xFF0B0B0E)).border(1.dp, Color(0xFF26282F), SmallTileShape)
 
 private val TileShape = RoundedCornerShape(14.dp)
 private val Tile = Modifier.fillMaxWidth().aspectRatio(16f / 9f).shadow(6.dp, TileShape, ambientColor = Color.Black, spotColor = Color.Black)
@@ -450,7 +449,7 @@ private fun AssetCard(
             .clickable { if (selecting) onToggle() else menu = true }
     ) {
         val small = LocalCompact.current
-        val canScrub = from == null && !list && !small && !selecting && !a.offline && !a.isAudio && !a.isImage && !vm.isBuiltIn(a)
+        val canScrub = from == null && !list && !selecting && !a.offline && !a.isAudio && !a.isImage && !vm.isBuiltIn(a)
         val scrubMod = if (!canScrub) Modifier else Modifier.pointerInput(a.id) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -474,7 +473,7 @@ private fun AssetCard(
                 scrubFrac = null
             }
         }
-        Box((if (list) ListTile else if (small) SmallTile else Tile).then(scrubMod)) {
+        Box((if (list) ListTile else Tile).then(scrubMod)) {
             if (a.isAudio) Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF1C3D32), Color(0xFF11211C)))), contentAlignment = Alignment.Center) {
                 Icon(Lucide.Music, null, tint = Palette.AudioLabel, modifier = Modifier.size(if (small) 16.dp else 28.dp))
             } else {
@@ -493,7 +492,7 @@ private fun AssetCard(
                 Modifier.align(Alignment.BottomStart).padding(6.dp).size(20.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xA6000000)),
                 contentAlignment = Alignment.Center,
             ) { Icon(if (a.isImage && !a.isGif) Lucide.Image else Lucide.Film, null, tint = Color.White, modifier = Modifier.size(12.dp)) }
-            val canPreview = from == null && !list && !small && !selecting && !a.offline && !a.isAudio && !a.isImage && !vm.isBuiltIn(a)
+            val canPreview = from == null && !list && !selecting && !a.offline && !a.isAudio && !a.isImage && !vm.isBuiltIn(a)
             if (canPreview) PreviewButton(Modifier.align(Alignment.TopStart).padding(4.dp)) { vm.openPreview(a) }
             val kind = when { a.isRaw -> "RAW"; a.isGif -> "GIF"; a.hdr -> "HDR"; else -> null }
             kind?.let {
@@ -513,7 +512,7 @@ private fun AssetCard(
                 Text("OFFLINE", color = Kit.Bad, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.5.sp)
             }
             if (selecting) {
-                if (checked) Box(Modifier.fillMaxSize().background(Kit.Accent.copy(alpha = 0.22f)).border(2.dp, Kit.Accent, if (list || small) SmallTileShape else TileShape))
+                if (checked) Box(Modifier.fillMaxSize().background(Kit.Accent.copy(alpha = 0.22f)).border(2.dp, Kit.Accent, if (list) SmallTileShape else TileShape))
                 Box(
                     Modifier.align(Alignment.TopStart).padding(if (small) 3.dp else 6.dp).size(if (small) 16.dp else 20.dp).clip(CircleShape)
                         .background(if (checked) Kit.Accent else Color(0x99000000)).border(1.5.dp, if (checked) Kit.Accent else Color.White, CircleShape),
