@@ -274,6 +274,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
     if (vm.pxPerSec <= 0f) vm.pxPerSec = g.basePps
     vm.minPps = g.minPps; vm.maxPps = g.maxPps
     vm.snapPx = 2.5f * g.dp // the magnet catches only when the edge is brought right up to its target
+    vm.pullPx = 12f * g.dp // alcance do ímã ao mover/aparar clips (aumente para puxar de mais longe)
     val decay = remember(density) { splineBasedDecay<Float>(density) }
     val fling = remember { arrayOfNulls<Job>(1) }
     val path = remember { Path() }
@@ -864,21 +865,51 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 vm.locate(id)?.let { l -> anims.firstOrNull { it.lane.key == l.trackId } }?.let { (it.top.value - sc + 3 * g.dp) to (it.top.value - sc + it.height.value - 3 * g.dp) }
             }
 
-            // The picked-up clip rides centred under the fingertip as a small tag.
+            // O clip levantado aparece com o formato real (largura, altura e aparência), no lugar onde vai cair:
+            // no modo Free, já encaixado onde o ímã o puxou; no Ripple, acompanhando o dedo.
             val finger = pick.value
             val picked = moving?.let(vm::locate)
             if (finger != Offset.Unspecified && picked != null) {
-                val name = assets[picked.clip.assetId]?.name ?: ""
-                val shown = if (name.length > 18) name.take(17) + "…" else name
-                val tw = paints.name.measureText(shown)
-                val bw = tw + 20 * g.dp
-                val bx = (finger.x - bw / 2).coerceIn(g.headerW, size.width - bw)
-                val by = (finger.y - 15 * g.dp).coerceAtLeast(2 * g.dp)
-                val audio = tracks.firstOrNull { it.id == picked.trackId }?.video == false
-                drawRoundRect(Color.Black.copy(alpha = 0.35f), Offset(bx, by + 3 * g.dp), Size(bw, 30 * g.dp), CornerRadius(9 * g.dp))
-                drawRoundRect(if (audio) AudioFill else VideoFill, Offset(bx, by), Size(bw, 30 * g.dp), CornerRadius(9 * g.dp))
-                drawRoundRect(Color.White, Offset(bx, by), Size(bw, 30 * g.dp), CornerRadius(9 * g.dp), style = Stroke(1.5f * g.dp))
-                drawIntoCanvas { it.nativeCanvas.drawText(shown, bx + 10 * g.dp, by + 20 * g.dp, paints.name) }
+                val pc = picked.clip
+                val d = vm.drop
+                val la = d?.let { dd -> anims.firstOrNull { it.lane.key == dd.trackId } }
+                val lh = la?.height?.value ?: 0f
+                if (d != null && la != null && lh > 8 * g.dp) clipRect(top = g.rulerH) {
+                    val w = max(8 * g.dp, (pc.durationUs / usPerPx).toFloat())
+                    val bx0 = if (vm.v0Ripple) finger.x - w / 2 else xOf(d.startUs)
+                    val bx1 = bx0 + w - 2.5f * g.dp
+                    val by = (la.top.value - sc) + 3 * g.dp
+                    val bh = lh - 6 * g.dp
+                    val cap = pc.caption
+                    if (cap != null) drawCaptionBlock(g, cap, bx0, bx1, by, bh, false)
+                    else {
+                        val pa = assets[pc.assetId]
+                        val video = tracks.firstOrNull { it.id == picked.trackId }?.video ?: true
+                        val alt = !video && tracks.filter { !it.video }.indexOfFirst { it.id == picked.trackId } % 2 == 1
+                        val peaks = pa?.let(vm.waves::wave)
+                        val norm = if (pc.snd.normalize) vm.normalizeGain(pc) else 1f
+                        val thumb: ((Long) -> androidx.compose.ui.graphics.ImageBitmap?)? =
+                            if (compact || !video) null else pa?.takeIf { !it.isAudio }?.let { asset ->
+                                val px = vm.proxies[asset.id]
+                                if (asset.isImage || px != null) { us: Long -> vm.thumbs.get(asset, us, px) } else null
+                            }
+                        drawClipBlock(g, paints, path, icons, pa, peaks, video, alt, pc.inUs, pc.durationUs, bx0, bx1, by, bh, usPerPx, false, pc.snd, norm, pc.speed, null, thumb, pc.blend, false)
+                    }
+                    drawRoundRect(Color.White, Offset(bx0, by), Size(bx1 - bx0, bh), CornerRadius(g.corner), style = Stroke(1.5f * g.dp))
+                } else {
+                    // Sem destino (por exemplo, faixa travada): a etiqueta pequena de antes.
+                    val name = assets[pc.assetId]?.name ?: ""
+                    val shown = if (name.length > 18) name.take(17) + "…" else name
+                    val tw = paints.name.measureText(shown)
+                    val bw = tw + 20 * g.dp
+                    val bx = (finger.x - bw / 2).coerceIn(g.headerW, size.width - bw)
+                    val by = (finger.y - 15 * g.dp).coerceAtLeast(2 * g.dp)
+                    val audio = tracks.firstOrNull { it.id == picked.trackId }?.video == false
+                    drawRoundRect(Color.Black.copy(alpha = 0.35f), Offset(bx, by + 3 * g.dp), Size(bw, 30 * g.dp), CornerRadius(9 * g.dp))
+                    drawRoundRect(if (audio) AudioFill else VideoFill, Offset(bx, by), Size(bw, 30 * g.dp), CornerRadius(9 * g.dp))
+                    drawRoundRect(Color.White, Offset(bx, by), Size(bw, 30 * g.dp), CornerRadius(9 * g.dp), style = Stroke(1.5f * g.dp))
+                    drawIntoCanvas { it.nativeCanvas.drawText(shown, bx + 10 * g.dp, by + 20 * g.dp, paints.name) }
+                }
             }
 
             // The magnet's guide: a fine white line down through the lanes where an edge or the playhead just snapped.

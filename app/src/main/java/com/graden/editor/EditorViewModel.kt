@@ -189,6 +189,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     /** Snap distance in pixels, set by the timeline from the screen density. */
     var snapPx = 24f
+    /** Alcance do ímã ao mover ou aparar um clip, em pixels: de tão perto o clip é puxado e encaixa. */
+    var pullPx = 12f
     /** Where the magnet has just pulled something (a clip edge being moved or trimmed, or the playhead): the timeline
      *  draws a guide line there, as other editors do, so it is clear what lined up with what. Null when nothing is held. */
     var snapGuideUs by mutableStateOf<Long?>(null)
@@ -211,10 +213,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
      * [withPlayhead] is false) and both ends of every clip, except clip [exceptId] and, if given, the clips of lane
      * [exceptLane] (they are moving with the edit). Null if none is near, or the magnet is off.
      */
-    private fun nearEdge(us: Long, exceptId: Long?, exceptLane: Int? = null, withPlayhead: Boolean = true, playhead: Long = playheadUs): Long? {
+    private fun nearEdge(us: Long, exceptId: Long?, exceptLane: Int? = null, withPlayhead: Boolean = true, playhead: Long = playheadUs, reachPx: Float = snapPx): Long? {
         if (!snapEnabled || pxPerSec <= 0f) return null
         var best: Long? = null
-        var bestD = (snapPx / pxPerSec * 1e6f).toLong()
+        var bestD = (reachPx / pxPerSec * 1e6f).toLong()
         fun consider(e: Long) { val d = abs(e - us); if (e >= 0 && d < bestD) { bestD = d; best = e } }
         consider(0L)
         if (withPlayhead) consider(playhead)
@@ -1752,7 +1754,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (!snapEnabled || pxPerSec <= 0f) { guide(null); return startUs }
         var best = startUs
         var bestEdge: Long? = null
-        var bestDistance = (snapPx / pxPerSec * 1e6f).toLong()
+        var bestDistance = (pullPx / pxPerSec * 1e6f).toLong()
         val own = excludeId?.let(::locate)?.clip
         val parts = listOf(0L, durationUs) + (own?.beatTimes?.map { it - own.startUs } ?: emptyList())
         val edges = ArrayList<Long>()
@@ -3314,7 +3316,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val deltaUs = run {
             val v0Right = l.trackId == V0 && !trimLeft && v0Ripple
             val moving = if (trimLeft) orig.startUs + fingerUs else orig.endUs + fingerUs
-            val edge = nearEdge(moving, orig.id, exceptLane = if (v0Right) V0 else null)
+            val edge = nearEdge(moving, orig.id, exceptLane = if (v0Right) V0 else null, reachPx = pullPx)
             guide(edge)
             if (edge == null) fingerUs else edge - (if (trimLeft) orig.startUs else orig.endUs)
         }
