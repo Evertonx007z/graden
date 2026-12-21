@@ -460,6 +460,12 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                             } else if (hit != null && vm.moveStart(hit)) {
                                 mode = Mode.MOVE
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                // O clip já aparece, no lugar onde está, sem esperar o primeiro movimento.
+                                val rows0 = layoutLanes(size.height.toFloat(), this, vm.tracks, 0, vm.laneScale, vm.timelineCompact)
+                                pickLane[0] = laneKeyAt(down.position.y + vm.laneScroll, rows0, 3 * g.dp)
+                                dragMode[0] = Mode.MOVE
+                                pick.value = down.position
+                                vm.moveDrag(0L, pickLane[0])
                             }
                             1 -> {
                                 if (keyAt != null) { vm.seek(keyAt); haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
@@ -680,7 +686,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     // A text: its words on a coloured bar (caption, lyrics and music, or a text added by hand).
                     val cap = clip.caption
                     if (cap != null) {
-                        if (clip.id == moving && !vm.v0Ripple) continue
+                        if (clip.id == moving && !vm.isGlued(track.id)) continue
                         drawCaptionBlock(g, cap, xOf(clip.startUs) + push, xOf(clip.endUs) - 2.5f * g.dp + push, top + 3 * g.dp, h - 6 * g.dp, clip.id == moving)
                         continue
                     }
@@ -693,7 +699,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     val by = top + 3 * g.dp
                     val bh = h - 6 * g.dp
                     val lifted = clip.id == moving
-                    if (lifted && !vm.v0Ripple) continue
+                    if (lifted && !vm.isGlued(track.id)) continue
                     val rev = vm.reversing[clip.id]
                     val selected = clip.id == selectedId
                     // A clip looks the same from frame to frame while the timeline scrolls; it is recorded once and
@@ -766,7 +772,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 drawRoundRect(Color.White.copy(alpha = 0.10f), Offset(x0, (la.top.value - sc)), Size(gapPx - g.dp, la.height.value), CornerRadius(g.corner))
                 drawRoundRect(slotEdge, Offset(x0, (la.top.value - sc)), Size(gapPx - g.dp, la.height.value), CornerRadius(g.corner), style = Stroke(1.5f * g.dp))
             }
-            vm.drop?.takeIf { vm.v0Ripple }?.let { d ->
+            vm.drop?.takeIf { vm.isGlued(it.trackId) }?.let { d ->
                 val la = anims.firstOrNull { it.lane.key == d.trackId } ?: return@let
                 val top = (la.top.value - sc)
                 val h = la.height.value
@@ -876,7 +882,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 val lh = la?.height?.value ?: 0f
                 if (d != null && la != null && lh > 8 * g.dp) clipRect(top = g.rulerH) {
                     val w = max(8 * g.dp, (pc.durationUs / usPerPx).toFloat())
-                    val bx0 = if (vm.v0Ripple) finger.x - w / 2 else xOf(d.startUs)
+                    val bx0 = if (vm.isGlued(d.trackId)) finger.x - w / 2 else xOf(d.startUs)
                     val bx1 = bx0 + w - 2.5f * g.dp
                     val by = (la.top.value - sc) + 3 * g.dp
                     val bh = lh - 6 * g.dp
@@ -916,8 +922,8 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
             (listOfNotNull(vm.snapGuideUs) + vm.snapGuideMore).forEach { gu ->
                 val gx = xOf(gu)
                 if (gx >= g.headerW && gx <= size.width) {
-                    drawLine(Color.White.copy(alpha = 0.18f), Offset(gx, g.rulerH), Offset(gx, size.height), 4 * g.dp)
-                    drawLine(Color.White, Offset(gx, g.rulerH), Offset(gx, size.height), 1.2f * g.dp)
+                    drawLine(Color.White.copy(alpha = 0.07f), Offset(gx, g.rulerH), Offset(gx, size.height), 3 * g.dp)
+                    drawLine(Color.White.copy(alpha = 0.5f), Offset(gx, g.rulerH), Offset(gx, size.height), 1f * g.dp)
                 }
             }
 
@@ -1001,7 +1007,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     Row(Modifier.weight(1f, fill = false).fillMaxWidth().height(19.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(label, color = ink, fontSize = 13.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace,
                             maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
-                        if (id == V0) V0Mode(vm)
+                        if (id >= 0) V0Mode(vm, id, la.lane.video)
                     }
                     if (id >= 0) LaneControls(vm, id, la.lane.video, sound, modifier = Modifier.weight(1f, fill = false).fillMaxWidth().height(19.dp))
                 } else Row(Modifier.fillMaxSize().padding(start = 8.dp, end = 1.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1079,7 +1085,7 @@ private fun LaneControls(vm: EditorViewModel, id: Int, visual: Boolean, sound: B
                 LaneSwitch(if (locked) Lucide.Lock else Lucide.LockOpen, if (locked) "Locked" else "Lock", locked) { vm.toggleLock(id) }
                 if (visual) LaneSwitch(if (hidden) Lucide.EyeOff else Lucide.Eye, if (hidden) "Hidden" else "Hide", hidden) { vm.toggleHidden(id) }
                 if (sound) LaneSwitch(if (muted) Lucide.VolumeX else Lucide.Volume, if (muted) "Muted" else "Mute", muted) { vm.toggleMute(id) }
-                if (id == V0) LaneSwitch(null, if (vm.v0Ripple) "Ripple" else "Free", vm.v0Ripple, glyph = { GlueIcon(vm.v0Ripple, it, Modifier.size(20.dp)) }) { vm.toggleV0Ripple() }
+                LaneSwitch(null, if (vm.isGlued(id)) "Ripple" else "Free", vm.isGlued(id), glyph = { GlueIcon(vm.isGlued(id), it, Modifier.size(20.dp)) }) { vm.toggleGlue(id) }
             }
         }
     }
@@ -1650,20 +1656,20 @@ private fun hitHandle(vm: EditorViewModel, g: Geo, lanes: List<Lane>, cx: Float,
     return 0
 }
 
-/** Chave da V0: Ripple (clips colados, original) ou Free (espaços livres). */
+/** Chave da lane: Ripple (clips colados) ou Free (espaços livres). */
 @Composable
-private fun V0Mode(vm: EditorViewModel) {
-    val glued = vm.v0Ripple
+private fun V0Mode(vm: EditorViewModel, id: Int, video: Boolean) {
+    val glued = vm.isGlued(id)
     val view = LocalView.current
-    val blue = Palette.VideoLabel
+    val ink = if (video) Palette.VideoLabel else Palette.AudioLabel
     val shape = RoundedCornerShape(6.dp)
     Box(
         Modifier.width(22.dp).fillMaxHeight().clip(shape)
-            .background(if (glued) blue.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.07f))
+            .background(if (glued) ink.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.07f))
             .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
-            .clickable { view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK); vm.toggleV0Ripple() },
+            .clickable { view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK); vm.toggleGlue(id) },
         contentAlignment = Alignment.Center,
-    ) { GlueIcon(glued, if (glued) blue else blue.copy(alpha = 0.55f), Modifier.size(15.dp)) }
+    ) { GlueIcon(glued, if (glued) ink else ink.copy(alpha = 0.55f), Modifier.size(15.dp)) }
 }
 
 /** Dois elos na diagonal: encaixados (colado) ou afastados (livre). */
