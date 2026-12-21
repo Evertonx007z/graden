@@ -117,6 +117,7 @@ fun MediaWindow(
     val picked = vm.picked
     val dens = androidx.compose.ui.platform.LocalDensity.current
     Box(Modifier.fillMaxSize().onSizeChanged { narrow = with(dens) { it.width.toDp() } < 380.dp }) {
+        vm.previewAsset?.let { SourcePreviewDialog(vm, it) { vm.previewAsset = null } }
         if (shown && !docked) Box(
             Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f * p.coerceIn(0f, 1f)))
                 .pointerInput(Unit) { detectTapGestures { vm.mediaBoxOpen = false } }
@@ -217,7 +218,7 @@ fun MediaWindow(
             if (tab == "Text") TextSection(vm, onTextDragStart, onDrag, onDragEnd)
             else LazyVerticalGrid(
                 // About three across on a phone; fewer in a narrow docked column, more in a wide one.
-                (if (vm.mediaList) GridCells.Fixed(1) else GridCells.Adaptive(if (dense) 52.dp else if (docked) 96.dp else 88.dp)), Modifier.fillMaxSize(),
+                (if (vm.mediaList) GridCells.Fixed(1) else if (!docked) GridCells.Fixed(3) else GridCells.Adaptive(if (dense) 52.dp else 96.dp)), Modifier.fillMaxSize(),
                 contentPadding = if (docked) PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp) else PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (docked) 5.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(if (docked) 5.dp else 14.dp),
             ) {
@@ -278,7 +279,7 @@ private val SmallTileShape = RoundedCornerShape(8.dp)
 private val SmallTile = Modifier.fillMaxWidth().aspectRatio(1f).clip(SmallTileShape).background(Color(0xFF0B0B0E)).border(1.dp, Color(0xFF26282F), SmallTileShape)
 
 private val TileShape = RoundedCornerShape(14.dp)
-private val Tile = Modifier.fillMaxWidth().aspectRatio(1f).shadow(6.dp, TileShape, ambientColor = Color.Black, spotColor = Color.Black)
+private val Tile = Modifier.fillMaxWidth().aspectRatio(16f / 9f).shadow(6.dp, TileShape, ambientColor = Color.Black, spotColor = Color.Black)
     .clip(TileShape).background(Color(0xFF0B0B0E)).border(1.dp, Kit.Rim, TileShape)
 
 @Composable
@@ -389,7 +390,7 @@ private fun Draggable(
 @Composable
 private fun Label(text: String) {
     val small = LocalCompact.current
-    Text(text, color = Kit.Text, fontSize = if (small) 10.5.sp else 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    Text(text, color = Kit.Text, fontSize = if (small) 10.5.sp else 12.5.sp, fontWeight = FontWeight.Medium, maxLines = if (small) 1 else 2, overflow = TextOverflow.Ellipsis,
         modifier = Modifier.padding(top = if (small) 3.dp else 7.dp))
 }
 
@@ -452,12 +453,14 @@ private fun AssetCard(
                 Modifier.align(Alignment.BottomStart).padding(6.dp).size(20.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xA6000000)),
                 contentAlignment = Alignment.Center,
             ) { Icon(if (a.isImage && !a.isGif) Lucide.Image else Lucide.Film, null, tint = Color.White, modifier = Modifier.size(12.dp)) }
+            val canPreview = from == null && !list && !small && !selecting && !a.offline && !a.isAudio && !a.isImage && !vm.isBuiltIn(a)
+            if (canPreview) PreviewButton(Modifier.align(Alignment.TopStart).padding(4.dp)) { vm.openPreview(a) }
             val kind = when { a.isRaw -> "RAW"; a.isGif -> "GIF"; a.hdr -> "HDR"; else -> null }
             kind?.let {
                 val c = when (it) { "RAW" -> Color(0xFFFF6B6B); "GIF" -> Color(0xFFB794F6); else -> Color(0xFFFFC857) }
                 Text(
                     it, color = Kit.Ink, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.5.sp,
-                    modifier = Modifier.align(Alignment.TopStart).padding(if (small) 3.dp else 6.dp).clip(RoundedCornerShape(6.dp)).background(c).padding(horizontal = 4.dp, vertical = 0.dp),
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = if (canPreview) 36.dp else if (small) 3.dp else 6.dp, top = if (canPreview) 11.dp else if (small) 3.dp else 6.dp).clip(RoundedCornerShape(6.dp)).background(c).padding(horizontal = 4.dp, vertical = 0.dp),
                 )
             }
             if (!a.isImage) Tag(clipLength(a.durationUs), Modifier.align(Alignment.BottomEnd).padding(if (small) 2.dp else 6.dp), mono = true, small = small)
@@ -530,6 +533,22 @@ private fun AssetCard(
 }
 
 @Composable
+/** Botão pequeno de play no canto da miniatura: abre a pré-visualização rápida. */
+@Composable
+private fun PreviewButton(modifier: Modifier, onClick: () -> Unit) {
+    Box(modifier.size(28.dp).clip(CircleShape).background(Color(0xA6000000)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        androidx.compose.foundation.Canvas(Modifier.size(12.dp)) {
+            val p = androidx.compose.ui.graphics.Path().apply {
+                moveTo(size.width * 0.15f, 0f)
+                lineTo(size.width, size.height / 2f)
+                lineTo(size.width * 0.15f, size.height)
+                close()
+            }
+            drawPath(p, Color.White)
+        }
+    }
+}
+
 private fun Tag(text: String, modifier: Modifier, mono: Boolean = false, small: Boolean = false) {
     Text(
         text, color = Color.White, fontSize = if (small) 8.sp else 10.sp, fontWeight = FontWeight.SemiBold, fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,

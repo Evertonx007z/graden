@@ -114,6 +114,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     var mediaBoxOpen by mutableStateOf(false)
+    /** O arquivo aberto na pré-visualização rápida da caixa de mídia (null: fechada). */
+    var previewAsset by mutableStateOf<MediaAsset?>(null)
+    fun openPreview(a: MediaAsset) { pause(); previewAsset = a }
     /** The Color page's top panel shows the timeline (true) or the chosen scope. */
     var colorShowTimeline by mutableStateOf(true)
     /** The export screen is open. While it is, the editor's players hold no decoders: the export needs them all. */
