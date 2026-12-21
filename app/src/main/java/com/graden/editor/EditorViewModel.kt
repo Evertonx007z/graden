@@ -1666,8 +1666,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun pack(ordered: List<Clip>): List<Clip> {
-        var at = 0L
+    private fun pack(ordered: List<Clip>, fromUs: Long = 0L): List<Clip> {
+        var at = fromUs
         return ordered.map { c -> c.copy(startUs = at).also { at += c.durationUs } }
     }
 
@@ -2255,6 +2255,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 for ((from, to) in gaps.asReversed()) ts = ripple(ts, to, from - to)
                 commit(ts)
             }
+        } else if (on && trackId !in lockedTracks) {
+            // Lane colada fora da V0: os vãos entre clips fecham (só nela; o primeiro clip fica onde está).
+            val clips = tracks.firstOrNull { it.id == trackId }?.clips?.sortedBy { it.startUs } ?: emptyList()
+            val hasGap = clips.zipWithNext().any { (a, b) -> b.startUs > a.endUs }
+            if (hasGap) commit(tracks)
         }
     }
 
@@ -2367,7 +2372,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             for (t in list) named += if (t.captions && t.name.startsWith("C")) t.copy(name = nextName(true, list.filter { o -> !(o.captions && o.name.startsWith("C")) } + named)) else t
             list = named
         }
-        return list.map { if (it.id == V0 && v0Ripple) it.copy(clips = pack(it.clips)) else it }
+        // Lane colada não tem espaços entre clips: o normalize fecha qualquer vão que uma edição abra
+        // (delete, trim, mover para fora). A V0 cola desde o zero; as outras mantêm onde o primeiro clip está.
+        return list.map { t ->
+            if (isGlued(t.id)) t.copy(clips = pack(t.clips, if (t.id == V0) 0L else t.clips.firstOrNull()?.startUs ?: 0L)) else t
+        }
     }
 
     private fun apply(ts: List<Track>, save: Boolean = true) {
