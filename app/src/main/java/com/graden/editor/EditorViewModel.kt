@@ -1543,6 +1543,46 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         importQueue = importQueue.filterNot { it.key == key }
     }
 
+    /**
+      "Add" do popup de pré-visualização: põe o trecho [inUs]..[outUs] de [a] na V0, a partir do playhead.
+      Em cima de um clip: no corte mais próximo. Num corte: ali. Num vão: no playhead. Depois do último: no fim.
+      Nunca sobrescreve: o que vem depois é empurrado só o quanto for preciso (o vão livre é usado primeiro).
+     */
+    fun addRange(a: MediaAsset, inUs: Long, outUs: Long): Boolean {
+        if (a.isAudio || a.isImage || a.offline || V0 in lockedTracks) return false
+        val from = inUs.coerceIn(0L, a.durationUs)
+        val to = outUs.coerceIn(from, a.durationUs)
+        val len = to - from
+        if (len < MIN_CLIP_US) return false
+        val v0 = tracks.first { it.id == V0 }.clips.sortedBy { it.startUs }
+        val ph = playheadUs
+        val inside = v0.firstOrNull { ph > it.startUs && ph < it.endUs }
+        val at = when {
+            inside != null -> if (ph - inside.startUs < inside.durationUs / 2) inside.startUs else inside.endUs
+            v0.isEmpty() -> ph
+            ph >= v0.last().endUs -> v0.last().endUs
+            else -> ph
+        }
+        val clip = Clip(nextClipId++, a.id, from, to)
+        val ts = if (v0Ripple) {
+            // V0 em Ripple: igual a soltar na V0 (as outras faixas acompanham).
+            val index = v0.count { it.endUs <= at }
+            ripple(insertV0(tracks, clip, index), at, len)
+        } else {
+            // V0 em Free: usa o vão que houver e empurra só o que faltar (na própria V0).
+            val next = v0.firstOrNull { it.startUs >= at }
+            val room = if (next == null) Long.MAX_VALUE else next.startUs - at
+            val push = if (room >= len) 0L else len - room
+            insert(pushed(tracks, DropTarget(V0, at, len, pushFromUs = at, pushUs = push), null), clip, V0, true, at)
+        }
+        commit(ts)
+        selectedClipId = clip.id
+        confirmTick++
+        // O playhead vai para o fim do trecho: a próxima adição entra logo depois. Apague esta linha se não quiser isso.
+        locate(clip.id)?.let { seek(it.startUs + it.clip.durationUs) }
+        return true
+    }
+
     /** Tap on a media card: video goes after the last clip on V0, audio to the first audio lane at the playhead. */
     fun addAsset(a: MediaAsset) {
         val clip = Clip(nextClipId++, a.id, 0L, if (a.isImage) photoUs else a.durationUs)

@@ -63,6 +63,8 @@ fun SourcePreviewDialog(vm: EditorViewModel, a: MediaAsset, onClose: () -> Unit)
     var playing by remember { mutableStateOf(false) }
     var inUs by remember { mutableStateOf<Long?>(null) }
     var outUs by remember { mutableStateOf<Long?>(null) }
+    var loop by remember { mutableStateOf(false) }
+    var added by remember { mutableStateOf<Boolean?>(null) }
     val dur = a.durationUs.coerceAtLeast(1L)
     val frame = (1_000_000f / a.fps.coerceAtLeast(1f)).toLong()
     // Salto dos botões «: 1/20 do clipe (entre 2 s e 30 s), para clipes longos andarem mais rápido.
@@ -70,7 +72,10 @@ fun SourcePreviewDialog(vm: EditorViewModel, a: MediaAsset, onClose: () -> Unit)
 
     DisposableEffect(exo) {
         val l = object : Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) playing = false }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state != Player.STATE_ENDED) return
+                if (loop) { exo.seekTo((inUs ?: 0L) / 1000L); exo.play() } else playing = false
+            }
         }
         exo.addListener(l)
         onDispose { exo.removeListener(l); exo.release() }
@@ -84,9 +89,17 @@ fun SourcePreviewDialog(vm: EditorViewModel, a: MediaAsset, onClose: () -> Unit)
         if (playing) exo.play() else exo.pause()
         while (playing) {
             pos = exo.currentPosition * 1000L
+            // Loop: ao chegar no OUT (ou no fim, sem OUT), volta para o IN (ou para o início).
+            val s = inUs
+            val e = outUs
+            if (loop && (s != null || e != null) && pos >= (e ?: dur)) {
+                exo.seekTo((s ?: 0L) / 1000L)
+                pos = s ?: 0L
+            }
             withFrameNanos { }
         }
     }
+    LaunchedEffect(added) { if (added != null) { kotlinx.coroutines.delay(1300); added = null } }
 
     fun seek(us: Long, fast: Boolean = false) {
         val t = us.coerceIn(0L, dur - 1)
@@ -95,7 +108,13 @@ fun SourcePreviewDialog(vm: EditorViewModel, a: MediaAsset, onClose: () -> Unit)
         exo.seekTo(t / 1000L)
     }
     fun toggle() {
-        if (!playing && pos >= dur - frame) seek(0L)
+        if (!playing) {
+            val s = inUs
+            val e = outUs
+            // Com loop ligado e marcas definidas, o play começa dentro do trecho.
+            if (loop && (s != null || e != null)) { if (pos < (s ?: 0L) || pos >= (e ?: dur)) seek(s ?: 0L) }
+            else if (pos >= dur - frame) seek(0L)
+        }
         playing = !playing
     }
 
@@ -155,6 +174,16 @@ fun SourcePreviewDialog(vm: EditorViewModel, a: MediaAsset, onClose: () -> Unit)
                         outUs = pos
                         if ((inUs ?: -1L) >= pos) inUs = null
                     }, onClear = { outUs = null })
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    LoopKey(loop, Modifier.width(92.dp)) { loop = !loop }
+                    val s = inUs ?: 0L
+                    val e = outUs ?: dur
+                    AddKey(
+                        when (added) { true -> "Added"; false -> "Can't add"; null -> "Add to timeline" },
+                        "${pvClock(e - s)} · at ${vm.tc(vm.playheadUs)}",
+                        Modifier.weight(1f),
+                    ) { added = vm.addRange(a, s, e) }
                 }
             }
         }
@@ -225,5 +254,29 @@ private fun MarkKey(label: String, value: Long?, modifier: Modifier, onMark: () 
             Lucide.X, "Clear $label", tint = Palette.TextDim,
             modifier = Modifier.size(26.dp).clip(CircleShape).clickable(onClick = onClear).padding(5.dp),
         )
+    }
+}
+
+/** Liga/desliga o loop dentro do IN/OUT. */
+@Composable
+private fun LoopKey(on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(modifier.height(46.dp).raised(sq(13), on = on).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Text("Loop", color = if (on) Kit.Ink else Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+/** Adiciona o trecho IN→OUT à timeline, no playhead. */
+@Composable
+private fun AddKey(title: String, sub: String, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.height(46.dp).raised(sq(13), on = true).clickable(onClick = onClick).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(Lucide.Plus, null, tint = Kit.Ink, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Column {
+            Text(title, color = Kit.Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(sub, color = Kit.Ink.copy(alpha = 0.7f), fontSize = 10.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+        }
     }
 }

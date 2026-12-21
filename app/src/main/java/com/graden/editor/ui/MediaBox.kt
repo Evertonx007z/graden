@@ -9,6 +9,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -387,6 +389,13 @@ private fun Draggable(
     ) { content() }
 }
 
+/** Tempo (µs) mostrado com o dedo em [frac] (0..1) da miniatura: 48 posições ao longo do clipe, para os quadros se repetirem no cache. */
+private fun scrubTime(a: MediaAsset, frac: Float): Long {
+    val steps = 48
+    val i = (frac * steps).toInt().coerceIn(0, steps - 1)
+    return a.durationUs * (2L * i + 1) / (2L * steps)
+}
+
 @Composable
 private fun Label(text: String) {
     val small = LocalCompact.current
@@ -416,6 +425,8 @@ private fun AssetCard(
     var confirmDelete by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var scrubFrac by remember { mutableStateOf<Float?>(null) }
+    val lastFrame = remember { arrayOfNulls<androidx.compose.ui.graphics.ImageBitmap>(1) }
     val status = if (from == null) vm.statusOf(a) else null
     val relink = if (a.offline) rememberRelinker(vm) else null
     CardSlot(
@@ -439,12 +450,41 @@ private fun AssetCard(
             .clickable { if (selecting) onToggle() else menu = true }
     ) {
         val small = LocalCompact.current
-        Box(if (list) ListTile else if (small) SmallTile else Tile) {
+        val canScrub = from == null && !list && !small && !selecting && !a.offline && !a.isAudio && !a.isImage && !vm.isBuiltIn(a)
+        val scrubMod = if (!canScrub) Modifier else Modifier.pointerInput(a.id) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var active = false
+                while (true) {
+                    val ev = awaitPointerEvent()
+                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!ch.pressed) break
+                    if (!active) {
+                        // Segurou: é o "arrastar para a timeline" (o card cuida). Foi para cima/baixo: é a rolagem da lista.
+                        if (ch.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis) break
+                        val dx = ch.position.x - down.position.x
+                        val dy = ch.position.y - down.position.y
+                        val slop = viewConfiguration.touchSlop
+                        if (kotlin.math.abs(dy) > slop && kotlin.math.abs(dy) > kotlin.math.abs(dx)) break
+                        if (kotlin.math.abs(dx) > slop) active = true else continue
+                    }
+                    ch.consume()
+                    scrubFrac = (ch.position.x / size.width).coerceIn(0f, 1f)
+                }
+                scrubFrac = null
+            }
+        }
+        Box((if (list) ListTile else if (small) SmallTile else Tile).then(scrubMod)) {
             if (a.isAudio) Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF1C3D32), Color(0xFF11211C)))), contentAlignment = Alignment.Center) {
                 Icon(Lucide.Music, null, tint = Palette.AudioLabel, modifier = Modifier.size(if (small) 16.dp else 28.dp))
             } else {
                 vm.thumbs.version // recompose when the thumbnail arrives
-                vm.thumbs.get(a, 0L, if (from == null) vm.proxies[a.id] else null)?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                val sf = scrubFrac
+                val proxyPath = if (from == null) vm.proxies[a.id] else null
+                val frame = vm.thumbs.get(a, if (sf == null) 0L else scrubTime(a, sf), proxyPath)
+                if (frame != null) lastFrame[0] = frame
+                // Enquanto o quadro novo não chega, fica o último mostrado (sem piscar).
+                (frame ?: if (sf != null) lastFrame[0] else null)?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             }
             // A soft fade at the foot, so the labels on it always read.
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.42f).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000)))))
@@ -463,7 +503,12 @@ private fun AssetCard(
                     modifier = Modifier.align(Alignment.TopStart).padding(start = if (canPreview) 36.dp else if (small) 3.dp else 6.dp, top = if (canPreview) 11.dp else if (small) 3.dp else 6.dp).clip(RoundedCornerShape(6.dp)).background(c).padding(horizontal = 4.dp, vertical = 0.dp),
                 )
             }
-            if (!a.isImage) Tag(clipLength(a.durationUs), Modifier.align(Alignment.BottomEnd).padding(if (small) 2.dp else 6.dp), mono = true, small = small)
+            if (!a.isImage) Tag(clipLength(scrubFrac?.let { scrubTime(a, it) } ?: a.durationUs), Modifier.align(Alignment.BottomEnd).padding(if (small) 2.dp else 6.dp), mono = true, small = small)
+            scrubFrac?.let { f ->
+                androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                    drawLine(Color.White, Offset(size.width * f, 0f), Offset(size.width * f, size.height), 2.dp.toPx())
+                }
+            }
             if (a.offline) Box(Modifier.fillMaxSize().background(Color(0xB3000000)), contentAlignment = Alignment.Center) {
                 Text("OFFLINE", color = Kit.Bad, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.5.sp)
             }
