@@ -4,35 +4,51 @@ package com.graden.editor.ui
 
 // Pré-renderizar trecho: a seleção na timeline, o render rápido (sem áudio) e o player.
 
+import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.view.Surface
+import android.view.TextureView
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -41,34 +57,49 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.ui.PlayerView
 import com.graden.editor.EditorViewModel
 import com.graden.editor.export.Compositor
+import com.graden.editor.export.ExportFolder
 import com.graden.editor.export.ExportProject
-import kotlinx.coroutines.delay
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** A grade de quadros do projeto, a mesma da exportação (29,97 é 30000/1001). */
 private class FrameGrid(fps: Float) {
@@ -96,6 +127,12 @@ internal object RangePreview {
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    /** O último quadro desenhado, para a tela de progresso. */
+    var thumb by mutableStateOf<Bitmap?>(null)
+        private set
+    /** Formato do vídeo pré-renderizado, para o player. */
+    var aspect = 16f / 9f
+        private set
     var firstFrame = 0L
         private set
     var frames = 0
@@ -119,7 +156,7 @@ internal object RangePreview {
         val last = grid.frame(toUs).coerceAtMost(total)
         if (last <= first) return
         cancelled = false
-        progress = 0f; file = null; error = null
+        progress = 0f; file = null; error = null; thumb = null
         firstFrame = first
         frames = (last - first).toInt()
         busy = true
@@ -133,7 +170,7 @@ internal object RangePreview {
             Thread({
                 var failure: String? = null
                 try {
-                    render(app, project, grid, first, last, out) { p -> main.post { progress = p } }
+                    render(app, project, grid, first, last, out) { p, picture -> main.post { progress = p; thumb = picture } }
                 } catch (e: Throwable) {
                     android.util.Log.e("RangePreview", "falhou", e)
                     failure = e.message ?: e.javaClass.simpleName
@@ -152,19 +189,20 @@ internal object RangePreview {
     fun cancel() { cancelled = true }
 
     fun close(vm: EditorViewModel) {
-        file = null; error = null
+        file = null; error = null; thumb = null
         vm.exportOpen = false
         busy = false
     }
 
     /** Desenha os quadros [first] até antes de [last] com o mesmo Compositor da exportação, em 480p. */
     private fun render(
-        context: Context, project: ExportProject, grid: FrameGrid, first: Long, last: Long, out: File, onProgress: (Float) -> Unit,
+        context: Context, project: ExportProject, grid: FrameGrid, first: Long, last: Long, out: File, onProgress: (Float, Bitmap) -> Unit,
     ) {
         out.delete()
         val scale = (480f / minOf(project.meta.width, project.meta.height)).coerceAtMost(1f)
         val w = ((project.meta.width * scale).toInt() / 16 * 16).coerceAtLeast(16)
         val h = ((project.meta.height * scale).toInt() / 16 * 16).coerceAtLeast(16)
+        aspect = w.toFloat() / h
         var comp: Compositor? = null
         var codec: MediaCodec? = null
         var input: Surface? = null
@@ -224,7 +262,7 @@ internal object RangePreview {
                 val us = grid.us(n)
                 compositor.render(us, (us - grid.us(first)) * 1000L)
                 drain(false)
-                if ((n - first) % 10 == 0L) onProgress((n - first).toFloat() / (last - first))
+                if ((n - first) % 15 == 0L) onProgress((n - first).toFloat() / (last - first), compositor.preview())
             }
             encoder.signalEndOfInputStream()
             drain(true)
@@ -317,7 +355,6 @@ internal fun RangeOverlay(vm: EditorViewModel) {
         }
     }
 
-    if (RangePreview.busy) RangeDialog(vm)
 }
 
 @Composable
@@ -345,33 +382,76 @@ private fun RangeChip(text: String, color: Color, onClick: () -> Unit) {
     }
 }
 
+/** Tela de progresso, no mesmo desenho da janela "Importing". */
 @Composable
-private fun RangeDialog(vm: EditorViewModel) {
-    val file = RangePreview.file
+internal fun RangeProgress(vm: EditorViewModel) {
+    if (!RangePreview.busy || RangePreview.file != null) return
     val error = RangePreview.error
-    Dialog(
-        onDismissRequest = { if (file == null && error == null) RangePreview.cancel() else RangePreview.close(vm) },
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+    val leave = { if (error == null) RangePreview.cancel() else RangePreview.close(vm) }
+    BackHandler { leave() }
+    val progress = RangePreview.progress
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Color(0xD9000000)).pointerInput(Unit) { detectTapGestures { } },
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding(), contentAlignment = Alignment.Center) {
-            when {
-                error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Não deu para pré-renderizar: $error", color = Color.White, modifier = Modifier.padding(16.dp))
-                    TextButton(onClick = { RangePreview.close(vm) }) { Text("Fechar") }
+        // Com o celular deitado o cartão fica mais estreito, para caber na altura.
+        val cardW = minOf(maxWidth - 44.dp, (maxHeight - 190.dp).coerceAtLeast(120.dp) * (16f / 9f) + 44.dp, 440.dp)
+        Column(
+            Modifier.width(cardW).clip(RoundedCornerShape(28.dp)).background(Kit.Sheet)
+                .border(1.dp, Kit.Hair, RoundedCornerShape(28.dp)).padding(22.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (error == null) "Pré-renderizando" else "Não deu certo", color = Kit.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("Trecho de %.1f s".format(RangePreview.frames / vm.fps), color = Kit.Dim, fontSize = 13.sp)
                 }
-                file != null -> RangePlayer(vm, file)
-                else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Pré-renderizando… ${(RangePreview.progress * 100).toInt()}%", color = Color.White)
-                    TextButton(onClick = { RangePreview.cancel() }) { Text("Cancelar") }
+                Icon(
+                    Lucide.X, "Cancelar", tint = Palette.TextDim,
+                    modifier = Modifier.size(40.dp).clip(CircleShape).background(Kit.Raised).clickable { leave() }.padding(10.dp),
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            if (error != null) Text(error, color = Kit.Bad, fontSize = 13.sp)
+            else {
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
+                    RangePreview.thumb?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                    Box(Modifier.fillMaxSize().background(Color(0x73000000)))
+                    CircularProgressIndicator(
+                        progress = { progress }, modifier = Modifier.size(84.dp), color = Palette.Accent,
+                        trackColor = Color(0x33FFFFFF), strokeWidth = 5.dp,
+                    )
+                    Text("${(progress * 100).toInt()}%", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                 }
+                Spacer(Modifier.height(16.dp))
+                Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(Kit.Raised)) {
+                    Box(Modifier.fillMaxWidth(progress).height(8.dp).clip(CircleShape).background(Kit.Primary))
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Mantenha o Graden aberto enquanto o trecho fica pronto.", color = Kit.Dim, fontSize = 12.sp)
             }
         }
     }
 }
 
+/** O player do trecho, no mesmo desenho da tela cheia do editor. */
 @Composable
-private fun RangePlayer(vm: EditorViewModel, file: File) {
+internal fun RangePlayer(vm: EditorViewModel) {
+    val file = RangePreview.file ?: return
     val context = LocalContext.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    BackHandler { RangePreview.close(vm) }
+    // Esconde as barras do sistema, como a tela cheia do editor.
+    DisposableEffect(Unit) {
+        val act = generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }.filterIsInstance<android.app.Activity>().firstOrNull()
+        act?.window?.let { w ->
+            val c = androidx.core.view.WindowCompat.getInsetsController(w, w.decorView)
+            c.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            c.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        (act as? com.graden.editor.MainActivity)?.fullPlayer = true
+        onDispose { (act as? com.graden.editor.MainActivity)?.let { it.fullPlayer = false; it.restoreBars() } }
+    }
     val grid = remember { FrameGrid(vm.fps) }
     val player = remember(file) {
         ExoPlayer.Builder(context).build().apply {
@@ -386,6 +466,11 @@ private fun RangePlayer(vm: EditorViewModel, file: File) {
     var frame by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf(true) }
     var slow by remember { mutableStateOf(false) }
+    var controls by remember { mutableStateOf(true) }
+    var poke by remember { mutableIntStateOf(0) }
+    var saving by remember { mutableStateOf(false) }
+    var savedIn by remember { mutableStateOf<String?>(null) }
+    var saveError by remember { mutableStateOf<String?>(null) }
     val lastFrame = (RangePreview.frames - 1).coerceAtLeast(0)
 
     LaunchedEffect(player) {
@@ -395,32 +480,167 @@ private fun RangePlayer(vm: EditorViewModel, file: File) {
             delay(30)
         }
     }
+    LaunchedEffect(controls, playing, poke) { if (controls && playing) { delay(3000); controls = false } }
 
-    fun step(d: Int) {
+    fun goTo(i: Int) {
         player.pause()
         playing = false
-        frame = (frame + d).coerceIn(0, lastFrame)
+        frame = i.coerceIn(0, lastFrame)
         player.seekTo(((grid.us(frame.toLong()) - 100L) / 1000L).coerceAtLeast(0L))
+        poke++
     }
-
-    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        AndroidView(
-            factory = { PlayerView(it).apply { useController = false; this.player = player } },
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
-        Text(vm.tc(grid.us(RangePreview.firstFrame + frame)), color = Color.White, fontSize = 13.sp)
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            TextButton(onClick = { step(-1) }) { Text("◀ quadro") }
-            TextButton(onClick = { if (playing) player.pause() else player.play() }) { Text(if (playing) "Pausar" else "Tocar") }
-            TextButton(onClick = { step(1) }) { Text("quadro ▶") }
-            TextButton(onClick = { slow = !slow; player.setPlaybackSpeed(if (slow) 0.25f else 1f) }) { Text(if (slow) "Velocidade 1×" else "Velocidade 0,25×") }
-            TextButton(onClick = {
-                val at = grid.us(RangePreview.firstFrame + frame)
-                player.pause()
-                RangePreview.close(vm)
-                vm.seek(at)
-            }) { Text("Ver na timeline") }
-            TextButton(onClick = { RangePreview.close(vm) }) { Text("Fechar") }
+    fun toggle() {
+        if (player.playWhenReady) player.pause() else player.play()
+        playing = player.playWhenReady
+        poke++
+    }
+    fun save() {
+        if (saving || savedIn != null) return
+        saving = true; saveError = null
+        val app = context.applicationContext
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { saveToPhone(app, file) } }
+            saving = false
+            savedIn = result.getOrNull()
+            saveError = result.exceptionOrNull()?.message
         }
     }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).clipToBounds()) {
+        val k = DeckUnit(maxWidth.coerceAtMost(440.dp) / 400f, LocalDensity.current)
+        val side = maxWidth > maxHeight
+        AndroidView(
+            factory = { TextureView(it).also { tv -> player.setVideoTextureView(tv) } },
+            modifier = Modifier.align(Alignment.Center).aspectRatio(RangePreview.aspect),
+        )
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {
+            detectTapGestures(onTap = { controls = !controls; poke++ }, onDoubleTap = { toggle() })
+        })
+        AnimatedVisibility(controls, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
+            Box(Modifier.fillMaxSize()) {
+                val play: @Composable () -> Unit = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DeckButton(Lucide.FrameBack, "Voltar um quadro", k) { goTo(frame - 1) }
+                        Spacer(Modifier.width(10.dp))
+                        PlayKey(playing, 56.dp) { toggle() }
+                        Spacer(Modifier.width(10.dp))
+                        DeckButton(Lucide.FrameForward, "Avançar um quadro", k) { goTo(frame + 1) }
+                    }
+                }
+                val saveButton: @Composable () -> Unit = {
+                    Row(
+                        Modifier.height(42.dp).raised(RoundedCornerShape(13.dp)).clickable { save() }.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(if (savedIn != null) Lucide.Check else Lucide.Download, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (saving) "Salvando…" else if (savedIn != null) "Salvo" else "Salvar", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+                val exit: @Composable () -> Unit = {
+                    Box(
+                        Modifier.size(42.dp).raised(RoundedCornerShape(13.dp)).clickable { RangePreview.close(vm) },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Lucide.Minimize, "Voltar ao editor", tint = Color.White, modifier = Modifier.size(18.dp)) }
+                }
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xC0000000))))
+                        .padding(horizontal = 20.dp).padding(top = 40.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    savedIn?.let { Text("Salvo em $it", color = Color.White, fontSize = 12.sp) }
+                    saveError?.let { Text("Não deu para salvar: $it", color = Kit.Bad, fontSize = 12.sp) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DeckTime(Palette.Accent, 15f, k) { vm.tc(grid.us(RangePreview.firstFrame + frame)) }
+                        Text(
+                            " / " + vm.tc(grid.us(RangePreview.firstFrame + RangePreview.frames)),
+                            color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        RangeChip(if (slow) "1×" else "0,25×", Color(0xFF34353E)) {
+                            slow = !slow
+                            player.setPlaybackSpeed(if (slow) 0.25f else 1f)
+                            poke++
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        RangeChip("Ver na timeline", Color(0xFF34353E)) {
+                            val at = grid.us(RangePreview.firstFrame + frame)
+                            player.pause()
+                            RangePreview.close(vm)
+                            vm.seek(at)
+                        }
+                    }
+                    RangeSeekBar(frame, lastFrame) { goTo(it) }
+                    if (side) Row(verticalAlignment = Alignment.CenterVertically) {
+                        play()
+                        Spacer(Modifier.weight(1f))
+                        saveButton(); Spacer(Modifier.width(10.dp)); exit()
+                    } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        saveButton(); play(); exit()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A barra de posição, igual à da tela cheia, andando de quadro em quadro. */
+@Composable
+private fun RangeSeekBar(frame: Int, lastFrame: Int, onSeek: (Int) -> Unit) {
+    val seek by rememberUpdatedState(onSeek)
+    var dragging by remember { mutableStateOf(false) }
+    Box(
+        Modifier.fillMaxWidth().height(28.dp)
+            .pointerInput(lastFrame) {
+                detectTapGestures { o -> seek((o.x / size.width * lastFrame).roundToInt()) }
+            }
+            .pointerInput(lastFrame) {
+                detectHorizontalDragGestures(
+                    onDragStart = { o -> dragging = true; seek((o.x / size.width * lastFrame).roundToInt()) },
+                    onDragEnd = { dragging = false },
+                    onDragCancel = { dragging = false },
+                ) { change, _ -> seek((change.position.x / size.width * lastFrame).roundToInt()) }
+            }
+            .drawBehind {
+                val y = size.height / 2
+                val f = if (lastFrame > 0) frame.toFloat() / lastFrame else 0f
+                val th = (if (dragging) 5.dp else 3.dp).toPx()
+                drawRoundRect(Color(0x55FFFFFF), Offset(0f, y - th / 2), Size(size.width, th), CornerRadius(th / 2))
+                drawRoundRect(Palette.Accent, Offset(0f, y - th / 2), Size(size.width * f, th), CornerRadius(th / 2))
+                drawCircle(Color.White, (if (dragging) 9.dp else 7.dp).toPx(), Offset(size.width * f, y))
+            },
+    )
+}
+
+/** Copia o trecho para o celular: a pasta escolhida na exportação ou, sem escolha, Movies/Graden. Devolve onde ficou. */
+private fun saveToPhone(context: Context, source: File): String {
+    val name = "Previa_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".mp4"
+    val resolver = context.contentResolver
+    fun write(uri: Uri) = resolver.openOutputStream(uri)!!.use { out -> source.inputStream().use { it.copyTo(out, 1 shl 20) } }
+
+    ExportFolder.tree(context)?.let { tree ->
+        val ok = runCatching {
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            write(DocumentsContract.createDocument(resolver, parent, "video/mp4", name)!!)
+        }.isSuccess
+        if (ok) return ExportFolder.label(context)
+    }
+    val values = ContentValues().apply {
+        put(MediaStore.Video.Media.DISPLAY_NAME, name)
+        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+        put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Graden")
+        put(MediaStore.Video.Media.IS_PENDING, 1)
+    }
+    val uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+        ?: throw IllegalStateException("Não foi possível criar o arquivo em Movies/Graden")
+    try {
+        write(uri)
+        values.clear()
+        values.put(MediaStore.Video.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+    } catch (e: Exception) {
+        resolver.delete(uri, null, null)
+        throw e
+    }
+    return "Movies/Graden"
 }

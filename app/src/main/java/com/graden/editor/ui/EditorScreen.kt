@@ -331,6 +331,7 @@ fun EditorScreen(vm: EditorViewModel) {
         // so they are kept clear of its rounded corners.
         val corner = screenCornerInset()
         if (vm.fullscreen) FullPlayer(vm)
+        else if (RangePreview.file != null) RangePlayer(vm)
         else {
         BoxWithConstraints(Modifier.fillMaxSize().background(Ground).statusBarsPadding().displayCutoutPadding().padding(bottom = corner).onGloballyPositioned { originY = it.positionInWindow().y }) {
             // The layout follows the window, never the device: rotating, folding, split screen and resizing all just
@@ -590,6 +591,7 @@ fun EditorScreen(vm: EditorViewModel) {
         // On a tablet the media sits docked in the layout; the sliding window is the phone's.
         if (!mediaDocked) Panel { media(false) }
         Panel { ImportWindow(vm) }
+        RangeProgress(vm)
         // The item being dragged out of the media window stays centred under the fingertip, above
         // everything else, and shrinks once it is over a place it can be dropped.
         dragText?.let { cap ->
