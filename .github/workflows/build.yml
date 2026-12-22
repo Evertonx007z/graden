@@ -12,6 +12,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Generate version code
+        run: |
+          echo "VERSION_CODE=$((14 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          echo "VersionCode: $((14 + GITHUB_RUN_NUMBER))"
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -21,7 +26,7 @@ jobs:
       - name: Install NDK and CMake
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"
 
       - name: Fetch OpenCV
         run: |
