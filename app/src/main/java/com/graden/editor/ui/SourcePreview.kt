@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -123,7 +124,16 @@ fun SourcePreviewDialog(vm: EditorViewModel, a: MediaAsset, onClose: () -> Unit)
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         // Janela inteira, descontando o recorte da câmera e as barras laterais.
-        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+        val view = androidx.compose.ui.platform.LocalView.current
+        val dens = androidx.compose.ui.platform.LocalDensity.current
+        // A janela do diálogo pode abrir deslocada (recorte da câmera) sem encolher: mede o que sobra até a borda da tela.
+        var visiblePx by remember { mutableIntStateOf(0) }
+        Box(Modifier.fillMaxSize().onGloballyPositioned {
+            val loc = IntArray(2)
+            view.getLocationOnScreen(loc)
+            visiblePx = (view.resources.displayMetrics.widthPixels - loc[0]).coerceIn(1, it.size.width)
+        }) {
+        BoxWithConstraints(if (visiblePx > 0) Modifier.width(with(dens) { visiblePx.toDp() }).fillMaxHeight() else Modifier.fillMaxSize()) {
             val wide = maxWidth > maxHeight
 
             val header: @Composable () -> Unit = {
@@ -207,7 +217,7 @@ fun SourcePreviewDialog(vm: EditorViewModel, a: MediaAsset, onClose: () -> Unit)
                 header()
                 if (wide) {
                     Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        video(Modifier.weight(1.15f).fillMaxHeight())
+                        video(Modifier.weight(1f).fillMaxHeight())
                         controls(Modifier.weight(1f).fillMaxHeight())
                     }
                 } else {
@@ -215,6 +225,7 @@ fun SourcePreviewDialog(vm: EditorViewModel, a: MediaAsset, onClose: () -> Unit)
                     controls(Modifier.fillMaxWidth())
                 }
             }
+        }
         }
     }
 }
