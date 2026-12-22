@@ -222,7 +222,7 @@ fun EditorScreen(vm: EditorViewModel) {
     var originY by remember { mutableFloatStateOf(0f) }
     // Below 0: not set by hand, so the timeline takes just what its layers need (see fitShare).
     var timelineShare by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(-1f) }
-    var sideShare by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.58f) }
+    var sideShare by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.5f) }
     // Upright phone: how much of the height the timeline part takes, set with the grip (below 0: not set, as designed).
     var phoneShare by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(-1f) }
     val layoutPrefs = remember { context.getSharedPreferences("layout", android.content.Context.MODE_PRIVATE) }
@@ -459,26 +459,14 @@ fun EditorScreen(vm: EditorViewModel) {
                         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             // The picture alone in its pane: the top bar sits over the panel side instead, so the
                             // picture gets that height.
-                            Row(Modifier.fillMaxWidth().weight(if (pages) 1f else 1f - sideShare).pane()) {
-                                if (!pages) {
-                                    // Native e Proxy ao lado do vídeo, para os controles caberem em uma linha.
-                                    val k = DeckUnit(0.84.dp, LocalDensity.current)
-                                    Column(
-                                        Modifier.width(92.dp).fillMaxHeight().padding(start = 6.dp, top = 8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        HdrToggle(vm, k.sp(10.5f), k.dp(8f), k.dp(3f))
-                                        SourceTag(vm, k, short = true)
-                                        ProxyToggle(vm, k)
-                                    }
-                                }
-                                PreviewSlot(Modifier.weight(1f).fillMaxHeight())
+                            Box(Modifier.fillMaxWidth().weight(if (pages) 1f else 1f - sideShare).pane()) {
+                                PreviewSlot(Modifier.fillMaxSize())
                             }
                             if (!pages) {
                                 // Between picture and timeline: drag to share the height, double tap for half and half.
-                                SplitGrip(hPx, sideShare, 0.25f, 0.8f, 0.58f, 14.dp) { sideShare = it }
+                                SplitGrip(hPx, sideShare, 0.25f, 0.8f, 0.5f) { sideShare = it }
                                 Column(Modifier.fillMaxWidth().weight(sideShare).pane()) {
-                                    Toolbar(vm, soon, tools = false, compact = true, oneLine = true)
+                                    Toolbar(vm, soon, tools = false, compact = true)
                                     Column(Modifier.fillMaxWidth().weight(1f)) { EditBody(vm, soon, tools = false, transport = false) { timelineBounds = it } }
                                 }
                             }
@@ -698,7 +686,7 @@ internal fun Modifier.pane(): Modifier = this.clip(PaneShape).background(Color(0
  * the share of [hPx] the pane under it takes ([share], within [lo]..[hi]); double tap puts it back to [reset].
  */
 @Composable
-private fun SplitGrip(hPx: Float, share: Float, lo: Float, hi: Float, reset: Float, gripHeight: androidx.compose.ui.unit.Dp = 20.dp, onShare: (Float) -> Unit) {
+private fun SplitGrip(hPx: Float, share: Float, lo: Float, hi: Float, reset: Float, onShare: (Float) -> Unit) {
     val now by rememberUpdatedState(share)
     val set by rememberUpdatedState(onShare)
     val home by rememberUpdatedState(reset)
@@ -714,7 +702,7 @@ private fun SplitGrip(hPx: Float, share: Float, lo: Float, hi: Float, reset: Flo
     val bump = if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS
     val confirm = if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CONTEXT_CLICK
     Box(
-        Modifier.fillMaxWidth().height(gripHeight)
+        Modifier.fillMaxWidth().height(20.dp)
             .pointerInput(hPx) {
                 detectTapGestures(onDoubleTap = {
                     // Back to the usual split, gliding there on a spring.
@@ -1775,13 +1763,13 @@ private fun ToolPanel(vm: EditorViewModel, soon: (String) -> Unit, modifier: Mod
  * selected clip's tools in a strip above it (when there is no side panel for them).
  */
 @Composable
-private fun Toolbar(vm: EditorViewModel, soon: (String) -> Unit, tools: Boolean, compact: Boolean = false, oneLine: Boolean = false) {
+private fun Toolbar(vm: EditorViewModel, soon: (String) -> Unit, tools: Boolean, compact: Boolean = false) {
     Column(Modifier.fillMaxWidth().background(Ground)) {
         // No side panel: the clip's tools get their own strip, the full width, as on a phone.
         if (tools && vm.selection != Selection.NONE) Tools(vm, soon)
         // Every playback button is always there, at any width: the controls scale to the room the bar has, and the
         // status pills (HDR, source, proxy) only come in where there is room to spare beside them.
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = if (oneLine) 4.dp else 6.dp, bottom = if (oneLine) 4.dp else 8.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 8.dp)) {
             val barW = maxWidth
             val roomy = barW >= 700.dp
             // A very narrow bar (beside Color or Sound on an open foldable): the keys alone on their row, undo and redo
@@ -1825,15 +1813,6 @@ private fun Toolbar(vm: EditorViewModel, soon: (String) -> Unit, tools: Boolean,
                     Spacer(Modifier.width(8.dp))
                     undoRedo()
                 }
-            } else if (oneLine && barW >= 390.dp) Row(
-                // Celular deitado: tempo, play e desfazer/refazer em uma linha só.
-                Modifier.fillMaxWidth().panel(RoundedCornerShape(k.dp(18f))).height(k.dp(54f)).padding(horizontal = k.dp(10f)),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PlayheadText(vm, Palette.Accent, k)
-                playback()
-                undoRedo()
             } else Column(Modifier.fillMaxWidth().panel(RoundedCornerShape(k.dp(18f))).padding(horizontal = k.dp(10f), vertical = k.dp(4f))) {
                 // Narrower: two rows, as on an upright phone, so all eight controls are always there.
                 Row(Modifier.fillMaxWidth().height(k.dp(if (slim) 36f else 26f)), verticalAlignment = Alignment.CenterVertically) {
