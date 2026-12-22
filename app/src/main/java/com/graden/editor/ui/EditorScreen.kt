@@ -578,7 +578,7 @@ fun EditorScreen(vm: EditorViewModel) {
         CopyPartsSheet(vm)
         FullPage(vm.trimSession != null) { TrimPage(vm) }
         FullPage(vm.cropSession != null) { CropPage(vm, soon) }
-        Panel { FullPage(vm.exportOpen) { ExportScreen(vm) } }
+        Panel { FullPage(vm.exportOpen && !RangePreview.busy) { ExportScreen(vm) } }
         Panel { CaptionSheet(vm) }
         CaptionEditDialog(vm)
         Panel { Box(Modifier.fillMaxSize()) {

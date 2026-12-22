@@ -1040,6 +1040,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 ClipActionBar(vm, pseudo, show, g.rulerH, g.headerW, { la.top.value - vm.laneScroll }, { la.height.value }, gap = true)
             }
         }
+        RangeOverlay(vm)
     }
 }
 

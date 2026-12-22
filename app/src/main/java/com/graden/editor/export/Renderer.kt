@@ -443,7 +443,22 @@ class Compositor(private val context: Context, private val project: ExportProjec
     private val canvas: IntArray
 
     private val videos = HashMap<Long, VideoSource>()
-    private fun srcAt(p: Pic, us: Long) = p.played.srcAt(us - p.played.startUs).coerceIn(0L, (p.asset.durationUs - 1).coerceAtLeast(0L))
+    private fun srcAt(p: Pic, us: Long): Long {
+        var src = p.played.srcAt(us - p.played.startUs)
+        // Um corte simples, em que o próximo clipe continua o mesmo arquivo, fica como estava.
+        val continua = project.tracks.any { t ->
+            t.clips.any { it.id == p.clip.id } && t.clips.any {
+                it.assetId == p.clip.assetId && it.inUs == p.clip.outUs && abs(it.startUs - p.clip.endUs) <= 1000L
+            }
+        }
+        if (!continua) {
+            // O clipe não usa quadros que começam depois do seu próprio fim.
+            val quadro = (1_000_000f / p.asset.fps.coerceAtLeast(1f)).toLong()
+            val ultimo = (p.played.outUs - quadro - 1000L).coerceAtLeast(p.played.inUs)
+            src = src.coerceAtMost(ultimo)
+        }
+        return src.coerceIn(0L, (p.asset.durationUs - 1).coerceAtLeast(0L))
+    }
 
     private fun open(c: Clip, a: MediaAsset, startUs: Long): VideoSource? {
         val path = project.sources[a.id] ?: return null
