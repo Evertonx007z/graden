@@ -3910,6 +3910,42 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         selectedClipId = clipId
     }
 
+    /** Tocar numa cena do mapa: seleciona como o toque na timeline (limpa marquee/gap, grupo ligado junto). */
+    fun selectScene(clipId: Long) {
+        selectedGap = null
+        selectedClipId = clipId
+        actionClipId = null
+        multiSel = linkedIds(clipId).takeIf { it.size >= 2 } ?: emptySet()
+        cutMarksHidden = false
+    }
+
+    /** Arrastar uma cena do mapa sobre a timeline: o destino é para uma cópia daquele corte. */
+    fun hoverDropClip(clip: Clip, laneKey: Int?, timeUs: Long) {
+        if (laneKey == null) {
+            clearDrop()
+            return
+        }
+        val target = targetLane(true, laneKey, null)
+        if (target in lockedTracks) {
+            clearDrop()
+            return
+        }
+        drop = slot(target, timeUs, clip.durationUs, null)
+    }
+
+    /** Soltar a cena arrastada: entra uma cópia do corte (sem o vínculo), como soltar uma mídia. */
+    fun dropSceneClip(clip: Clip) {
+        val d = drop ?: return
+        clearDrop()
+        confirmTick++
+        val copy = clip.copy(id = nextClipId++, link = 0L)
+        if (!isGlued(d.trackId)) commit(overwrite(tracks, copy, d.trackId, true, d.startUs))
+        else if (d.trackId == V0) commit(ripple(insertV0(tracks, copy, d.index), d.startUs, copy.durationUs))
+        else commit(insert(pushed(tracks, d, null), copy, d.trackId, true, d.startUs))
+        selectedClipId = copy.id
+        multiSel = emptySet()
+    }
+
     fun canvasEditStart() {
         pause()
         if (canvasBefore == null) canvasBefore = tracks

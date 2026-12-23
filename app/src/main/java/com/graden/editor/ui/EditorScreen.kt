@@ -213,6 +213,8 @@ fun EditorScreen(vm: EditorViewModel) {
     }
 
     var dragAsset by remember { mutableStateOf<MediaAsset?>(null) }
+    // A scene (a timeline cut) being dragged out of the scene map.
+    var dragScene by remember { mutableStateOf<com.graden.editor.Clip?>(null) }
     // A text being dragged from the media box's Text section.
     var dragText by remember { mutableStateOf<com.graden.editor.Caption?>(null) }
     var dragPos by remember { mutableStateOf(Offset.Zero) }
@@ -250,17 +252,17 @@ fun EditorScreen(vm: EditorViewModel) {
             val lanes = layoutLanes(timelineBounds.height, density, vm.tracks, 0, vm.laneScale, vm.timelineCompact)
             val lane = laneKeyAt(dragPos.y - timelineBounds.top + vm.laneScroll, lanes, with(density) { 3.dp.toPx() })
             val at = vm.playheadUs + ((dragPos.x - timelineBounds.center.x) / vm.pxPerSec * 1e6f).toLong()
-            if (a != null) vm.hoverDrop(a, lane, at) else if (dragText != null) vm.hoverText(lane, at)
-        } else if (a != null) vm.hoverDrop(a, null, 0L) else vm.hoverText(null, 0L)
+            if (a != null) vm.hoverDrop(a, lane, at) else if (dragScene != null) vm.hoverDropClip(dragScene!!, lane, at) else if (dragText != null) vm.hoverText(lane, at)
+        } else if (a != null) vm.hoverDrop(a, null, 0L) else if (dragScene != null) vm.hoverDropClip(dragScene!!, null, 0L) else vm.hoverText(null, 0L)
     }
 
     // Holding a dragged item near the left or right end of the timeline scrolls it: slowly at first, fast at the very edge.
-    val draggingMedia = dragAsset != null || dragText != null
+    val draggingMedia = dragAsset != null || dragText != null || dragScene != null
     LaunchedEffect(draggingMedia) {
         if (!draggingMedia) return@LaunchedEffect
         var last = 0L
         while (true) withFrameNanos { now ->
-            if ((dragAsset != null || dragText != null) && last != 0L && timelineBounds.contains(dragPos) && vm.pxPerSec > 0f) {
+            if ((dragAsset != null || dragText != null || dragScene != null) && last != 0L && timelineBounds.contains(dragPos) && vm.pxPerSec > 0f) {
                 val dp = density.density
                 val speed = edgeScrollSpeed(dragPos.x, timelineBounds.left + 46 * dp, timelineBounds.right, 64 * dp, dp)
                 if (speed != 0f && vm.panBy((speed * (now - last) / 1e9f / vm.pxPerSec * 1e6f).toLong())) hover()
@@ -575,7 +577,17 @@ fun EditorScreen(vm: EditorViewModel) {
             drawRoundRect(Palette.Accent, Offset(size.width / 2 - 26.dp.toPx(), y - 3.dp.toPx()), androidx.compose.ui.geometry.Size(52.dp.toPx(), 6.dp.toPx()),
                 androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
         })
-        SceneMap(vm)
+        SceneMap(
+            vm, timelineBounds,
+            onDragStart = { clip, pos -> dragScene = clip; dragPos = pos },
+            onDrag = { d -> dragPos += d; hover() },
+            onDragEnd = {
+                dragScene?.let { c -> if (vm.drop != null) vm.dropSceneClip(c) }
+                vm.clearDrop()
+                vm.settle()
+                dragScene = null
+            },
+        )
         SavedNote(vm, Modifier.align(Alignment.TopCenter))
         CopyPartsSheet(vm)
         FullPage(vm.trimSession != null) { TrimPage(vm) }
@@ -604,6 +616,31 @@ fun EditorScreen(vm: EditorViewModel) {
                     .graphicsLayer { scaleX = lift.value * over; scaleY = lift.value * over; alpha = 0.94f; shadowElevation = 16.dp.toPx(); shape = RoundedCornerShape(10.dp); clip = true }
                     .border(1.5.dp, Color.White, RoundedCornerShape(10.dp))
             ) { TextTile(cap, Modifier.fillMaxSize()) }
+        }
+        dragScene?.let { c ->
+            val a = vm.assets[c.assetId]
+            val w = 120.dp
+            val h = 68.dp
+            val lift = remember { Animatable(0.6f) }
+            LaunchedEffect(Unit) { lift.animateTo(1f, spring(0.55f, 500f)) }
+            val over by animateFloatAsState(if (vm.drop != null) 0.62f else 1f, spring(0.7f, 500f), label = "drag scene")
+            Box(
+                Modifier
+                    .offset { IntOffset((dragPos.x - w.toPx() / 2).roundToInt(), (dragPos.y - h.toPx() / 2).roundToInt()) }
+                    .size(w, h)
+                    .graphicsLayer {
+                        scaleX = lift.value * over
+                        scaleY = lift.value * over
+                        alpha = 0.92f
+                        shadowElevation = 16.dp.toPx()
+                        shape = RoundedCornerShape(10.dp)
+                        clip = true
+                    }
+                    .background(Palette.Clip)
+                    .border(1.5.dp, Color.White, RoundedCornerShape(10.dp))
+            ) {
+                if (a != null) vm.thumbs.get(a, c.srcAt(c.durationUs / 2), vm.proxies[a.id])?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            }
         }
         dragAsset?.let { a ->
             val w = 120.dp
