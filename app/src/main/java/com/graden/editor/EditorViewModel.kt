@@ -3449,7 +3449,18 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** First tap selects (white frame); a second tap on it brings up its action bar (accent frame); a third lets go. */
     fun tapClip(clipId: Long?) {
-        multiSel = emptySet()
+        if (multiSel.isNotEmpty()) {
+            // Com vários marcados, tocar num clip o tira da seleção (ou o põe, se não estava); tocar no vazio solta tudo.
+            selectedGap = null
+            if (clipId == null) { multiSel = emptySet(); return }
+            val next = if (clipId in multiSel) multiSel - clipId else multiSel + clipId
+            when (next.size) {
+                0 -> multiSel = emptySet()
+                1 -> { multiSel = emptySet(); selectedClip(next.first()) }
+                else -> multiSel = next
+            }
+            return
+        }
         selectedGap = null
         if (clipId != null && clipId == selectedClipId) {
             if (actionClipId == clipId) { selectedClipId = null; actionClipId = null } else actionClipId = clipId
@@ -5902,6 +5913,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         moveOrig = l
         movingClipId = clipId
         selectedClipId = clipId
+        multiSel = emptySet()
         updateStill()
         return true
     }

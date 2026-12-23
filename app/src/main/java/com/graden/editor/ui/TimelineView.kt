@@ -307,6 +307,8 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
     // O retângulo de seleção: onde o dedo começou e onde está agora (Unspecified: sem marquee).
     val marqueeA = remember { mutableStateOf(Offset.Unspecified) }
     val marqueeB = remember { mutableStateOf(Offset.Unspecified) }
+    // Recalcula os clips tocados pelo retângulo quando a timeline rola sozinha nas bordas.
+    val marqueeRefresh = remember { arrayOfNulls<() -> Unit>(1) }
     val scrolling = edgeSpeed.floatValue != 0f
     LaunchedEffect(scrolling) {
         if (!scrolling) return@LaunchedEffect
@@ -317,9 +319,15 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 if (vm.panBy(us)) {
                     // The clip stays under the finger while the timeline moves beneath it.
                     scrolled[0] += us
-                    if (dragMode[0] == Mode.MOVE) {
-                        if (pick.value != Offset.Unspecified) vm.moveDrag(travel[0] + scrolled[0], pickLane[0])
-                    } else vm.trimDrag(travel[0] + scrolled[0])
+                    when (dragMode[0]) {
+                        Mode.MOVE -> if (pick.value != Offset.Unspecified) vm.moveDrag(travel[0] + scrolled[0], pickLane[0])
+                        Mode.MARQUEE -> if (marqueeA.value != Offset.Unspecified) {
+                            // O conteúdo andou, e o ponto onde o retângulo começou anda com ele.
+                            marqueeA.value = marqueeA.value - Offset(us / 1e6f * vm.pxPerSec, 0f)
+                            marqueeRefresh[0]?.invoke()
+                        }
+                        else -> vm.trimDrag(travel[0] + scrolled[0])
+                    }
                 }
             }
             last = now
@@ -440,7 +448,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     val gapHit = if (onLanes && !overHeader && hit == null) hitGap(vm, target[0], cx, downInLanes) else null
                     // A lane (other than the base) is picked up by holding its header or any empty part of it. The
                     // header alone is not enough: it lies along the screen edge, where the system's back gesture can take the touch.
-                    val headerLane = if (onLanes && (overHeader || hit == null)) {
+                    val headerLane = if (onLanes && overHeader) {
                         target[0].firstOrNull { downInLanes.y >= it.top && downInLanes.y <= it.bottom }?.key?.takeIf { it > 0 }
                     } else null
                     // Segurar num espaço livre (abaixo das faixas, ou na V0, que não troca de lugar) abre o retângulo de seleção.
@@ -477,6 +485,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                                 vm.marqueeStart()
                                 marqueeA.value = down.position
                                 marqueeB.value = down.position
+                                marqueeRefresh[0] = { vm.marqueePick(marqueeHits(vm, target[0], size.width / 2f, g.headerW, marqueeA.value, marqueeB.value)) }
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             }
                             1 -> {
@@ -534,7 +543,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                             total += dx
                             totalY += dy
                             val travelUs = ((ch.position.x - down.position.x) / vm.pxPerSec * 1e6f).toLong()
-                            if (mode == Mode.TRIM || mode == Mode.MOVE) {
+                            if (mode == Mode.TRIM || mode == Mode.MOVE || mode == Mode.MARQUEE) {
                                 travel[0] = travelUs
                                 dragMode[0] = mode
                                 val speed = if (canAutoScroll) edgeScrollSpeed(ch.position.x, g.headerW, size.width.toFloat(), 64 * g.dp, g.dp) else 0f
@@ -592,6 +601,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                             else if (junction != null) vm.openFx(junction, EditorViewModel.FxSlot.TRANSITION) else if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit)
                         Mode.MARQUEE -> {
                             vm.marqueeEnd()
+                            marqueeRefresh[0] = null
                             marqueeA.value = Offset.Unspecified
                             marqueeB.value = Offset.Unspecified
                         }
@@ -1745,10 +1755,11 @@ private fun hitGap(vm: EditorViewModel, lanes: List<Lane>, cx: Float, p: Offset)
     return vm.gapAt(lane.key, us)?.let { GapTap(lane.key, us) }
 }
 
-/** Os clips (de faixas destravadas) que o retângulo de [a] a [b] toca. Os clips sob o cabeçalho não contam. */
+/** Os clips (de faixas destravadas) que o retângulo de [a] a [b] toca. O dedo não passa do cabeçalho. */
 private fun marqueeHits(vm: EditorViewModel, lanes: List<Lane>, cx: Float, headerW: Float, a: Offset, b: Offset): Set<Long> {
-    val x0 = maxOf(minOf(a.x, b.x), headerW)
-    val x1 = maxOf(a.x, b.x)
+    val bx = maxOf(b.x, headerW)
+    val x0 = minOf(a.x, bx)
+    val x1 = maxOf(a.x, bx)
     val y0 = minOf(a.y, b.y) + vm.laneScroll
     val y1 = maxOf(a.y, b.y) + vm.laneScroll
     val usPerPx = 1e6 / vm.pxPerSec

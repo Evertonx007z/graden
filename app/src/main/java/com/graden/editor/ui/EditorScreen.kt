@@ -2128,6 +2128,10 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     val canSplit by remember { derivedStateOf { vm.canSplit } }
     Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
     Tool(Lucide.Trash, "Delete", color = Palette.Danger) { vm.deleteSelected() }
+    Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
+    if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
+    if (kind != Selection.PICTURE) Tool(Lucide.Gauge, "Speed") { vm.openTrim(bySpeed = true) }
+    if (picture) Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
     if (picture) {
         Tool(Lucide.Palette, "Color", tinted = true) { vm.openColor() }
         Box {
@@ -2144,23 +2148,18 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         // The exact frame under the playhead, held for 1.5 s right after this clip on its layer.
         if (video) Tool(Lucide.Pause, if (vm.stillBusy) "Freezing…" else "Freeze", enabled = !vm.stillBusy) { vm.freezeFrame() }
         if (video) Tool(Lucide.Aperture, "Cinema DOF", tinted = true, width = 70.dp) { vm.openCinema() }
-        Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
     }
     if (sound) Tool(Lucide.AudioLines, "Sound", tinted = true) { vm.openSound() }
     if (sound) Tool(Lucide.Captions, "Captions", tinted = true) { vm.pause(); vm.openCaptions(vm.selectedClipId) }
     // A video's sound copied out onto its own lane; the video keeps its sound until muted on its Sound page.
     if (kind == Selection.VIDEO) Tool(Lucide.Volume, "Extract") { vm.extractSound() }
     if (sound) Tool(Lucide.AudioWave, "Mark beats", width = 64.dp, tinted = true) { vm.openBeats() }
-    if (kind != Selection.PICTURE) Tool(Lucide.Gauge, "Speed") { vm.openTrim(bySpeed = true) }
     Tool(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
-    Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
-    if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
     // Lit while the clip plays backwards; while its reversed copy is being made, tapping again stops it.
     if (kind != Selection.PICTURE) {
         val busy = vm.selectedClipId in vm.reversing
         Tool(Lucide.RotateCcw, if (busy) "Stop" else "Reverse", color = if (vm.selectedReversed || busy) Palette.Accent else Soft) { vm.reverseSelected() }
     }
-
 }
 
 private val ToolWarm = Brush.verticalGradient(listOf(Color(0xFF3A2918), Color(0xFF261A10)))
