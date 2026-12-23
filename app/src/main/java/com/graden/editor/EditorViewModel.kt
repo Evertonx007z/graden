@@ -2897,8 +2897,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         for (c in t.clips.sortedBy { it.startUs }) {
             val last = out.lastOrNull()
             // Joined only when the sound carries straight on too: same settings and no fade at the join.
-            val sameSound = c.snd == last?.snd && c.snd.fadeInUs == 0L && c.snd.fadeOutUs == 0L && c.speed == last.speed
-            if (last != null && sameSound && c.transition == null && last.assetId == c.assetId && last.outUs == c.inUs && last.endUs == c.startUs) out[out.size - 1] = last.copy(outUs = c.outUs)
+            val sameSound = last != null && c.speed == last.speed && last.snd.fadeOutUs == 0L && c.snd.fadeInUs == 0L &&
+                c.snd.copy(fadeInUs = 0L, fadeOutUs = 0L) == last.snd.copy(fadeInUs = 0L, fadeOutUs = 0L)
+            if (last != null && sameSound && c.transition == null && last.assetId == c.assetId && last.outUs == c.inUs && last.endUs == c.startUs) out[out.size - 1] = last.copy(outUs = c.outUs, snd = last.snd.copy(fadeOutUs = c.snd.fadeOutUs))
             else out += c
         }
         joined[t.id] = t.clips to out
@@ -3070,10 +3071,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             }?.let { if (coming != null && leaving == null) 1f - it else it }?.coerceIn(0f, 1f)
             val other = leaving ?: next?.takeIf { coming != null }
             val cur = current?.let { soundOf(it) }
-            val oth = if (mix == null) null else other?.let { soundOf(it) }
+            // Numa faixa de áudio, o próximo pedaço já espera no volume dele: se esperar mudo, o começo sai mudo.
+            val parked = if (mix == null && !t.video) next else null
+            val oth = if (mix != null) other?.let { soundOf(it) } else parked?.let { soundOf(it) }
             lp.setSound(
                 cur?.let { it.copy(gain = it.gain * (mix ?: 1f)) }, current?.snd?.pitch ?: 0f,
-                oth?.let { it.copy(gain = it.gain * (1f - (mix ?: 1f))) }, other?.snd?.pitch ?: 0f,
+                oth?.let { it.copy(gain = it.gain * (if (mix == null) 1f else 1f - mix)) }, (parked ?: other)?.snd?.pitch ?: 0f,
             )
             val visible = t.pictures && current != null
             if (trackVisible[t.id] != visible) trackVisible[t.id] = visible

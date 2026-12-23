@@ -2,7 +2,7 @@
 
 package com.graden.editor.ui
 
-// Pré-renderizar trecho: a seleção na timeline, o render rápido (sem áudio) e o player.
+// Pré-renderizar trecho: a seleção na timeline, o render rápido (com áudio) e o player.
 
 import android.content.ContentValues
 import android.content.Context
@@ -89,10 +89,13 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import com.graden.editor.EditorViewModel
+import com.graden.editor.export.AudioSamples
 import com.graden.editor.export.Compositor
 import com.graden.editor.export.ExportFolder
 import com.graden.editor.export.ExportProject
+import com.graden.editor.export.mixAudio
 import java.io.File
+import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -216,7 +219,17 @@ internal object RangePreview {
         var input: Surface? = null
         var muxer: MediaMuxer? = null
         var started = false
+        var samples: AudioSamples? = null
+        val audioFile = File(context.cacheDir, "preview-audio.bin")
         try {
+            // O som do trecho é misturado primeiro, com o mesmo misturador da exportação.
+            val audioFormat = mixAudio(
+                context, project, 192_000, 48_000, null, audioFile,
+                progress = {}, cancelled = { cancelled },
+                fromUs = grid.us(first), toUs = grid.us(last),
+            )
+            if (cancelled) return
+            if (audioFormat != null) samples = AudioSamples(audioFile).also { it.next() }
             val compositor = Compositor(context, project, w, h)
             comp = compositor
             val format = MediaFormat.createVideoFormat("video/avc", w, h).apply {
@@ -239,6 +252,26 @@ internal object RangePreview {
             muxer = mux
             val info = MediaCodec.BufferInfo()
             var track = -1
+            var audioTrack = -1
+            val audioBuffer = ByteBuffer.allocateDirect(64 * 1024)
+            val audioInfo = MediaCodec.BufferInfo()
+            var lastAudioUs = -1L
+
+            /** Grava o som até [untilUs], intercalado com a imagem. */
+            fun writeAudio(untilUs: Long) {
+                val s = samples ?: return
+                // Long.MAX_VALUE marca o fim do arquivo de som.
+                while (started && s.timeUs != Long.MAX_VALUE && s.timeUs <= untilUs) {
+                    audioBuffer.clear()
+                    audioBuffer.put(s.data)
+                    audioBuffer.flip()
+                    // Cada amostra precisa de um tempo maior que o da anterior (alguns aparelhos fecham o app se não).
+                    lastAudioUs = maxOf(s.timeUs, lastAudioUs + 1)
+                    audioInfo.set(0, s.data.size, lastAudioUs, MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                    mux.writeSampleData(audioTrack, audioBuffer, audioInfo)
+                    if (!s.next()) break
+                }
+            }
 
             fun drain(end: Boolean) {
                 var idle = 0
@@ -251,6 +284,7 @@ internal object RangePreview {
                     }
                     if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         track = mux.addTrack(encoder.outputFormat)
+                        if (audioFormat != null) audioTrack = mux.addTrack(audioFormat)
                         mux.start()
                         started = true
                         continue
@@ -258,7 +292,10 @@ internal object RangePreview {
                     if (o < 0) continue
                     val buffer = encoder.getOutputBuffer(o)!!
                     if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
-                    if (info.size > 0 && started) mux.writeSampleData(track, buffer, info)
+                    if (info.size > 0 && started) {
+                        mux.writeSampleData(track, buffer, info)
+                        writeAudio(info.presentationTimeUs)
+                    }
                     val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                     encoder.releaseOutputBuffer(o, false)
                     if (eos) return
@@ -274,7 +311,10 @@ internal object RangePreview {
             }
             encoder.signalEndOfInputStream()
             drain(true)
+            writeAudio(Long.MAX_VALUE - 1) // o resto do som
         } finally {
+            samples?.close()
+            audioFile.delete()
             comp?.release()
             codec?.let { runCatching { it.stop() }; it.release() }
             input?.release()

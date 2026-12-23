@@ -65,6 +65,14 @@ private class Segment(
         }
         return e
     }
+
+    /** O mesmo trecho começando em [us] da timeline: o leitor pula direto para lá, sem decodificar o que vem antes. */
+    fun from(us: Long): Segment {
+        if (us <= startUs) return this
+        val src = if (clip.ramp.isEmpty()) srcIn + ((us - startUs) * clip.speed.toDouble()).toLong()
+        else clip.srcAt(us - clip.startUs).coerceIn(srcIn, srcOut)
+        return Segment(path, asset, clip, src, srcOut, us, endUs, fadeInFrom, fadeOutFrom, xfadeUs, norm, duck, duckRate)
+    }
 }
 
 /** Every clip's sound in the project, ready to mix. */
@@ -414,10 +422,13 @@ private class Loudness(rate: Int) {
 fun mixAudio(
     context: Context, p: ExportProject, bitrate: Int, rate: Int, loudnessTarget: Float?, out: File,
     progress: (Float) -> Unit, cancelled: () -> Boolean,
+    fromUs: Long = 0L, toUs: Long = p.totalUs,
 ): MediaFormat? {
-    val segs = segments(p)
-    if (segs.isEmpty() || p.totalUs <= 0) return null
-    val totalFrames = (p.totalUs * rate / 1_000_000L).toInt()
+    // Só o que toca entre [fromUs] e [toUs]; o arquivo gerado começa no zero.
+    val lengthUs = toUs - fromUs
+    val segs = segments(p).filter { it.endUs > fromUs && it.startUs < toUs }.map { it.from(fromUs) }.sortedBy { it.startUs }
+    if (segs.isEmpty() || lengthUs <= 0) return null
+    val totalFrames = (lengthUs * rate / 1_000_000L).toInt()
 
     /** Runs the mix once, handing each chunk to [sink]. */
     fun run(gainDb: Double, share: Float, offset: Float, sink: (FloatArray, Int, Long) -> Unit) {
@@ -432,8 +443,8 @@ fun mixAudio(
             while (pos < totalFrames) {
                 if (cancelled()) return
                 val n = minOf(chunk, totalFrames - pos)
-                val t0 = pos * 1_000_000L / rate
-                val t1 = (pos + n) * 1_000_000L / rate
+                val t0 = fromUs + pos * 1_000_000L / rate
+                val t1 = fromUs + (pos + n) * 1_000_000L / rate
                 while (next < segs.size && segs[next].startUs < t1) {
                     val s = segs[next++]
                     if (s.endUs > t0) runCatching { SegmentReader(context, s, rate) }.getOrNull()?.let { open[s] = it }
@@ -491,7 +502,7 @@ fun mixAudio(
                 val b = enc.getOutputBuffer(o)!!
                 if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                     val at = leadIn.next()
-                    if (at != null && at < p.totalUs) {
+                    if (at != null && at < lengthUs) {
                         val bytes = ByteArray(info.size)
                         b.position(info.offset); b.get(bytes)
                         w.writeLong(at); w.writeInt(info.flags); w.writeInt(info.size); w.write(bytes)
@@ -528,11 +539,11 @@ fun mixAudio(
                 if (av > 0.9f) v = kotlin.math.sign(v) * (0.9f + 0.1f * tanh((av - 0.9f) / 0.1f))
                 pcm[i] = (v.coerceIn(-1f, 0.99997f) * 32767f).toInt().toShort()
             }
-            encode(n, padUs + t0)
+            encode(n, padUs + t0 - fromUs)
         }
         while (true) {
             val i = enc.dequeueInputBuffer(10_000)
-            if (i >= 0) { enc.queueInputBuffer(i, 0, 0, padUs + p.totalUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM); break }
+            if (i >= 0) { enc.queueInputBuffer(i, 0, 0, padUs + lengthUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM); break }
             drain(0)
         }
         drain(10_000)

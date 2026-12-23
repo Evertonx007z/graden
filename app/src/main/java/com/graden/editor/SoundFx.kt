@@ -97,5 +97,6 @@ class SoundProcessor : BaseAudioProcessor() {
 
     override fun onFlush() {
         chain?.reset()
+        gainNow = target.gain // depois de carregar ou pular, começa já no volume certo
     }
 }
