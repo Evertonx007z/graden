@@ -239,20 +239,29 @@ internal fun BoxScope.MultiSelUi(vm: EditorViewModel, marquee: State<Offset>) {
     }
 }
 
-/** A barra do trecho a pré-renderizar, no mesmo desenho da barra da seleção em retângulo. */
+/** A barra do trecho a pré-renderizar: na vertical, só o tempo e os ícones, no desenho da barra da seleção em retângulo. */
 @Composable
 internal fun RangeBar(label: String, modifier: Modifier = Modifier, onRender: () -> Unit, onClose: () -> Unit) {
     val shape = RoundedCornerShape(15.dp)
-    Row(
+    Column(
         modifier.shadow(16.dp, shape, ambientColor = Color.Black, spotColor = Color.Black).clip(shape)
             .background(BarFill).border(1.dp, BarRim, shape)
             .pointerInput(Unit) { detectTapGestures { } }
-            .padding(horizontal = 3.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(label, color = Palette.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp))
-        Action(Lucide.Play, "Pré-renderizar", wide = 76.dp) { onRender() }
-        Seam()
-        Action(Lucide.X, "Fechar") { onClose() }
+        Text(label, color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
+        Box(Modifier.width(24.dp).height(1.dp).background(Color(0x24FFFFFF)))
+        IconKey(Lucide.Play, "Pré-renderizar", ink = Palette.Accent) { onRender() }
+        IconKey(Lucide.X, "Fechar") { onClose() }
     }
+}
+
+/** Um botão só de ícone da barra, sem texto. */
+@Composable
+private fun IconKey(icon: ImageVector, description: String, ink: Color = Color(0xFFF1F2F5), onClick: () -> Unit) {
+    Box(
+        Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, description, tint = ink, modifier = Modifier.size(20.dp)) }
 }

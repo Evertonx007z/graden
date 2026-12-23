@@ -5969,6 +5969,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private var groupOrig by mutableStateOf<List<Located>?>(null)
     private var groupDelta = 0L
     private var lastGroupIndex = -2
+    private var lastGroupSnap: Long? = null
 
     /** Quanto o grupo andaria se fosse solto agora (para desenhar o destino enquanto o dedo arrasta). */
     var groupShiftUs by mutableStateOf(0L)
@@ -6011,16 +6012,58 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         pause()
         groupOrig = ls.sortedBy { it.startUs }
         groupDelta = 0L
+        lastGroupSnap = null
         groupShiftUs = 0L
         lastGroupIndex = groupPlan(0L).v0Index
         return true
     }
 
     private fun groupDrag(deltaUs: Long) {
-        groupDelta = deltaUs
-        val p = groupPlan(deltaUs)
+        val g = groupOrig ?: return
+        // V0 colada: o bloco entra em cortes e não há ímã; nos demais casos o ímã puxa pelas pontas dos clipes marcados.
+        val delta = if (v0Ripple && g.any { it.trackId == V0 }) { guide(null); deltaUs } else groupSnap(g, deltaUs)
+        groupDelta = delta
+        val p = groupPlan(delta)
         groupShiftUs = p.shiftUs
         if (p.v0Index != lastGroupIndex) { lastGroupIndex = p.v0Index; hapticTick++ }
+    }
+
+    /** Puxa o deslocamento do grupo para uma borda próxima, por qualquer ponta (início, fim, batida) de um clipe marcado. */
+    private fun groupSnap(g: List<Located>, deltaUs: Long): Long {
+        if (!snapEnabled || pxPerSec <= 0f) { guide(null); return deltaUs }
+        val ids = g.map { it.clip.id }.toSet()
+        val floor = -g.minOf { it.startUs }
+        // As pontas do grupo, onde estavam quando foi levantado.
+        val parts = ArrayList<Long>()
+        for (l in g) { parts += l.startUs; parts += l.clip.endUs; parts += l.clip.beatTimes }
+        var best = deltaUs
+        var bestEdge: Long? = null
+        var bestDistance = (pullPx / pxPerSec * 1e6f).toLong()
+        val edges = ArrayList<Long>()
+        fun consider(edge: Long) {
+            edges += edge
+            for (p in parts) {
+                val candidate = edge - p
+                val d = abs(candidate - deltaUs)
+                if (candidate >= floor && d < bestDistance) { bestDistance = d; best = candidate; bestEdge = edge }
+            }
+        }
+        consider(0L)
+        consider(playheadUs)
+        for (t in tracks) for (c in t.clips) if (c.id !in ids) {
+            consider(c.startUs)
+            consider(c.endUs)
+            for (b in c.beatTimes) consider(b)
+        }
+        for (m in markers) consider(m)
+        guide(bestEdge)
+        if (bestEdge != null) {
+            // As outras pontas que também encostaram em alguma borda ganham a sua linha.
+            val tol = (1_000_000f / pxPerSec).toLong().coerceAtLeast(500L)
+            snapGuideMore = parts.mapNotNull { part -> edges.firstOrNull { abs(it - (part + best)) <= tol } }.distinct().filter { it != bestEdge }
+        }
+        if (bestEdge != lastGroupSnap) { lastGroupSnap = bestEdge; if (bestEdge != null) hapticTick++ }
+        return best
     }
 
     private fun groupEnd() {
@@ -6028,6 +6071,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val plan = groupPlan(groupDelta)
         groupOrig = null
         groupShiftUs = 0L
+        guide(null)
         cutMarksHidden = false
         // 1. Tira os clipes do grupo de onde estão.
         val ids = g.map { it.clip.id }.toSet()
