@@ -2332,7 +2332,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val idx = tracks.indexOfFirst { it.id == l.trackId }
         val src = tracks[idx]
         // A transition belongs to the cut it sits on; the copy has no cut, so it starts plain.
-        val copy = l.clip.copy(id = nextClipId++, transition = null)
+        val copy = l.clip.copy(id = nextClipId++, transition = null, link = 0L)
         val list = tracks.toMutableList()
         list.add(idx + 1, Track(nextTrackId++, src.video, listOf(copy), nextName(src.video, list), src.captions))
         commit(list)
@@ -2385,11 +2385,19 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             playheadUs - over.startUs < over.durationUs / 2 -> over.startUs
             else -> over.endUs
         }
+        // Clipes ligados entre si continuam ligados, num grupo novo; a ligação com quem não foi copiado se perde.
+        val newLinks = items.map { it.clip.link }.filter { it != 0L }.groupingBy { it }.eachCount()
+            .filterValues { it >= 2 }.keys.associateWith { nextClipId++ }
         val fresh = items.map { item ->
             // A transição pertence ao corte: só continua se o clipe que termina onde este começa também foi copiado.
             val keep = item.clip.transition != null &&
                 items.any { p -> p !== item && p.trackId == item.trackId && p.clip.endUs == item.clip.startUs }
-            item to item.clip.copy(id = nextClipId++, transition = if (keep) item.clip.transition else null, startUs = at + item.offsetUs)
+            item to item.clip.copy(
+                id = nextClipId++,
+                transition = if (keep) item.clip.transition else null,
+                startUs = at + item.offsetUs,
+                link = newLinks[item.clip.link] ?: 0L,
+            )
         }
         var ts = tracks
         confirmTick++
@@ -4501,8 +4509,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val l = selectedClipId?.let(::locate) ?: return
         val a = assets[l.clip.assetId] ?: return
         if (!a.hasAudio || a.isAudio || l.trackId in lockedTracks) return
-        val copy = l.clip.copy(id = nextClipId++, transition = null, animIn = null, animOut = null, tf = Tf())
-        val list = tracks.toMutableList()
+        // O som extraído nasce ligado ao vídeo (mover um leva o outro); se o vídeo já está num grupo, o som entra nele.
+        val group = if (l.clip.link != 0L) l.clip.link else nextClipId++
+        val copy = l.clip.copy(id = nextClipId++, transition = null, animIn = null, animOut = null, tf = Tf(), link = group)
+        val list = tracks.map { t ->
+            if (t.id != l.trackId) t else t.copy(clips = t.clips.map { c -> if (c.id == l.clip.id) c.copy(link = group) else c })
+        }.toMutableList()
         list.add(0, Track(nextTrackId++, false, listOf(copy), nextName(false)))
         commit(list)
         selectedClipId = copy.id
@@ -5969,7 +5981,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private var groupOrig by mutableStateOf<List<Located>?>(null)
     private var groupDelta = 0L
     private var lastGroupIndex = -2
-    private var lastGroupSnap: Long? = null
 
     /** Quanto o grupo andaria se fosse solto agora (para desenhar o destino enquanto o dedo arrasta). */
     var groupShiftUs by mutableStateOf(0L)
@@ -6003,21 +6014,23 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         return GroupPlan(landing - first.startUs, index)
     }
 
-    /** Segurar um clipe da seleção múltipla pega todos os marcados (os de faixas travadas ficam). */
+    /** Segurar um clipe da seleção múltipla pega todos os marcados; segurar um clipe ligado pega o grupo dele. */
     fun groupMoveStart(clipId: Long): Boolean {
-        if (clipId !in multiSel) return false
-        val ls = multiSel.mapNotNull(::locate).filter { it.trackId !in lockedTracks }
+        val base: Set<Long> = if (clipId in multiSel) multiSel else setOf(clipId)
+        val ls = withLinked(base).mapNotNull(::locate).filter { it.trackId !in lockedTracks }
         if (ls.size < 2 || ls.none { it.clip.id == clipId }) return false
+        // Quem anda junto fica marcado: assim se vê o grupo e a barra com Link/Unlink aparece ao soltar.
+        selectedClip(null)
+        selectedGap = null
+        multiSel = ls.map { it.clip.id }.toSet()
         cutMarksHidden = true
         pause()
         groupOrig = ls.sortedBy { it.startUs }
         groupDelta = 0L
-        lastGroupSnap = null
         groupShiftUs = 0L
         lastGroupIndex = groupPlan(0L).v0Index
         return true
     }
-
     private fun groupDrag(deltaUs: Long) {
         val g = groupOrig ?: return
         // V0 colada: o bloco entra em cortes e não há ímã; nos demais casos o ímã puxa pelas pontas dos clipes marcados.
@@ -6062,7 +6075,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val tol = (1_000_000f / pxPerSec).toLong().coerceAtLeast(500L)
             snapGuideMore = parts.mapNotNull { part -> edges.firstOrNull { abs(it - (part + best)) <= tol } }.distinct().filter { it != bestEdge }
         }
-        if (bestEdge != lastGroupSnap) { lastGroupSnap = bestEdge; if (bestEdge != null) hapticTick++ }
         return best
     }
 
@@ -6092,6 +6104,54 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (ts == tracks) return
         confirmTick++
         commit(ts)
+    }
+
+    // ---- ligar clipes (link) ----------------------------------------------------------------------
+
+    /** Os grupos de clipes ligados (grupo → quantos): só valem os que têm ao menos dois clipes. */
+    val linkGroups: Map<Long, Int>
+        get() {
+            var any = false
+            for (t in tracks) for (c in t.clips) if (c.link != 0L) { any = true; break }
+            if (!any) return emptyMap()
+            return tracks.flatMap { it.clips }.filter { it.link != 0L }.groupingBy { it.link }.eachCount().filterValues { it >= 2 }
+        }
+
+    /** O clipe selecionado está ligado a outros. */
+    val selectedLinked: Boolean
+        get() {
+            val c = selectedClipId?.let(::locate)?.clip ?: return false
+            return c.link != 0L && c.link in linkGroups
+        }
+
+    /** [ids] mais todos os clipes ligados a algum deles. */
+    private fun withLinked(ids: Set<Long>): Set<Long> {
+        val links = ids.mapNotNull { locate(it)?.clip?.link }.filter { it != 0L }.toSet()
+        if (links.isEmpty()) return ids
+        return ids + tracks.flatMap { it.clips }.filter { it.link in links }.map { it.id }
+    }
+
+    /** Liga os clipes da seleção múltipla num só grupo; os grupos que já tinham algum deles se juntam ao novo. */
+    fun linkSelected() {
+        val ids = multiSel
+        if (ids.size < 2) return
+        val touched = ids.mapNotNull { locate(it)?.clip?.link }.filter { it != 0L }.toSet()
+        val fresh = nextClipId++
+        confirmTick++
+        commit(tracks.map { t ->
+            t.copy(clips = t.clips.map { c -> if (c.id in ids || (c.link != 0L && c.link in touched)) c.copy(link = fresh) else c })
+        })
+    }
+
+    /** Desfaz o grupo de cada clipe marcado: todos os que estavam ligados a eles ficam soltos. */
+    fun unlinkSelected() {
+        val ids = if (multiSel.isNotEmpty()) multiSel else listOfNotNull(selectedClipId).toSet()
+        val touched = ids.mapNotNull { locate(it)?.clip?.link }.filter { it != 0L }.toSet()
+        if (touched.isEmpty()) return
+        confirmTick++
+        commit(tracks.map { t ->
+            t.copy(clips = t.clips.map { c -> if (c.link in touched) c.copy(link = 0L) else c })
+        })
     }
 
     override fun onCleared() {

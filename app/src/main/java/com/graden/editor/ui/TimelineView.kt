@@ -844,7 +844,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 if (mh <= 2f) continue
                 val ox0 = xOf(mq.startUs)
                 val ox1 = xOf(mq.clip.endUs) - 2.5f * g.dp
-                if (groupShift == 0L) {
+                if (groupShift == 0L || mq.trackId in vm.lockedTracks) {
                     if (ox1 - ox0 >= 2f) {
                         drawRoundRect(Palette.Accent.copy(alpha = 0.18f), Offset(ox0, mt), Size(ox1 - ox0, mh), CornerRadius(g.corner))
                         drawRoundRect(Palette.Accent, Offset(ox0, mt), Size(ox1 - ox0, mh), CornerRadius(g.corner), style = Stroke(2f * g.dp))
@@ -868,6 +868,22 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 val mqSize = Size(kotlin.math.abs(mqA.x - mqB.x), kotlin.math.abs(mqA.y - mqB.y))
                 drawRect(Palette.Accent.copy(alpha = 0.12f), mqTopLeft, mqSize)
                 drawRect(Palette.Accent, mqTopLeft, mqSize, style = Stroke(1.5f * g.dp))
+            }
+            // Os clipes ligados: uma linha da cor do grupo na base de cada um.
+            val linkGroups = vm.linkGroups
+            if (linkGroups.isNotEmpty()) for (lkTrack in vm.tracks) {
+                val lkLane = anims.firstOrNull { it.lane.key == lkTrack.id } ?: continue
+                val lkTop = (lkLane.top.value - sc) + 3 * g.dp
+                val lkH = lkLane.height.value - 6 * g.dp
+                if (lkH <= 8 * g.dp) continue
+                for (lkClip in lkTrack.clips) {
+                    if (lkClip.link == 0L || lkClip.link !in linkGroups) continue
+                    val lx0 = xOf(lkClip.startUs)
+                    val lx1 = xOf(lkClip.endUs) - 2.5f * g.dp
+                    if (lx1 < 0f || lx0 > size.width || lx1 - lx0 < 8 * g.dp) continue
+                    val lkColor = LinkColors[((lkClip.link % LinkColors.size).toInt() + LinkColors.size) % LinkColors.size]
+                    drawRoundRect(lkColor, Offset(lx0 + 3 * g.dp, lkTop + lkH - 5 * g.dp), Size(lx1 - lx0 - 6 * g.dp, 3 * g.dp), CornerRadius(1.5f * g.dp))
+                }
             }
             // Selection frame and trim handles
             val sel = vm.selectedClipId?.let(vm::locate)
@@ -1790,3 +1806,8 @@ private fun marqueeHits(vm: EditorViewModel, lanes: List<Lane>, cx: Float, heade
     }
     return out
 }
+
+/** As cores dos grupos de clipes ligados: cada grupo usa uma, e os vizinhos diferem. */
+private val LinkColors = listOf(
+    Color(0xFF4DD0E1), Color(0xFFFFB74D), Color(0xFFBA68C8), Color(0xFF81C784), Color(0xFFF06292), Color(0xFFFFF176),
+)

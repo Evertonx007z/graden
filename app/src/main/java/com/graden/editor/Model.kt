@@ -120,6 +120,8 @@ data class Clip(
     val blend: Int = Blend.NORMAL,
     /** Beats marked in its sound, by source time in order, so they stay on the music through any trim, move or speed. */
     val beats: List<Long> = emptyList(),
+    /** The group of linked clips this one belongs to: they move together; 0: not linked. */
+    val link: Long = 0L,
 ) {
     /** The beats it plays, as times on the timeline. */
     val beatTimes: List<Long> get() = if (beats.isEmpty()) beats else beats.filter { it in inUs until outUs }.map { startUs + localOfSrc(it) }

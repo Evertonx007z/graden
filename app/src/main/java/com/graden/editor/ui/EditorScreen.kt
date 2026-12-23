@@ -2130,6 +2130,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     Tool(Lucide.Trash, "Delete", color = Palette.Danger) { vm.deleteSelected() }
     Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
     if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
+    if (vm.selectedLinked) Tool(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
     if (kind != Selection.PICTURE) Tool(Lucide.Gauge, "Speed") { vm.openTrim(bySpeed = true) }
     if (picture) Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
     if (picture) {

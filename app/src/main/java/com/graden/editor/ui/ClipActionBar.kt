@@ -225,9 +225,17 @@ internal fun BoxScope.MultiSelUi(vm: EditorViewModel, marquee: State<Offset>) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (n > 1) {
+                val groups = vm.linkGroups
+                val clips = vm.multiSel.mapNotNull { vm.locate(it)?.clip }
+                val anyLinked = clips.any { it.link != 0L && it.link in groups }
+                // Todos já no mesmo grupo: ligar não muda nada, então só sobra o Unlink.
+                val oneGroup = clips.isNotEmpty() && clips.first().link != 0L && clips.first().link in groups &&
+                    clips.all { it.link == clips.first().link }
                 Text("$n", color = Palette.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp))
                 Action(Lucide.Copy, "Copy") { vm.copySelected() }
                 if (vm.hasClipboard) Action(Lucide.ClipboardPaste, "Paste") { vm.pasteClip() }
+                if (!oneGroup) Action(Lucide.Link, "Link") { vm.linkSelected() }
+                if (anyLinked) Action(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
                 Seam()
                 Action(Lucide.Trash, "Delete", ink = Color(0xFFFF7B74)) { vm.deleteMulti() }
             } else {
