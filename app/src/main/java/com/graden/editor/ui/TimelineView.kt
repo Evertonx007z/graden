@@ -212,7 +212,7 @@ fun edgeScrollSpeed(x: Float, left: Float, right: Float, zone: Float, dpPx: Floa
 }
 
 internal val RULER_STEPS = floatArrayOf(0.1f, 0.25f, 0.5f, 1f, 2f, 5f, 10f, 15f, 30f, 60f, 120f, 300f, 600f, 1800f, 3600f)
-private enum class Mode { NONE, SCROLL, LANES, ZOOM, TRIM, MOVE, REORDER }
+private enum class Mode { NONE, SCROLL, LANES, ZOOM, TRIM, MOVE, REORDER, MARQUEE }
 
 /**
  * After a touch lands on something that can be picked up: null if the finger held still long
@@ -304,6 +304,9 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
     // Where the finger is while a clip is picked up (Offset.Unspecified otherwise), and the lane under it.
     val pick = remember { mutableStateOf(Offset.Unspecified) }
     val pickLane = remember { arrayOfNulls<Int>(1) }
+    // O retângulo de seleção: onde o dedo começou e onde está agora (Unspecified: sem marquee).
+    val marqueeA = remember { mutableStateOf(Offset.Unspecified) }
+    val marqueeB = remember { mutableStateOf(Offset.Unspecified) }
     val scrolling = edgeSpeed.floatValue != 0f
     LaunchedEffect(scrolling) {
         if (!scrolling) return@LaunchedEffect
@@ -440,6 +443,9 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     val headerLane = if (onLanes && (overHeader || hit == null)) {
                         target[0].firstOrNull { downInLanes.y >= it.top && downInLanes.y <= it.bottom }?.key?.takeIf { it > 0 }
                     } else null
+                    // Segurar num espaço livre (abaixo das faixas, ou na V0, que não troca de lugar) abre o retângulo de seleção.
+                    val marqueeOk = onLanes && !overHeader && hit == null && headerLane == null && junction == null &&
+                        keyAt == null && beatAt == null && flagAt == null && !onTime
                     var mode = Mode.NONE
                     var zoomed = false
                     scrolled[0] = 0L
@@ -449,7 +455,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     if (handle != 0) {
                         mode = Mode.TRIM
                         vm.trimStart(left = handle < 0)
-                    } else if (headerLane != null || hit != null) {
+                    } else if (headerLane != null || hit != null || marqueeOk) {
                         // Hold still on a lane's header or on a clip to pick it up; move first and it is a scroll.
                         when (holdOrMove(down.position)) {
                             null -> if (headerLane != null) {
@@ -466,6 +472,12 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                                 dragMode[0] = Mode.MOVE
                                 pick.value = down.position
                                 vm.moveDrag(0L, pickLane[0])
+                            } else if (marqueeOk) {
+                                mode = Mode.MARQUEE
+                                vm.marqueeStart()
+                                marqueeA.value = down.position
+                                marqueeB.value = down.position
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             }
                             1 -> {
                                 if (keyAt != null) { vm.seek(keyAt); haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
@@ -499,7 +511,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                         val ev = awaitPointerEvent()
                         val pressed = ev.changes.count { it.pressed }
                         if (pressed == 0) break
-                        if (pressed >= 2 && mode != Mode.TRIM && mode != Mode.MOVE && mode != Mode.REORDER) {
+                        if (pressed >= 2 && mode != Mode.TRIM && mode != Mode.MOVE && mode != Mode.REORDER && mode != Mode.MARQUEE) {
                             if (mode == Mode.NONE) vm.scrubStart()
                             mode = Mode.ZOOM
                             zoomed = true
@@ -545,6 +557,10 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                                     mode = Mode.SCROLL
                                     vm.scrubStart()
                                 }
+                                Mode.MARQUEE -> {
+                                    marqueeB.value = ch.position
+                                    vm.marqueePick(marqueeHits(vm, target[0], size.width / 2f, g.headerW, marqueeA.value, ch.position))
+                                }
                                 Mode.LANES -> vm.scrollLanesBy(-dy)
                                 Mode.REORDER -> {
                                     // Swap once the finger is well inside another lane, so lanes of different heights do not flip back and forth.
@@ -574,6 +590,11 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                                     if (now - timeTap[0] < 350L) { timeTap[0] = 0L; vm.toggleMarker(); haptics.performHapticFeedback(HapticFeedbackType.LongPress) } else timeTap[0] = now
                                 }
                             else if (junction != null) vm.openFx(junction, EditorViewModel.FxSlot.TRANSITION) else if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit)
+                        Mode.MARQUEE -> {
+                            vm.marqueeEnd()
+                            marqueeA.value = Offset.Unspecified
+                            marqueeB.value = Offset.Unspecified
+                        }
                         Mode.LANES -> Unit
                         Mode.REORDER -> vm.reorderEnd()
                         else -> {
@@ -803,6 +824,27 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 if (x1 - x0 > 34 * g.dp) drawIntoCanvas { it.nativeCanvas.drawText(secondsLabel(gp.endUs - gp.startUs), (x0 + x1) / 2, gt + gh / 2 + 3.2f * g.dp, paints.fx) }
             }
 
+            // Clips marcados pelo retângulo.
+            if (vm.multiSel.isNotEmpty() && vm.drop == null) for (mqId in vm.multiSel) {
+                val mq = vm.locate(mqId) ?: continue
+                val mqLane = anims.firstOrNull { it.lane.key == mq.trackId } ?: continue
+                val mx0 = xOf(mq.startUs)
+                val mx1 = xOf(mq.clip.endUs) - 2.5f * g.dp
+                val mt = (mqLane.top.value - sc) + 3 * g.dp
+                val mh = mqLane.height.value - 6 * g.dp
+                if (mx1 - mx0 < 2f || mh <= 2f) continue
+                drawRoundRect(Palette.Accent.copy(alpha = 0.18f), Offset(mx0, mt), Size(mx1 - mx0, mh), CornerRadius(g.corner))
+                drawRoundRect(Palette.Accent, Offset(mx0, mt), Size(mx1 - mx0, mh), CornerRadius(g.corner), style = Stroke(2f * g.dp))
+            }
+            // O próprio retângulo.
+            val mqA = marqueeA.value
+            val mqB = marqueeB.value
+            if (mqA != Offset.Unspecified && mqB != Offset.Unspecified) {
+                val mqTopLeft = Offset(minOf(mqA.x, mqB.x), minOf(mqA.y, mqB.y))
+                val mqSize = Size(kotlin.math.abs(mqA.x - mqB.x), kotlin.math.abs(mqA.y - mqB.y))
+                drawRect(Palette.Accent.copy(alpha = 0.12f), mqTopLeft, mqSize)
+                drawRect(Palette.Accent, mqTopLeft, mqSize, style = Stroke(1.5f * g.dp))
+            }
             // Selection frame and trim handles
             val sel = vm.selectedClipId?.let(vm::locate)
             val selLane = sel?.let { s -> anims.firstOrNull { it.lane.key == s.trackId } }
@@ -1040,6 +1082,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 ClipActionBar(vm, pseudo, show, g.rulerH, g.headerW, { la.top.value - vm.laneScroll }, { la.height.value }, gap = true)
             }
         }
+        MultiSelUi(vm, marqueeA)
         RangeOverlay(vm)
     }
 }
@@ -1700,4 +1743,25 @@ private fun hitGap(vm: EditorViewModel, lanes: List<Lane>, cx: Float, p: Offset)
     if (lane.key in vm.lockedTracks) return null
     val us = vm.playheadUs + ((p.x - cx) / vm.pxPerSec * 1e6f).toLong()
     return vm.gapAt(lane.key, us)?.let { GapTap(lane.key, us) }
+}
+
+/** Os clips (de faixas destravadas) que o retângulo de [a] a [b] toca. Os clips sob o cabeçalho não contam. */
+private fun marqueeHits(vm: EditorViewModel, lanes: List<Lane>, cx: Float, headerW: Float, a: Offset, b: Offset): Set<Long> {
+    val x0 = maxOf(minOf(a.x, b.x), headerW)
+    val x1 = maxOf(a.x, b.x)
+    val y0 = minOf(a.y, b.y) + vm.laneScroll
+    val y1 = maxOf(a.y, b.y) + vm.laneScroll
+    val usPerPx = 1e6 / vm.pxPerSec
+    val out = HashSet<Long>()
+    for (lane in lanes) {
+        if (lane.key < 0 || lane.key in vm.lockedTracks) continue
+        if (lane.bottom < y0 || lane.top > y1) continue
+        val track = vm.tracks.firstOrNull { it.id == lane.key } ?: continue
+        for (c in track.clips) {
+            val cx0 = cx + ((c.startUs - vm.playheadUs) / usPerPx).toFloat()
+            val cx1 = cx + ((c.endUs - vm.playheadUs) / usPerPx).toFloat()
+            if (cx1 >= x0 && cx0 <= x1) out += c.id
+        }
+    }
+    return out
 }

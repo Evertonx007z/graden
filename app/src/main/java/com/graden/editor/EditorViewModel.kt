@@ -104,6 +104,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     var selectedClipId by mutableStateOf<Long?>(null)
         private set
+    /** Clips marcados com o retângulo de seleção (marquee). Vazio: vale a seleção de um clip só. */
+    var multiSel by mutableStateOf<Set<Long>>(emptySet())
+        private set
     var movingClipId by mutableStateOf<Long?>(null)
         private set
     var isPlaying by mutableStateOf(false)
@@ -2259,6 +2262,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Toque num vão: seleciona (outro toque no mesmo, ou fora, solta). */
     fun tapGap(trackId: Int, us: Long) {
+        multiSel = emptySet()
         val found = gapAt(trackId, us)
         if (found == null || trackId in lockedTracks) { tapClip(null); return }
         val same = selectedGap?.let { it.trackId == found.trackId && it.startUs == found.startUs } == true
@@ -2333,6 +2337,114 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         list.add(idx + 1, Track(nextTrackId++, src.video, listOf(copy), nextName(src.video, list), src.captions))
         commit(list)
         selectedClipId = copy.id
+    }
+
+    // ---- copiar e colar clipes ------------------------------------------------------------------
+
+    /** Um clipe copiado: de que faixa veio (e o tipo dela) e a que distância do primeiro clipe copiado ele começava. */
+    private class Copied(val clip: Clip, val trackId: Int, val video: Boolean, val captions: Boolean, val offsetUs: Long)
+
+    private var copied by mutableStateOf<List<Copied>>(emptyList())
+
+    /** Há algo copiado esperando para ser colado. */
+    val hasClipboard: Boolean get() = copied.isNotEmpty()
+
+    fun clearClipboard() { copied = emptyList() }
+
+    /** Copia a seleção múltipla (marquee) ou, se não há, o clipe selecionado. */
+    fun copySelected() {
+        val ids = if (multiSel.isNotEmpty()) multiSel.toList() else listOfNotNull(selectedClipId)
+        val found = ids.mapNotNull { id ->
+            val l = locate(id) ?: return@mapNotNull null
+            val t = tracks.firstOrNull { it.id == l.trackId } ?: return@mapNotNull null
+            Triple(l, t, tracks.indexOf(t))
+        }
+        if (found.isEmpty()) return
+        val first = found.minOf { it.first.startUs }
+        copied = found.sortedWith(compareBy({ it.first.startUs }, { it.third }))
+            .map { (l, t, _) -> Copied(l.clip, t.id, t.video, t.captions, l.startUs - first) }
+        say(if (found.size == 1) "Clip copied" else "${found.size} clips copied")
+    }
+
+    /**
+      Cola o que foi copiado pela posição do playhead, na faixa de origem de cada clipe: sobre um clipe, vai para a
+      borda mais próxima da faixa do primeiro clipe copiado (início se o playhead está na metade esquerda, fim na
+      direita); num corte, entra no corte; fora de qualquer clipe, entra no playhead. Insere (empurra o que vem
+      depois), não sobrescreve. Vários clipes mantêm a distância que tinham entre si.
+     */
+    fun pasteClip() {
+        val items = copied
+        if (items.isEmpty()) return
+        if (items.any { !it.clip.isCaption && assets[it.clip.assetId] == null }) { copied = emptyList(); say("The copied media is gone"); return }
+        if (items.any { it.trackId in lockedTracks }) { say("This layer is locked"); return }
+
+        val anchor = tracks.firstOrNull { it.id == items.first().trackId }
+        val over = anchor?.clips?.firstOrNull { playheadUs >= it.startUs && playheadUs < it.endUs }
+        val at = when {
+            over == null -> playheadUs
+            playheadUs - over.startUs < over.durationUs / 2 -> over.startUs
+            else -> over.endUs
+        }
+        val fresh = items.map { it to it.clip.copy(id = nextClipId++, transition = null, startUs = at + it.offsetUs) }
+        var ts = tracks
+        confirmTick++
+        // A V0 colada primeiro: ela empurra as outras faixas, e o que se cola nelas entra depois.
+        val groups = fresh.groupBy { it.first.trackId }.entries.sortedBy { if (it.key == V0 && v0Ripple) 0 else 1 }
+        for ((laneId, group) in groups) {
+            val src = group.first().first
+            val clips = group.map { it.second }
+            val lane = ts.firstOrNull { it.id == laneId }
+            if (lane == null) {
+                // A faixa de origem já não existe (faixas vazias se fecham): vai para uma faixa nova do mesmo tipo.
+                val list = ts.toMutableList()
+                val slot = if (src.video) list.indexOfLast { if (src.captions) it.video else it.pictures } + 1 else 0
+                list.add(slot, Track(nextTrackId++, src.video, clips, nextName(src.video, list), src.captions))
+                ts = list
+            } else if (laneId == V0 && v0Ripple) {
+                val index = lane.clips.count { it.startUs < at }
+                var next = ts
+                clips.sortedBy { it.startUs }.forEachIndexed { k, c -> next = insertV0(next, c, index + k) }
+                ts = ripple(next, at, clips.sumOf { it.durationUs })
+            } else {
+                val from = clips.minOf { it.startUs }
+                val to = clips.maxOf { it.endUs }
+                val after = lane.clips.filter { it.startUs >= from }.minOfOrNull { it.startUs }
+                val push = if (after == null) 0L else (to - after).coerceAtLeast(0L)
+                var next = pushed(ts, DropTarget(laneId, from, to - from, pushFromUs = from, pushUs = push), null)
+                for (c in clips.sortedBy { it.startUs }) next = insert(next, c, laneId, src.video, c.startUs)
+                ts = next
+            }
+        }
+        commit(ts)
+        if (fresh.size == 1) { selectedClipId = fresh[0].second.id; multiSel = emptySet() }
+        else { selectedClipId = null; multiSel = fresh.map { it.second.id }.toSet() }
+    }
+
+    // ---- seleção em retângulo (marquee) ---------------------------------------------------------
+
+    /** O dedo segurou num espaço livre: solta qualquer seleção e para a reprodução. */
+    fun marqueeStart() { pause(); selectedClip(null); selectedGap = null; multiSel = emptySet() }
+
+    /** Durante o arrasto: marca ao vivo os clipes dentro do retângulo. */
+    fun marqueePick(ids: Set<Long>) { if (ids != multiSel) multiSel = ids }
+
+    /** Soltou o dedo: se pegou um clipe só, vira a seleção normal dele (com a barra de ferramentas). */
+    fun marqueeEnd() {
+        val ids = multiSel
+        if (ids.size == 1) { multiSel = emptySet(); selectedClip(ids.first()) }
+    }
+
+    /** Apaga os clipes marcados (as faixas travadas ficam como estão); na V0 colada as outras faixas acompanham. */
+    fun deleteMulti() {
+        val ls = multiSel.mapNotNull(::locate).filter { it.trackId !in lockedTracks }.sortedByDescending { it.startUs }
+        if (ls.isEmpty()) return
+        var ts = tracks
+        for (l in ls) {
+            ts = ts.map { t -> if (t.id != l.trackId) t else t.copy(clips = t.clips.filter { it.id != l.clip.id }) }
+            if (l.trackId == V0 && v0Ripple) ts = ripple(ts, l.clip.endUs, -l.clip.durationUs)
+        }
+        multiSel = emptySet()
+        commit(ts)
     }
 
     fun undo() {
@@ -2427,6 +2539,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         tracks = normalize(ts)
         playheadUs = playheadUs.coerceIn(0L, totalUs)
         if (selectedClipId?.let(::locate) == null) selectedClipId = null
+        if (multiSel.isNotEmpty()) multiSel = multiSel.filter { locate(it) != null }.toSet()
         val ids = tracks.map { it.id }.toSet()
         (layers.keys - ids).forEach {
             layers.remove(it)?.release()
@@ -3336,6 +3449,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** First tap selects (white frame); a second tap on it brings up its action bar (accent frame); a third lets go. */
     fun tapClip(clipId: Long?) {
+        multiSel = emptySet()
         selectedGap = null
         if (clipId != null && clipId == selectedClipId) {
             if (actionClipId == clipId) { selectedClipId = null; actionClipId = null } else actionClipId = clipId

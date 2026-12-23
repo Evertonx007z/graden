@@ -155,6 +155,13 @@ object Lucide {
     /** Two overlapping circles: blend modes. */
     val Blend by lazy { icon("M9 4 a6 6 0 1 0 0 12 a6 6 0 1 0 0 -12", "M15 8 a6 6 0 1 0 0 12 a6 6 0 1 0 0 -12") }
     val Copy by lazy { icon(rect(8f, 8f, 14f, 14f, 2f), "M4 16 a2 2 0 0 1 -2 -2 V4 a2 2 0 0 1 2 -2 h10 a2 2 0 0 1 2 2") }
+    val ClipboardPaste by lazy {
+        icon(
+            "M15 2 H9 a1 1 0 0 0 -1 1 v2 a1 1 0 0 0 1 1 h6 a1 1 0 0 0 1 -1 V3 a1 1 0 0 0 -1 -1 Z",
+            "M8 4 H6 a2 2 0 0 0 -2 2 v14 a2 2 0 0 0 2 2 h5", "M16 4 h2 a2 2 0 0 1 2 2 v3",
+            "M13 15 h8", "M18 12 l3 3 l-3 3",
+        )
+    }
 
     val AnimIn by lazy { icon("M15 3 h4 a2 2 0 0 1 2 2 v14 a2 2 0 0 1 -2 2 h-4", "M10 17 l5 -5 l-5 -5", "M15 12 H3") }
     val AnimOut by lazy { icon("M9 21 H5 a2 2 0 0 1 -2 -2 V5 a2 2 0 0 1 2 -2 h4", "M16 17 l5 -5 l-5 -5", "M21 12 H9") }

@@ -2119,6 +2119,8 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
         Tool(Lucide.Trash, "Delete", color = Palette.Danger) { vm.deleteSelected() }
         Tool(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
+        Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
+        if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
         return
     }
     // Trim opens the trim page; a picture has no length of its own to trim: its edges are brought into reach instead.
@@ -2151,6 +2153,8 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     if (sound) Tool(Lucide.AudioWave, "Mark beats", width = 64.dp, tinted = true) { vm.openBeats() }
     if (kind != Selection.PICTURE) Tool(Lucide.Gauge, "Speed") { vm.openTrim(bySpeed = true) }
     Tool(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
+    Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
+    if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
     // Lit while the clip plays backwards; while its reversed copy is being made, tapping again stops it.
     if (kind != Selection.PICTURE) {
         val busy = vm.selectedClipId in vm.reversing

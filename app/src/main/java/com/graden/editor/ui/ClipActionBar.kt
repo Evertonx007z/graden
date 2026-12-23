@@ -8,7 +8,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -196,5 +198,43 @@ private fun CurveGlyph(ink: Color) {
         drawPath(p, ink, style = Stroke(s, cap = StrokeCap.Round))
         drawCircle(ink, 2.dp.toPx(), a)
         drawCircle(ink, 2.dp.toPx(), b)
+    }
+}
+
+/**
+  Barra flutuante da seleção em retângulo (Copy, Paste, Delete) e, com nada selecionado e algo copiado, o botão
+  Paste solto. Fica embaixo, no centro, acima da alça do pré-render.
+ */
+@Composable
+internal fun BoxScope.MultiSelUi(vm: EditorViewModel, marquee: State<Offset>) {
+    val idle = marquee.value == Offset.Unspecified && vm.dock == null && vm.movingClipId == null && vm.drop == null
+    val n = vm.multiSel.size
+    val pasteChip = vm.hasClipboard && n == 0 && vm.selection == EditorViewModel.Selection.NONE && idle
+    AnimatedVisibility(
+        (n > 1 && idle) || pasteChip,
+        Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
+        enter = scaleIn(spring(0.7f, 620f), 0.85f) + fadeIn(tween(110)),
+        exit = scaleOut(tween(120), 0.9f) + fadeOut(tween(110)),
+    ) {
+        val shape = RoundedCornerShape(15.dp)
+        Row(
+            Modifier.shadow(16.dp, shape, ambientColor = Color.Black, spotColor = Color.Black).clip(shape)
+                .background(BarFill).border(1.dp, BarRim, shape)
+                .pointerInput(Unit) { detectTapGestures { } }
+                .padding(horizontal = 3.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (n > 1) {
+                Text("$n", color = Palette.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp))
+                Action(Lucide.Copy, "Copy") { vm.copySelected() }
+                if (vm.hasClipboard) Action(Lucide.ClipboardPaste, "Paste") { vm.pasteClip() }
+                Seam()
+                Action(Lucide.Trash, "Delete", ink = Color(0xFFFF7B74)) { vm.deleteMulti() }
+            } else {
+                Action(Lucide.ClipboardPaste, "Paste") { vm.pasteClip() }
+                Seam()
+                Action(Lucide.X, "Clear") { vm.clearClipboard() }
+            }
+        }
     }
 }
