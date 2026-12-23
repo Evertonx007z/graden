@@ -88,7 +88,7 @@ internal fun TrimTimeline(vm: EditorViewModel, modifier: Modifier, onEdge: (Edge
         }
     }
     val paints = remember(density) { Paints(density) }
-    val icons = ClipIcons(rememberVectorPainter(Lucide.Film), rememberVectorPainter(Lucide.Music), rememberVectorPainter(Lucide.Image))
+    val icons = ClipIcons(rememberVectorPainter(Lucide.Film), rememberVectorPainter(Lucide.Music), rememberVectorPainter(Lucide.Image), rememberVectorPainter(Lucide.Link))
     val path = remember { Path() }
     val nodes = remember { ClipNodes() }
     val thumbsDone = remember { HashSet<Long>() }
