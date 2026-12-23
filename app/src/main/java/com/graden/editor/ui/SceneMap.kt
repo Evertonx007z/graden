@@ -203,13 +203,13 @@ private fun SceneCell(
                     // do tempo é rolagem da grade ou scrub — sem isso, rolar devagar fechava a grade.
                     var held = true
                     val stillPx = 10.dp.toPx()
-                    while (true) {
-                        val remaining = viewConfiguration.longPressTimeoutMillis - (System.currentTimeMillis() - down.uptimeMillis)
-                        if (remaining <= 0) break
-                        val ev = kotlinx.coroutines.withTimeoutOrNull(remaining) { awaitPointerEvent() } ?: break
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: run { held = false; break }
-                        if (!ch.pressed) { held = false; break }
-                        if ((ch.position - down.position).getDistance() > stillPx) { held = false; break }
+                    kotlinx.coroutines.withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: run { held = false; break }
+                            if (!ch.pressed) { held = false; break }
+                            if ((ch.position - down.position).getDistance() > stillPx) { held = false; break }
+                        }
                     }
                     if (!held) return@awaitEachGesture
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
