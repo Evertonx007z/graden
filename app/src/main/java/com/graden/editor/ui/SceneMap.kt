@@ -8,7 +8,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -31,6 +30,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -128,13 +128,22 @@ private fun SceneGrid(
         }
     }
     val visible = grid.layoutInfo.visibleItemsInfo.map { it.index }.toSet()
+    // Animação das miniaturas: liga/desliga no topo; ligadas, só animam três de cada vez —
+    // as da fileira onde o dedo deslizou por último sobre os tempos (começa na cena atual).
+    var animate by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+    var animCenter by remember { mutableIntStateOf(current.coerceAtLeast(0)) }
+    val labelBounds = remember { mutableStateMapOf<Int, Rect>() }
 
     Column(
         Modifier.fillMaxSize().background(Kit.Sheet)
             .pointerInput(Unit) { detectTapGestures { } }
             .systemBarsPadding()
     ) {
-        KHeader("Cenas", "${scenes.size} cortes · toque para ir até lá", onClose = onClose)
+        KHeader("Cenas", "${scenes.size} cortes · toque para ir até lá", onClose = onClose, trailing = {
+            Text("Animar", color = Kit.Dim, fontSize = 13.sp, modifier = Modifier.padding(end = 8.dp))
+            KToggle(animate) { animate = it }
+            Spacer(Modifier.width(6.dp))
+        })
         LazyVerticalGrid(
             columns = GridCells.Adaptive(100.dp),
             modifier = Modifier.fillMaxSize(),
@@ -144,7 +153,18 @@ private fun SceneGrid(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             itemsIndexed(scenes, key = { _, s -> s.clip.id }) { index, s ->
-                SceneCell(vm, s, index, index in visible, tick, current >= 0 && scenes[current].clip.id == s.clip.id, onClose, onDragStart, onDrag, onDragEnd)
+                SceneCell(
+                    vm, s, index,
+                    animate && index in visible && kotlin.math.abs(index - animCenter) <= 1,
+                    grid.isScrollInProgress,
+                    tick, current >= 0 && scenes[current].clip.id == s.clip.id,
+                    onLabelBounds = { labelBounds[index] = it },
+                    onLabelSlide = { pos ->
+                        labelBounds.entries.firstOrNull { (_, r) -> pos.x in r.left..r.right && pos.y in (r.top - 24f)..(r.bottom + 24f) }
+                            ?.let { animCenter = it.key }
+                    },
+                    onClose, onDragStart, onDrag, onDragEnd,
+                )
             }
         }
     }
@@ -155,9 +175,12 @@ private fun SceneCell(
     vm: EditorViewModel,
     s: Scene,
     index: Int,
-    onScreen: Boolean,
+    animated: Boolean,
+    gridScrolling: Boolean,
     tick: Int,
     here: Boolean,
+    onLabelBounds: (Rect) -> Unit,
+    onLabelSlide: (Offset) -> Unit,
     onClose: () -> Unit,
     onDragStart: (Clip, Offset) -> Unit,
     onDrag: (Offset) -> Unit,
@@ -172,19 +195,39 @@ private fun SceneCell(
     Column(
         Modifier
             .onGloballyPositioned { origin = it.positionInRoot() }
-            .pointerInput(c.id) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { o ->
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onDragStart(c, origin + o)
-                    },
-                    onDrag = { change, d ->
-                        change.consume()
-                        onDrag(d)
-                    },
-                    onDragEnd = { onDragEnd() },
-                    onDragCancel = { onDragEnd() },
-                )
+            .pointerInput(c.id, gridScrolling) {
+                if (gridScrolling) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    // Segurar parado arrasta para a timeline; qualquer movimento de verdade antes
+                    // do tempo é rolagem da grade ou scrub — sem isso, rolar devagar fechava a grade.
+                    var held = true
+                    val stillPx = 10.dp.toPx()
+                    while (true) {
+                        val remaining = viewConfiguration.longPressTimeoutMillis - (System.currentTimeMillis() - down.uptimeMillis)
+                        if (remaining <= 0) break
+                        val ev = kotlinx.coroutines.withTimeoutOrNull(remaining) { awaitPointerEvent() } ?: break
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: run { held = false; break }
+                        if (!ch.pressed) { held = false; break }
+                        if ((ch.position - down.position).getDistance() > stillPx) { held = false; break }
+                    }
+                    if (!held) return@awaitEachGesture
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onDragStart(c, origin + down.position)
+                    var last = down.position
+                    try {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) break
+                            ch.consume()
+                            onDrag(ch.position - last)
+                            last = ch.position
+                        }
+                    } finally {
+                        onDragEnd()
+                    }
+                }
             }
             .clickable {
                 vm.seek(c.startUs + c.durationUs / 2)
@@ -225,8 +268,8 @@ private fun SceneCell(
             val time = when {
                 s.asset.isImage -> 0L
                 sf != null -> c.srcAt((c.durationUs * sf).toLong())
-                // On screen, the picture steps through the cut; off screen it rests at the middle.
-                onScreen -> c.srcAt(c.durationUs * (15 + 23 * ((tick + index) % 4)) / 100)
+                // Animated (three at a time, see SceneGrid): the picture steps through the cut.
+                animated -> c.srcAt(c.durationUs * (15 + 23 * ((tick + index) % 4)) / 100)
                 else -> c.srcAt(c.durationUs / 2)
             }
             vm.thumbs.version
@@ -240,10 +283,35 @@ private fun SceneCell(
                 }
             }
         }
-        Text(
-            timecode(c.startUs, vm.meta.fps) + "  " + s.lane,
-            color = if (here) Kit.Accent else Kit.Dim, fontSize = 11.sp, maxLines = 1,
-            modifier = Modifier.padding(top = 3.dp),
-        )
+        // Deslizar o dedo sobre a faixa do tempo/layer ativa a animação daquela fileira (três de cada vez).
+        Box(
+            Modifier.fillMaxWidth().padding(top = 3.dp)
+                .onGloballyPositioned { onLabelBounds(it.boundsInRoot()) }
+                .pointerInput(c.id) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var active = false
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) break
+                            if (!active) {
+                                val dx = ch.position.x - down.position.x
+                                val dy = ch.position.y - down.position.y
+                                val slop = viewConfiguration.touchSlop
+                                if (kotlin.math.abs(dy) > slop && kotlin.math.abs(dy) > kotlin.math.abs(dx)) break
+                                if (kotlin.math.abs(dx) > slop) active = true else continue
+                            }
+                            ch.consume()
+                            onLabelSlide(origin + ch.position)
+                        }
+                    }
+                }
+        ) {
+            Text(
+                timecode(c.startUs, vm.meta.fps) + "  " + s.lane,
+                color = if (here) Kit.Accent else Kit.Dim, fontSize = 11.sp, maxLines = 1,
+            )
+        }
     }
 }
