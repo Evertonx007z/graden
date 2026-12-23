@@ -156,10 +156,10 @@ private val BarRim = Brush.verticalGradient(listOf(Color(0x66FFFFFF), Color(0x1F
 private fun Seam() = Box(Modifier.width(1.dp).height(24.dp).background(Color(0x24FFFFFF)))
 
 @Composable
-private fun Action(icon: ImageVector?, label: String, ink: Color = Color(0xFFF1F2F5), diamond: Int = 0, curve: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+private fun Action(icon: ImageVector?, label: String, ink: Color = Color(0xFFF1F2F5), diamond: Int = 0, curve: Boolean = false, enabled: Boolean = true, wide: androidx.compose.ui.unit.Dp = 51.dp, onClick: () -> Unit) {
     val tint = if (enabled) ink else ink.copy(alpha = 0.32f)
     Column(
-        Modifier.width(51.dp).height(42.dp).clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick),
+        Modifier.width(wide).height(42.dp).clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
     ) {
         Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
@@ -207,7 +207,7 @@ private fun CurveGlyph(ink: Color) {
  */
 @Composable
 internal fun BoxScope.MultiSelUi(vm: EditorViewModel, marquee: State<Offset>) {
-    val idle = marquee.value == Offset.Unspecified && vm.dock == null && vm.movingClipId == null && vm.drop == null
+    val idle = marquee.value == Offset.Unspecified && vm.dock == null && vm.movingClipId == null && vm.drop == null && !vm.groupMoving
     val n = vm.multiSel.size
     val pasteChip = vm.hasClipboard && n == 0 && vm.selection == EditorViewModel.Selection.NONE && idle
     AnimatedVisibility(
@@ -236,5 +236,23 @@ internal fun BoxScope.MultiSelUi(vm: EditorViewModel, marquee: State<Offset>) {
                 Action(Lucide.X, "Clear") { vm.clearClipboard() }
             }
         }
+    }
+}
+
+/** A barra do trecho a pré-renderizar, no mesmo desenho da barra da seleção em retângulo. */
+@Composable
+internal fun RangeBar(label: String, modifier: Modifier = Modifier, onRender: () -> Unit, onClose: () -> Unit) {
+    val shape = RoundedCornerShape(15.dp)
+    Row(
+        modifier.shadow(16.dp, shape, ambientColor = Color.Black, spotColor = Color.Black).clip(shape)
+            .background(BarFill).border(1.dp, BarRim, shape)
+            .pointerInput(Unit) { detectTapGestures { } }
+            .padding(horizontal = 3.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = Palette.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp))
+        Action(Lucide.Play, "Pré-renderizar", wide = 76.dp) { onRender() }
+        Seam()
+        Action(Lucide.X, "Fechar") { onClose() }
     }
 }

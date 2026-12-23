@@ -2385,7 +2385,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             playheadUs - over.startUs < over.durationUs / 2 -> over.startUs
             else -> over.endUs
         }
-        val fresh = items.map { it to it.clip.copy(id = nextClipId++, transition = null, startUs = at + it.offsetUs) }
+        val fresh = items.map { item ->
+            // A transição pertence ao corte: só continua se o clipe que termina onde este começa também foi copiado.
+            val keep = item.clip.transition != null &&
+                items.any { p -> p !== item && p.trackId == item.trackId && p.clip.endUs == item.clip.startUs }
+            item to item.clip.copy(id = nextClipId++, transition = if (keep) item.clip.transition else null, startUs = at + item.offsetUs)
+        }
         var ts = tracks
         confirmTick++
         // A V0 colada primeiro: ela empurra as outras faixas, e o que se cola nelas entra depois.
@@ -5923,6 +5928,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
      * (null: stay on its own lane). Video and audio clips stay on lanes of their own kind.
      */
     fun moveDrag(deltaUs: Long, laneKey: Int?) {
+        if (groupOrig != null) { groupDrag(deltaUs); return }
         val l = moveOrig ?: return
         val video = tracks.first { it.id == l.trackId }.video
         // A caption stays on caption layers: its own, or another one it is dragged over.
@@ -5932,6 +5938,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun moveEnd() {
+        if (groupOrig != null) { groupEnd(); return }
         val l = moveOrig ?: return
         val d = drop
         moveOrig = null
@@ -5954,6 +5961,93 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         confirmTick++
         commit(ts)
         selectedClipId = c.id
+    }
+
+    // ---- mover vários clipes de uma vez ----------------------------------------------------------
+
+    /** Os clipes marcados que andam juntos (por ordem de início), enquanto o grupo está levantado. */
+    private var groupOrig by mutableStateOf<List<Located>?>(null)
+    private var groupDelta = 0L
+    private var lastGroupIndex = -2
+
+    /** Quanto o grupo andaria se fosse solto agora (para desenhar o destino enquanto o dedo arrasta). */
+    var groupShiftUs by mutableStateOf(0L)
+        private set
+
+    val groupMoving: Boolean get() = groupOrig != null
+
+    /** O que soltar o grupo agora faz: quanto cada clipe anda de fato e, na V0 colada, em que corte o bloco entra (-1: nenhum). */
+    private class GroupPlan(val shiftUs: Long, val v0Index: Int)
+
+    private fun groupPlan(deltaUs: Long): GroupPlan {
+        val g = groupOrig ?: return GroupPlan(0L, -1)
+        val d = deltaUs.coerceAtLeast(-g.minOf { it.startUs })
+        val sel = g.filter { it.trackId == V0 }
+        if (!v0Ripple || sel.isEmpty()) return GroupPlan(d, -1)
+        // V0 colada: os marcados nela viram um bloco que entra no corte mais próximo da sua ponta esquerda.
+        val ids = sel.map { it.clip.id }.toSet()
+        val rest = tracks.first { it.id == V0 }.clips.filter { it.id !in ids }.sortedBy { it.startUs }
+        val first = sel.first()
+        val want = (first.startUs + d).coerceAtLeast(0L)
+        // A posição desejada medida na V0 sem os clipes que estão sendo levados.
+        val t = want - sel.sumOf { (want - it.startUs).coerceIn(0L, it.clip.durationUs) }
+        var at = 0L
+        var index = rest.size
+        for ((i, c) in rest.withIndex()) {
+            if (t < at + c.durationUs / 2) { index = i; break }
+            at += c.durationUs
+        }
+        val landing = rest.take(index).sumOf { it.durationUs }
+        // As outras faixas andam o mesmo que o bloco, para continuarem alinhadas com ele.
+        return GroupPlan(landing - first.startUs, index)
+    }
+
+    /** Segurar um clipe da seleção múltipla pega todos os marcados (os de faixas travadas ficam). */
+    fun groupMoveStart(clipId: Long): Boolean {
+        if (clipId !in multiSel) return false
+        val ls = multiSel.mapNotNull(::locate).filter { it.trackId !in lockedTracks }
+        if (ls.size < 2 || ls.none { it.clip.id == clipId }) return false
+        cutMarksHidden = true
+        pause()
+        groupOrig = ls.sortedBy { it.startUs }
+        groupDelta = 0L
+        groupShiftUs = 0L
+        lastGroupIndex = groupPlan(0L).v0Index
+        return true
+    }
+
+    private fun groupDrag(deltaUs: Long) {
+        groupDelta = deltaUs
+        val p = groupPlan(deltaUs)
+        groupShiftUs = p.shiftUs
+        if (p.v0Index != lastGroupIndex) { lastGroupIndex = p.v0Index; hapticTick++ }
+    }
+
+    private fun groupEnd() {
+        val g = groupOrig ?: return
+        val plan = groupPlan(groupDelta)
+        groupOrig = null
+        groupShiftUs = 0L
+        cutMarksHidden = false
+        // 1. Tira os clipes do grupo de onde estão.
+        val ids = g.map { it.clip.id }.toSet()
+        var ts = tracks.map { t -> if (t.clips.none { it.id in ids }) t else t.copy(clips = t.clips.filter { it.id !in ids }) }
+        // 2. V0 colada: o bloco entra no corte escolhido.
+        if (plan.v0Index >= 0) {
+            var index = plan.v0Index
+            for (l in g.filter { it.trackId == V0 }) ts = insertV0(ts, l.clip, index++)
+        }
+        // 3. Os demais, cada um na sua faixa, deslocados: colada empurra, livre sobrescreve.
+        for (l in g.filter { !(plan.v0Index >= 0 && it.trackId == V0) }) {
+            val c = l.clip
+            val to = (l.startUs + plan.shiftUs).coerceAtLeast(0L)
+            val video = tracks.first { it.id == l.trackId }.video
+            ts = if (isGlued(l.trackId)) insert(pushed(ts, DropTarget(l.trackId, to, c.durationUs, pushFromUs = to, pushUs = c.durationUs), null), c, l.trackId, video, to)
+                 else overwrite(ts, c, l.trackId, video, to)
+        }
+        if (ts == tracks) return
+        confirmTick++
+        commit(ts)
     }
 
     override fun onCleared() {

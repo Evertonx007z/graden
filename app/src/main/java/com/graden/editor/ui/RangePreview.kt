@@ -71,6 +71,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -109,6 +111,12 @@ private class FrameGrid(fps: Float) {
     fun us(n: Long): Long = n * 1_000_000L * den / num
     fun frame(us: Long): Long = (us.toDouble() * num / (den * 1_000_000.0)).roundToLong()
     fun snap(us: Long): Long = us(frame(us))
+    /** O primeiro quadro em [t] ou depois: é a partir dele que um clipe que começa em [t] aparece na exportação. */
+    fun firstAt(t: Long): Long {
+        var n = (t.toDouble() * num / (den * 1_000_000.0)).toLong()
+        while (us(n) < t) n++
+        return n
+    }
     /** O quadro que o player mostra na posição [ms]. */
     fun frameAtMs(ms: Long): Int = ((ms + 2) * num / (den * 1000L)).toInt()
 }
@@ -152,8 +160,8 @@ internal object RangePreview {
         if (busy) return
         val grid = FrameGrid(vm.fps)
         val total = ((vm.totalUs * vm.fps) / 1_000_000.0).toLong()
-        val first = grid.frame(fromUs)
-        val last = grid.frame(toUs).coerceAtMost(total)
+        val first = grid.firstAt(fromUs)
+        val last = grid.firstAt(toUs).coerceAtMost(total)
         if (last <= first) return
         cancelled = false
         progress = 0f; file = null; error = null; thumb = null
@@ -287,9 +295,21 @@ internal fun RangeOverlay(vm: EditorViewModel) {
     val b = RangePreview.b
     val raw = remember { DoubleArray(1) }
 
+    val haptics = LocalHapticFeedback.current
+    var held by remember { mutableStateOf<Long?>(null) } // onde o ímã está segurando a alça
+
+    /** Cola [t] na ponta mais próxima, com um toque de vibração; longe de todas, encaixa no quadro. */
+    fun magnet(t: Long, withPlayhead: Boolean = true): Long {
+        val edge = nearestEdge(vm, t, withPlayhead)
+        if (edge != null && edge != held) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        held = edge
+        return edge ?: FrameGrid(vm.fps).snap(t)
+    }
+
+    // A posição do dedo fica separada da posição colada, para a alça soltar quando o dedo se afasta.
     fun moved(dx: Float): Long {
         raw[0] = (raw[0] + dx / vm.pxPerSec * 1_000_000.0).coerceIn(0.0, vm.totalUs.toDouble())
-        return FrameGrid(vm.fps).snap(raw[0].toLong())
+        return magnet(raw[0].toLong())
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
@@ -304,6 +324,8 @@ internal fun RangeOverlay(vm: EditorViewModel) {
                 val x1 = xOf(maxOf(a, b)).coerceIn(left, size.width.coerceAtLeast(left))
                 drawRect(RangeBlue.copy(alpha = 0.18f), Offset(x0, 0f), Size(x1 - x0, size.height))
                 for (x in listOf(xOf(a), xOf(b))) if (x >= left) drawLine(RangeBlue, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+                // A linha branca do ímã, como a que aparece ao mover um clipe.
+                held?.let { val x = xOf(it); if (x >= left) drawLine(Color.White, Offset(x, 0f), Offset(x, size.height), 1.2f.dp.toPx()) }
             }
         }
 
@@ -314,7 +336,7 @@ internal fun RangeOverlay(vm: EditorViewModel) {
                 onStart = {
                     vm.pause()
                     raw[0] = vm.playheadUs.toDouble()
-                    val at = FrameGrid(vm.fps).snap(vm.playheadUs)
+                    val at = magnet(vm.playheadUs, withPlayhead = false)
                     RangePreview.creating = true
                     RangePreview.a = at
                     RangePreview.b = at
@@ -322,6 +344,7 @@ internal fun RangeOverlay(vm: EditorViewModel) {
                 onDrag = { dx -> RangePreview.b = moved(dx) },
                 onEnd = {
                     RangePreview.creating = false
+                    held = null
                     if (RangePreview.a == RangePreview.b) RangePreview.clear()
                 },
             )
@@ -337,24 +360,37 @@ internal fun RangeOverlay(vm: EditorViewModel) {
                     },
                     onStart = { vm.pause(); raw[0] = ((if (isA) RangePreview.a else RangePreview.b) ?: 0L).toDouble() },
                     onDrag = { dx -> if (isA) RangePreview.a = moved(dx) else RangePreview.b = moved(dx) },
-                    onEnd = {},
+                    onEnd = { held = null },
                 )
             }
             val from = minOf(a, b)
             val to = maxOf(a, b)
-            Row(
+            RangeBar(
+                "%.1f s".format((to - from) / 1_000_000.0),
                 Modifier.align(Alignment.TopEnd).padding(top = rulerH + 4.dp, end = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                RangeChip("Pré-renderizar %.1f s".format((to - from) / 1_000_000.0), Palette.Accent) {
-                    vm.pause()
-                    RangePreview.start(context, vm, from, to)
-                }
-                RangeChip("✕", Color(0xFF34353E)) { RangePreview.clear() }
-            }
+                onRender = { vm.pause(); RangePreview.start(context, vm, from, to) },
+                onClose = { RangePreview.clear() },
+            )
         }
     }
 
+}
+
+/** A ponta de clipe, batida, bandeira ou playhead ao alcance do ímã; nulo se não há ou se o ímã está desligado. */
+private fun nearestEdge(vm: EditorViewModel, t: Long, withPlayhead: Boolean): Long? {
+    if (!vm.snapEnabled || vm.pxPerSec <= 0f) return null
+    // O alcance é 3 vezes o dos clipes, para a alça grudar com mais facilidade.
+    val reach = (vm.snapPx * 3f / vm.pxPerSec * 1_000_000f).toLong()
+    val edges = ArrayList<Long>()
+    edges.add(0L)
+    if (withPlayhead) edges.add(vm.playheadUs)
+    for (track in vm.tracks) for (c in track.clips) {
+        edges.add(c.startUs)
+        edges.add(c.endUs)
+        edges.addAll(c.beatTimes)
+    }
+    edges.addAll(vm.markers)
+    return edges.filter { kotlin.math.abs(it - t) < reach }.minByOrNull { kotlin.math.abs(it - t) }
 }
 
 @Composable

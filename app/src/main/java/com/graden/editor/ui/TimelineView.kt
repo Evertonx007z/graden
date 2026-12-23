@@ -471,7 +471,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                                     mode = Mode.REORDER
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 }
-                            } else if (hit != null && vm.moveStart(hit)) {
+                            } else if (hit != null && (vm.groupMoveStart(hit) || vm.moveStart(hit))) {
                                 mode = Mode.MOVE
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 // O clip já aparece, no lugar onde está, sem esperar o primeiro movimento.
@@ -834,17 +834,31 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 if (x1 - x0 > 34 * g.dp) drawIntoCanvas { it.nativeCanvas.drawText(secondsLabel(gp.endUs - gp.startUs), (x0 + x1) / 2, gt + gh / 2 + 3.2f * g.dp, paints.fx) }
             }
 
-            // Clips marcados pelo retângulo.
+            // Clips marcados pelo retângulo. Com o grupo levantado, o original fica apagado e o destino aceso.
+            val groupShift = vm.groupShiftUs
             if (vm.multiSel.isNotEmpty() && vm.drop == null) for (mqId in vm.multiSel) {
                 val mq = vm.locate(mqId) ?: continue
                 val mqLane = anims.firstOrNull { it.lane.key == mq.trackId } ?: continue
-                val mx0 = xOf(mq.startUs)
-                val mx1 = xOf(mq.clip.endUs) - 2.5f * g.dp
                 val mt = (mqLane.top.value - sc) + 3 * g.dp
                 val mh = mqLane.height.value - 6 * g.dp
-                if (mx1 - mx0 < 2f || mh <= 2f) continue
-                drawRoundRect(Palette.Accent.copy(alpha = 0.18f), Offset(mx0, mt), Size(mx1 - mx0, mh), CornerRadius(g.corner))
-                drawRoundRect(Palette.Accent, Offset(mx0, mt), Size(mx1 - mx0, mh), CornerRadius(g.corner), style = Stroke(2f * g.dp))
+                if (mh <= 2f) continue
+                val ox0 = xOf(mq.startUs)
+                val ox1 = xOf(mq.clip.endUs) - 2.5f * g.dp
+                if (groupShift == 0L) {
+                    if (ox1 - ox0 >= 2f) {
+                        drawRoundRect(Palette.Accent.copy(alpha = 0.18f), Offset(ox0, mt), Size(ox1 - ox0, mh), CornerRadius(g.corner))
+                        drawRoundRect(Palette.Accent, Offset(ox0, mt), Size(ox1 - ox0, mh), CornerRadius(g.corner), style = Stroke(2f * g.dp))
+                    }
+                } else {
+                    if (ox1 - ox0 >= 2f) drawRoundRect(Color.Black.copy(alpha = 0.45f), Offset(ox0, mt), Size(ox1 - ox0, mh), CornerRadius(g.corner))
+                    val gs = (mq.startUs + groupShift).coerceAtLeast(0L)
+                    val gx0 = xOf(gs)
+                    val gx1 = xOf(gs + mq.clip.durationUs) - 2.5f * g.dp
+                    if (gx1 - gx0 >= 2f) {
+                        drawRoundRect(Palette.Accent.copy(alpha = 0.30f), Offset(gx0, mt), Size(gx1 - gx0, mh), CornerRadius(g.corner))
+                        drawRoundRect(Color.White, Offset(gx0, mt), Size(gx1 - gx0, mh), CornerRadius(g.corner), style = Stroke(1.5f * g.dp))
+                    }
+                }
             }
             // O próprio retângulo.
             val mqA = marqueeA.value
