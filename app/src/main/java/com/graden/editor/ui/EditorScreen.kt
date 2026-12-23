@@ -575,6 +575,7 @@ fun EditorScreen(vm: EditorViewModel) {
             drawRoundRect(Palette.Accent, Offset(size.width / 2 - 26.dp.toPx(), y - 3.dp.toPx()), androidx.compose.ui.geometry.Size(52.dp.toPx(), 6.dp.toPx()),
                 androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
         })
+        SceneMap(vm)
         SavedNote(vm, Modifier.align(Alignment.TopCenter))
         CopyPartsSheet(vm)
         FullPage(vm.trimSession != null) { TrimPage(vm) }
