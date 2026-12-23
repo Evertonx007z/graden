@@ -3567,35 +3567,50 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
      * até onde o material e os vizinhos deixam; quem fica sem material para no último trecho disponível,
      * enquanto o clip aparado continua. [base] é o projeto como estava quando o trim começou.
      */
-    private fun linkedTrimmed(base: List<Track>, companions: List<Located>, mainId: Long, leftDelta: Long, rightDelta: Long, ts: List<Track>): List<Track> {
+    private fun linkedTrimmed(base: List<Track>, companions: List<Located>, mainOrig: Clip, mainUpdated: Clip, ts: List<Track>): List<Track> {
+        val leftDelta = mainUpdated.startUs - mainOrig.startUs
+        val rightDelta = mainUpdated.endUs - mainOrig.endUs
         if (companions.size < 2 || (leftDelta == 0L && rightDelta == 0L)) return ts
         var out = ts
         for (l in companions) {
-            if (l.clip.id == mainId || l.trackId in lockedTracks) continue
+            if (l.clip.id == mainOrig.id || l.trackId in lockedTracks) continue
             val c = l.clip
             val a = assetOf(c) ?: continue
             val lane = base.firstOrNull { it.id == l.trackId }?.clips?.filter { it.id != c.id } ?: emptyList()
             val floor = lane.filter { it.endUs <= c.startUs }.maxOfOrNull { it.endUs } ?: 0L
             val ceiling = lane.filter { it.startUs >= c.endUs }.minOfOrNull { it.startUs }
+            // Zona morta: se a borda do clip aparado já passou da do companheiro (ex.: vídeo estendido
+            // além do material do áudio), voltar com ela não recolhe o companheiro até as bordas se
+            // encontrarem; daí em diante voltam a andar sincronizados. Vale para os dois lados.
+            val effLeft = when {
+                leftDelta > 0L && mainOrig.startUs < c.startUs -> maxOf(0L, leftDelta - (c.startUs - mainOrig.startUs))
+                leftDelta < 0L && mainOrig.startUs > c.startUs -> minOf(0L, leftDelta + (mainOrig.startUs - c.startUs))
+                else -> leftDelta
+            }
+            val effRight = when {
+                rightDelta < 0L && mainOrig.endUs > c.endUs -> minOf(0L, rightDelta + (mainOrig.endUs - c.endUs))
+                rightDelta > 0L && mainOrig.endUs < c.endUs -> maxOf(0L, rightDelta - (c.endUs - mainOrig.endUs))
+                else -> rightDelta
+            }
             var updated = c
-            if (leftDelta != 0L) {
+            if (effLeft != 0L) {
                 updated = if (a.isImage) {
-                    val newStart = (c.startUs + leftDelta).coerceIn(floor, c.endUs - MIN_CLIP_US)
+                    val newStart = (c.startUs + effLeft).coerceIn(floor, c.endUs - MIN_CLIP_US)
                     c.copy(startUs = newStart, outUs = c.inUs + (c.endUs - newStart))
                 } else {
                     val room = c.startUs - floor
-                    val newIn = (c.inUs + (leftDelta * c.speed).toLong()).coerceIn(maxOf(0L, c.inUs - (room * c.speed).toLong()), c.outUs - MIN_CLIP_US)
+                    val newIn = (c.inUs + (effLeft * c.speed).toLong()).coerceIn(maxOf(0L, c.inUs - (room * c.speed).toLong()), c.outUs - MIN_CLIP_US)
                     c.copy(inUs = newIn, startUs = c.startUs + ((newIn - c.inUs) / c.speed).toLong())
                 }
             }
-            if (rightDelta != 0L) {
+            if (effRight != 0L) {
                 val u = updated
                 updated = if (a.isImage) {
-                    val newEnd = (u.endUs + rightDelta).coerceIn(u.startUs + MIN_CLIP_US, ceiling ?: Long.MAX_VALUE)
+                    val newEnd = (u.endUs + effRight).coerceIn(u.startUs + MIN_CLIP_US, ceiling ?: Long.MAX_VALUE)
                     u.copy(outUs = u.inUs + (newEnd - u.startUs))
                 } else {
                     val maxOut = if (ceiling == null) a.durationUs else minOf(a.durationUs, u.outUs + ((ceiling - u.endUs) * u.speed).toLong())
-                    u.copy(outUs = (u.outUs + (rightDelta * u.speed).toLong()).coerceIn(u.inUs + MIN_CLIP_US, maxOf(u.inUs + MIN_CLIP_US, maxOut)))
+                    u.copy(outUs = (u.outUs + (effRight * u.speed).toLong()).coerceIn(u.inUs + MIN_CLIP_US, maxOf(u.inUs + MIN_CLIP_US, maxOut)))
                 }
             }
             if (updated != c) out = out.map { t -> if (t.clips.none { it.id == c.id }) t else t.copy(clips = t.clips.map { if (it.id == c.id) updated else it }) }
@@ -3647,7 +3662,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 val newIn = (orig.inUs + srcDelta).coerceIn(if (a.isImage) orig.outUs - longest else 0L, orig.outUs - MIN_CLIP_US)
                 if (!a.isImage) trimProxy?.let { scrub.show(it, newIn) }
                 val moved = orig.copy(inUs = newIn, startUs = orig.startUs + ((newIn - orig.inUs) / sp).toLong())
-                tracks = linkedTrimmed(trimBefore ?: tracks, trimLinkedOrig, orig.id, moved.startUs - orig.startUs, 0L,
+                tracks = linkedTrimmed(trimBefore ?: tracks, trimLinkedOrig, orig, moved,
                     tracks.map { t -> if (t.id != V0) t else t.copy(clips = t.clips.map { if (it.id == orig.id) moved else it }) })
                 return
             }
@@ -3656,7 +3671,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 if (!a.isImage) trimProxy?.let { scrub.show(it, newOut - (1_000_000f / a.fps).toLong()) }
                 orig.copy(outUs = newOut)
             }
-            tracks = linkedTrimmed(trimBefore ?: tracks, trimLinkedOrig, orig.id, 0L, updated.endUs - orig.endUs,
+            tracks = linkedTrimmed(trimBefore ?: tracks, trimLinkedOrig, orig, updated,
                 tracks.map { t -> if (t.id != V0) t else t.copy(clips = pack(t.clips.map { if (it.id == orig.id) updated else it })) })
             return
         }
@@ -3684,9 +3699,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             trimProxy?.let { scrub.show(it, newOut - (1_000_000f / a.fps).toLong()) }
             orig.copy(outUs = newOut)
         }
-        tracks = linkedTrimmed(trimBefore ?: tracks, trimLinkedOrig, orig.id,
-            if (trimLeft) updated.startUs - orig.startUs else 0L,
-            if (trimLeft) 0L else updated.endUs - orig.endUs,
+        tracks = linkedTrimmed(trimBefore ?: tracks, trimLinkedOrig, orig, updated,
             withClip(orig.id) { listOf(updated) })
     }
 
@@ -5823,8 +5836,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val lane = trimLaneNow()
         var ts = tracks.map { tr -> if (tr.id == t.trackId) tr.copy(clips = lane) else tr }
         // Os ligados acompanham as bordas, até onde o material de cada um deixa.
-        ts = linkedTrimmed(trimBeforeAll ?: tracks, trimPageLinkedOrig, t.orig.id,
-            updated.startUs - t.orig.startUs, updated.endUs - t.orig.endUs, ts)
+        ts = linkedTrimmed(trimBeforeAll ?: tracks, trimPageLinkedOrig, t.orig, updated, ts)
         if (t.trackId == V0 && v0Ripple) ts = ripple(ts, t.orig.endUs, updated.durationUs - t.orig.durationUs)
         tracks = normalize(ts)
     }
