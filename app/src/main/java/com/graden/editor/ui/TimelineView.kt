@@ -841,8 +841,8 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 val mqLane = anims.firstOrNull { it.lane.key == mq.trackId } ?: continue
                 val mt = (mqLane.top.value - sc) + 3 * g.dp
                 val mh = mqLane.height.value - 6 * g.dp
-                // O clip segurado pode cair em outra faixa: o destino dele é desenhado nela.
-                val destLane = if (mqId == vm.groupPickedId) vm.groupTargetTrack?.let { dt -> anims.firstOrNull { it.lane.key == dt } } else null
+                // Quem troca de faixa tem o destino desenhado na faixa nova.
+                val destLane = vm.groupTargetTracks[mqId]?.let { dt -> anims.firstOrNull { it.lane.key == dt } }
                 val dt2 = destLane?.let { (it.top.value - sc) + 3 * g.dp } ?: mt
                 val dh = destLane?.let { it.height.value - 6 * g.dp } ?: mh
                 val laneChanged = destLane != null && destLane.lane.key != mq.trackId

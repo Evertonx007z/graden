@@ -6116,8 +6116,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** O clip segurado do grupo: ele pode trocar de faixa sozinho, os outros só andam na horizontal. */
     var groupPickedId by mutableStateOf<Long?>(null)
         private set
-    /** A faixa para onde o clip segurado vai cair (null: a dele; -1/-2: faixa nova). */
-    var groupTargetTrack by mutableStateOf<Int?>(null)
+    /** A faixa para onde cada clip do grupo vai cair (clip → faixa; -1/-2: faixa nova). */
+    var groupTargetTracks by mutableStateOf<Map<Long, Int>>(emptyMap())
         private set
 
     /** Quanto o grupo andaria se fosse solto agora (para desenhar o destino enquanto o dedo arrasta). */
@@ -6165,7 +6165,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         pause()
         groupOrig = ls.sortedBy { it.startUs }
         groupPickedId = clipId
-        groupTargetTrack = null
+        groupTargetTracks = emptyMap()
         groupDelta = 0L
         groupShiftUs = 0L
         lastGroupIndex = groupPlan(0L).v0Index
@@ -6173,12 +6173,32 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun groupDrag(deltaUs: Long, laneKey: Int? = null) {
         val g = groupOrig ?: return
-        // Vertical: só o clip segurado troca de faixa (para uma do mesmo tipo); o vínculo continua.
+        // Vertical: os clips do mesmo tipo do segurado trocam de faixa junto com ele, mantendo a
+        // distância entre as faixas (dois vídeos sobem juntos); os de outro tipo ficam (vídeo sobe, áudio fica).
         val picked = g.firstOrNull { it.clip.id == groupPickedId }
         if (picked != null && laneKey != null) {
-            val video = tracks.first { it.id == picked.trackId }.video
-            groupTargetTrack = if (picked.clip.isCaption) tracks.firstOrNull { it.id == laneKey && it.captions && it.id !in lockedTracks }?.id ?: picked.trackId
-                else targetLane(video, laneKey, picked.clip.id)
+            val pickedTrack = tracks.first { it.id == picked.trackId }
+            val dest = if (picked.clip.isCaption) tracks.firstOrNull { it.id == laneKey && it.captions && it.id !in lockedTracks }?.id ?: picked.trackId
+                else targetLane(pickedTrack.video, laneKey, picked.clip.id)
+            val kindLanes = tracks.filter { it.video == pickedTrack.video && it.captions == pickedTrack.captions }
+            val pickedIdx = kindLanes.indexOfFirst { it.id == picked.trackId }
+            val destIdx = when (dest) {
+                NEW_VIDEO -> -1
+                NEW_AUDIO -> kindLanes.size
+                else -> kindLanes.indexOfFirst { it.id == dest }
+            }
+            val steps = destIdx - pickedIdx
+            groupTargetTracks = g.mapNotNull { l ->
+                val lt = tracks.first { it.id == l.trackId }
+                if (lt.video != pickedTrack.video || lt.captions != pickedTrack.captions) return@mapNotNull null
+                val idx = kindLanes.indexOfFirst { it.id == l.trackId } + steps
+                val d = when {
+                    idx < 0 -> NEW_VIDEO
+                    idx >= kindLanes.size -> if (pickedTrack.video) V0 else NEW_AUDIO
+                    else -> kindLanes[idx].id
+                }
+                l.clip.id to d
+            }.toMap()
         }
         // V0 colada: o bloco entra em cortes e não há ímã; nos demais casos o ímã puxa pelas pontas dos clipes marcados.
         val delta = if (v0Ripple && g.any { it.trackId == V0 }) { guide(null); deltaUs } else groupSnap(g, deltaUs)
@@ -6228,11 +6248,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private fun groupEnd() {
         val g = groupOrig ?: return
         val plan = groupPlan(groupDelta)
-        val pickedId = groupPickedId
-        val targetTrack = groupTargetTrack
+        val targetTracks = groupTargetTracks
         groupOrig = null
         groupPickedId = null
-        groupTargetTrack = null
+        groupTargetTracks = emptyMap()
         groupShiftUs = 0L
         guide(null)
         cutMarksHidden = false
@@ -6242,20 +6261,24 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // 2. V0 colada: o bloco entra no corte escolhido.
         if (plan.v0Index >= 0) {
             var index = plan.v0Index
-            for (l in g.filter { it.trackId == V0 && !(it.clip.id == pickedId && targetTrack != null && targetTrack != V0) }) ts = insertV0(ts, l.clip, index++)
+            for (l in g.filter { it.trackId == V0 && (targetTracks[it.clip.id] ?: V0) == V0 }) ts = insertV0(ts, l.clip, index++)
         }
-        // 3. Os demais, cada um na sua faixa, deslocados: colada empurra, livre sobrescreve.
-        //    O clip segurado pode cair em outra faixa do mesmo tipo; os outros ficam nas suas.
-        for (l in g.filter { !(plan.v0Index >= 0 && it.trackId == V0 && it.clip.id != pickedId) }) {
+        // 3. Os demais, deslocados: colada empurra, livre sobrescreve. Quem trocou de faixa cai na nova;
+        //    vários para a mesma faixa nova dividem a faixa criada pelo primeiro.
+        val created = HashMap<Int, Int>()
+        for (l in g.filter { !(plan.v0Index >= 0 && it.trackId == V0 && (targetTracks[it.clip.id] ?: V0) == V0) }) {
             val c = l.clip
             val to = (l.startUs + plan.shiftUs).coerceAtLeast(0L)
             val video = tracks.first { it.id == l.trackId }.video
-            val dest = if (l.clip.id == pickedId && targetTrack != null) targetTrack else l.trackId
+            val dest0 = targetTracks[l.clip.id] ?: l.trackId
+            val dest = if (dest0 < 0) created[dest0] ?: dest0 else dest0
+            val beforeIds = ts.map { it.id }.toSet()
             ts = when {
                 dest == V0 && v0Ripple && l.trackId != V0 -> insertV0(ts, c, ts.first { it.id == V0 }.clips.count { it.endUs <= to })
                 isGlued(dest) -> insert(pushed(ts, DropTarget(dest, to, c.durationUs, pushFromUs = to, pushUs = c.durationUs), null), c, dest, video, to)
                 else -> overwrite(ts, c, dest, video, to)
             }
+            if (dest0 < 0 && dest0 !in created) ts.firstOrNull { it.id !in beforeIds }?.let { created[dest0] = it.id }
         }
         if (ts == tracks) return
         confirmTick++
