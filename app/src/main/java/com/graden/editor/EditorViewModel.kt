@@ -465,6 +465,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private var trimLeft = false
     private var trimOrigPlayhead = 0L
     private var trimBefore: List<Track>? = null
+    private var trimLinkedOrig: List<Located> = emptyList()
     private var trimProxy: String? = null
     private var moveOrig: Located? = null
 
@@ -666,7 +667,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 waves.request(it)
             }
             fillFileInfo()
-            nextClipId = (loaded.tracks.flatMap { it.clips }.maxOfOrNull { it.id } ?: 0L) + 1
+            nextClipId = (loaded.tracks.flatMap { it.clips }.maxOfOrNull { maxOf(it.id, it.link) } ?: 0L) + 1
             nextTrackId = (loaded.tracks.maxOfOrNull { it.id } ?: 0) + 1
             val ui = loaded.ui
             _pxPerSec = if (ui.pxPerSec > 0f) ui.pxPerSec else _pxPerSec
@@ -1886,9 +1887,30 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val target = splitTarget() ?: return
         val c = target.clip
         val local = playheadUs - c.startUs
-        val (left, right) = halves(c, local)
-        commit(withClip(c.id) { listOf(left, right) })
-        selectedClipId = right.id
+        // Ligados cortam juntos no playhead (quem o playhead não atravessa fica como está);
+        // as metades da direita formam um grupo novo, as da esquerda mantêm o grupo.
+        val group = linkedIds(c.id).mapNotNull(::locate)
+            .filter { it.trackId !in lockedTracks && playheadUs - it.clip.startUs >= MIN_CLIP_US && playheadUs - it.clip.startUs <= it.clip.durationUs - MIN_CLIP_US }
+        if (group.size < 2) {
+            val (left, right) = halves(c, local)
+            commit(withClip(c.id) { listOf(left, right) })
+            selectedClipId = right.id
+            return
+        }
+        val newLink = nextClipId++
+        var ts = tracks
+        val rights = ArrayList<Long>()
+        var mainRight: Long? = null
+        for (l in group) {
+            val (left, right0) = halves(l.clip, playheadUs - l.clip.startUs)
+            val right = right0.copy(link = newLink)
+            rights += right.id
+            if (l.clip.id == c.id) mainRight = right.id
+            ts = ts.map { t -> if (t.clips.none { it.id == l.clip.id }) t else t.copy(clips = t.clips.flatMap { if (it.id == l.clip.id) listOf(left, right) else listOf(it) }) }
+        }
+        commit(ts)
+        selectedClipId = mainRight
+        multiSel = rights.toSet()
     }
 
     /** [c] cut in two [local] into it. */
@@ -2124,7 +2146,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             assets = assets + (asset.id to asset)
             val at = c.endUs
             val frozen = c.copy(id = nextClipId++, assetId = asset.id, inUs = 0L, outUs = holdUs, startUs = at, speed = 1f, ramp = emptyList(), transition = null, animIn = null, animOut = null,
-                snd = c.snd.copy(muted = true), stab = null, cinema = null, keys = emptyList(), tf = c.tfAt(local))
+                snd = c.snd.copy(muted = true), stab = null, cinema = null, keys = emptyList(), tf = c.tfAt(local), link = 0L)
             val ts = tracks.map { t ->
                 if (t.id != l.trackId) t
                 else t.copy(clips = t.clips.map { x -> if (x.id != c.id && x.startUs >= c.endUs) x.copy(startUs = x.startUs + holdUs) else x } + frozen)
@@ -2245,6 +2267,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteSelected() {
         val l = selectedClipId?.let(::locate) ?: return
         if (l.trackId in lockedTracks) return
+        val group = linkedIds(l.clip.id)
+        if (group.size >= 2) {
+            // Delete num clip ligado apaga o grupo inteiro.
+            multiSel = group
+            selectedClipId = null
+            deleteMulti()
+            return
+        }
         val removed = withClip(l.clip.id) { emptyList() }
         commit(if (l.trackId == V0 && v0Ripple) ripple(removed, l.clip.endUs, -l.clip.durationUs) else removed)
     }
@@ -2329,6 +2359,27 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun duplicateSelected() {
         val l = selectedClipId?.let(::locate) ?: return
         if (l.trackId in lockedTracks) return
+        val group = linkedIds(l.clip.id).mapNotNull(::locate).filter { it.trackId !in lockedTracks }
+        if (group.size >= 2) {
+            // Duplicate num clip ligado duplica o grupo inteiro, cada um numa faixa nova acima da sua,
+            // e as cópias nascem ligadas entre si num grupo novo.
+            val newLink = nextClipId++
+            val list = tracks.toMutableList()
+            val copies = ArrayList<Long>()
+            var mainCopy: Long? = null
+            for (g in group.sortedByDescending { tracks.indexOfFirst { t -> t.id == it.trackId } }) {
+                val gi = list.indexOfFirst { it.id == g.trackId }
+                val src = list[gi]
+                val copy = g.clip.copy(id = nextClipId++, transition = null, link = newLink)
+                copies += copy.id
+                if (g.clip.id == l.clip.id) mainCopy = copy.id
+                list.add(gi + 1, Track(nextTrackId++, src.video, listOf(copy), nextName(src.video, list), src.captions))
+            }
+            commit(list)
+            selectedClipId = mainCopy
+            multiSel = copies.toSet()
+            return
+        }
         val idx = tracks.indexOfFirst { it.id == l.trackId }
         val src = tracks[idx]
         // A transition belongs to the cut it sits on; the copy has no cut, so it starts plain.
@@ -2353,7 +2404,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Copia a seleção múltipla (marquee) ou, se não há, o clipe selecionado. */
     fun copySelected() {
-        val ids = if (multiSel.isNotEmpty()) multiSel.toList() else listOfNotNull(selectedClipId)
+        val ids = when {
+            multiSel.isNotEmpty() -> multiSel.toList()
+            selectedClipId != null -> linkedIds(selectedClipId!!).toList()
+            else -> emptyList()
+        }
         val found = ids.mapNotNull { id ->
             val l = locate(id) ?: return@mapNotNull null
             val t = tracks.firstOrNull { it.id == l.trackId } ?: return@mapNotNull null
@@ -3460,9 +3515,17 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         private set
     val actionBar: Boolean get() = actionClipId != null && actionClipId == selectedClipId
 
+    /** O grupo ligado de [clipId] (ele incluído), ou só ele se não estiver ligado a ninguém. */
+    private fun linkedIds(clipId: Long): Set<Long> {
+        val ids = withLinked(setOf(clipId))
+        return if (ids.size >= 2) ids else setOf(clipId)
+    }
+
     /** First tap selects (white frame); a second tap on it brings up its action bar (accent frame); a third lets go. */
     fun tapClip(clipId: Long?) {
-        if (multiSel.isNotEmpty()) {
+        // Seleção de um grupo ligado: tocar num membro é o toque normal (barra de ações, soltar), não o liga/desliga do marquee.
+        val linkedSel = selectedClipId != null && multiSel.size >= 2 && multiSel == linkedIds(selectedClipId!!)
+        if (multiSel.isNotEmpty() && !linkedSel) {
             // Com vários marcados, tocar num clip o tira da seleção (ou o põe, se não estava); tocar no vazio solta tudo.
             selectedGap = null
             if (clipId == null) { multiSel = emptySet(); return }
@@ -3476,10 +3539,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
         selectedGap = null
         if (clipId != null && clipId == selectedClipId) {
-            if (actionClipId == clipId) { selectedClipId = null; actionClipId = null } else actionClipId = clipId
+            if (actionClipId == clipId) { selectedClipId = null; actionClipId = null; multiSel = emptySet() } else actionClipId = clipId
         } else {
             selectedClipId = clipId
             actionClipId = null
+            // Tocar num clip ligado seleciona o grupo inteiro: as ferramentas agem sobre todos.
+            multiSel = if (clipId == null) emptySet() else linkedIds(clipId).takeIf { it.size >= 2 } ?: emptySet()
         }
         cutMarksHidden = false
     }
@@ -3497,12 +3562,54 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private val captionAsset = MediaAsset(CAPTION_ASSET, "", "Caption", 0L, 1920, 1080, 30f, false, false, "image/x-caption")
     private fun assetOf(c: Clip): MediaAsset? = assets[c.assetId] ?: if (c.isCaption) captionAsset else null
 
+    /**
+     * Aplica aos companheiros ligados o mesmo deslocamento de bordas do clip aparado: cada um estende
+     * até onde o material e os vizinhos deixam; quem fica sem material para no último trecho disponível,
+     * enquanto o clip aparado continua. [base] é o projeto como estava quando o trim começou.
+     */
+    private fun linkedTrimmed(base: List<Track>, companions: List<Located>, mainId: Long, leftDelta: Long, rightDelta: Long, ts: List<Track>): List<Track> {
+        if (companions.size < 2 || (leftDelta == 0L && rightDelta == 0L)) return ts
+        var out = ts
+        for (l in companions) {
+            if (l.clip.id == mainId || l.trackId in lockedTracks) continue
+            val c = l.clip
+            val a = assetOf(c) ?: continue
+            val lane = base.firstOrNull { it.id == l.trackId }?.clips?.filter { it.id != c.id } ?: emptyList()
+            val floor = lane.filter { it.endUs <= c.startUs }.maxOfOrNull { it.endUs } ?: 0L
+            val ceiling = lane.filter { it.startUs >= c.endUs }.minOfOrNull { it.startUs }
+            var updated = c
+            if (leftDelta != 0L) {
+                updated = if (a.isImage) {
+                    val newStart = (c.startUs + leftDelta).coerceIn(floor, c.endUs - MIN_CLIP_US)
+                    c.copy(startUs = newStart, outUs = c.inUs + (c.endUs - newStart))
+                } else {
+                    val room = c.startUs - floor
+                    val newIn = (c.inUs + (leftDelta * c.speed).toLong()).coerceIn(maxOf(0L, c.inUs - (room * c.speed).toLong()), c.outUs - MIN_CLIP_US)
+                    c.copy(inUs = newIn, startUs = c.startUs + ((newIn - c.inUs) / c.speed).toLong())
+                }
+            }
+            if (rightDelta != 0L) {
+                val u = updated
+                updated = if (a.isImage) {
+                    val newEnd = (u.endUs + rightDelta).coerceIn(u.startUs + MIN_CLIP_US, ceiling ?: Long.MAX_VALUE)
+                    u.copy(outUs = u.inUs + (newEnd - u.startUs))
+                } else {
+                    val maxOut = if (ceiling == null) a.durationUs else minOf(a.durationUs, u.outUs + ((ceiling - u.endUs) * u.speed).toLong())
+                    u.copy(outUs = (u.outUs + (rightDelta * u.speed).toLong()).coerceIn(u.inUs + MIN_CLIP_US, maxOf(u.inUs + MIN_CLIP_US, maxOut)))
+                }
+            }
+            if (updated != c) out = out.map { t -> if (t.clips.none { it.id == c.id }) t else t.copy(clips = t.clips.map { if (it.id == c.id) updated else it }) }
+        }
+        return out
+    }
+
     fun trimStart(left: Boolean) {
         val l = selectedClipId?.let(::locate) ?: return
         cutMarksHidden = true
         val a = assetOf(l.clip) ?: return
         pause()
         trimOrig = l
+        trimLinkedOrig = linkedIds(l.clip.id).mapNotNull(::locate)
         trimLeft = left
         trimOrigPlayhead = playheadUs
         trimSide = if (left) -1 else 1
@@ -3540,7 +3647,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 val newIn = (orig.inUs + srcDelta).coerceIn(if (a.isImage) orig.outUs - longest else 0L, orig.outUs - MIN_CLIP_US)
                 if (!a.isImage) trimProxy?.let { scrub.show(it, newIn) }
                 val moved = orig.copy(inUs = newIn, startUs = orig.startUs + ((newIn - orig.inUs) / sp).toLong())
-                tracks = tracks.map { t -> if (t.id != V0) t else t.copy(clips = t.clips.map { if (it.id == orig.id) moved else it }) }
+                tracks = linkedTrimmed(trimBefore ?: tracks, trimLinkedOrig, orig.id, moved.startUs - orig.startUs, 0L,
+                    tracks.map { t -> if (t.id != V0) t else t.copy(clips = t.clips.map { if (it.id == orig.id) moved else it }) })
                 return
             }
             val updated = run {
@@ -3548,7 +3656,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 if (!a.isImage) trimProxy?.let { scrub.show(it, newOut - (1_000_000f / a.fps).toLong()) }
                 orig.copy(outUs = newOut)
             }
-            tracks = tracks.map { t -> if (t.id != V0) t else t.copy(clips = pack(t.clips.map { if (it.id == orig.id) updated else it })) }
+            tracks = linkedTrimmed(trimBefore ?: tracks, trimLinkedOrig, orig.id, 0L, updated.endUs - orig.endUs,
+                tracks.map { t -> if (t.id != V0) t else t.copy(clips = pack(t.clips.map { if (it.id == orig.id) updated else it })) })
             return
         }
         val others = tracks.first { it.id == l.trackId }.clips.filter { it.id != orig.id }
@@ -3575,7 +3684,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             trimProxy?.let { scrub.show(it, newOut - (1_000_000f / a.fps).toLong()) }
             orig.copy(outUs = newOut)
         }
-        tracks = withClip(orig.id) { listOf(updated) }
+        tracks = linkedTrimmed(trimBefore ?: tracks, trimLinkedOrig, orig.id,
+            if (trimLeft) updated.startUs - orig.startUs else 0L,
+            if (trimLeft) 0L else updated.endUs - orig.endUs,
+            withClip(orig.id) { listOf(updated) })
     }
 
     fun trimEnd() {
@@ -5607,6 +5719,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The project as it was when the trim page opened: what cancel goes back to, and the one undo step for it all. */
     private var trimBeforeAll: List<Track>? = null
+    private var trimPageLinkedOrig: List<Located> = emptyList()
 
     fun openTrim(bySpeed: Boolean = false): Boolean {
         trimBySpeed = bySpeed
@@ -5631,6 +5744,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val next = lane.filter { it.startUs >= l.clip.endUs && it.id != l.clip.id }.minByOrNull { it.startUs }
         val prev = lane.filter { it.endUs <= l.clip.startUs && it.id != l.clip.id }.maxByOrNull { it.endUs }
         trimSession = TrimSession(l.trackId, a, l.clip, prev, next, v0Ripple)
+        trimPageLinkedOrig = linkedIds(l.clip.id).mapNotNull(::locate)
         trimStartUs = l.clip.startUs
         trimIn = l.clip.inUs
         trimOut = l.clip.outUs
@@ -5708,6 +5822,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (updated == t.orig) return
         val lane = trimLaneNow()
         var ts = tracks.map { tr -> if (tr.id == t.trackId) tr.copy(clips = lane) else tr }
+        // Os ligados acompanham as bordas, até onde o material de cada um deixa.
+        ts = linkedTrimmed(trimBeforeAll ?: tracks, trimPageLinkedOrig, t.orig.id,
+            updated.startUs - t.orig.startUs, updated.endUs - t.orig.endUs, ts)
         if (t.trackId == V0 && v0Ripple) ts = ripple(ts, t.orig.endUs, updated.durationUs - t.orig.durationUs)
         tracks = normalize(ts)
     }
@@ -5940,7 +6057,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
      * (null: stay on its own lane). Video and audio clips stay on lanes of their own kind.
      */
     fun moveDrag(deltaUs: Long, laneKey: Int?) {
-        if (groupOrig != null) { groupDrag(deltaUs); return }
+        if (groupOrig != null) { groupDrag(deltaUs, laneKey); return }
         val l = moveOrig ?: return
         val video = tracks.first { it.id == l.trackId }.video
         // A caption stays on caption layers: its own, or another one it is dragged over.
@@ -5981,6 +6098,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private var groupOrig by mutableStateOf<List<Located>?>(null)
     private var groupDelta = 0L
     private var lastGroupIndex = -2
+    /** O clip segurado do grupo: ele pode trocar de faixa sozinho, os outros só andam na horizontal. */
+    var groupPickedId by mutableStateOf<Long?>(null)
+        private set
+    /** A faixa para onde o clip segurado vai cair (null: a dele; -1/-2: faixa nova). */
+    var groupTargetTrack by mutableStateOf<Int?>(null)
+        private set
 
     /** Quanto o grupo andaria se fosse solto agora (para desenhar o destino enquanto o dedo arrasta). */
     var groupShiftUs by mutableStateOf(0L)
@@ -6026,13 +6149,22 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         cutMarksHidden = true
         pause()
         groupOrig = ls.sortedBy { it.startUs }
+        groupPickedId = clipId
+        groupTargetTrack = null
         groupDelta = 0L
         groupShiftUs = 0L
         lastGroupIndex = groupPlan(0L).v0Index
         return true
     }
-    private fun groupDrag(deltaUs: Long) {
+    private fun groupDrag(deltaUs: Long, laneKey: Int? = null) {
         val g = groupOrig ?: return
+        // Vertical: só o clip segurado troca de faixa (para uma do mesmo tipo); o vínculo continua.
+        val picked = g.firstOrNull { it.clip.id == groupPickedId }
+        if (picked != null && laneKey != null) {
+            val video = tracks.first { it.id == picked.trackId }.video
+            groupTargetTrack = if (picked.clip.isCaption) tracks.firstOrNull { it.id == laneKey && it.captions && it.id !in lockedTracks }?.id ?: picked.trackId
+                else targetLane(video, laneKey, picked.clip.id)
+        }
         // V0 colada: o bloco entra em cortes e não há ímã; nos demais casos o ímã puxa pelas pontas dos clipes marcados.
         val delta = if (v0Ripple && g.any { it.trackId == V0 }) { guide(null); deltaUs } else groupSnap(g, deltaUs)
         groupDelta = delta
@@ -6081,7 +6213,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private fun groupEnd() {
         val g = groupOrig ?: return
         val plan = groupPlan(groupDelta)
+        val pickedId = groupPickedId
+        val targetTrack = groupTargetTrack
         groupOrig = null
+        groupPickedId = null
+        groupTargetTrack = null
         groupShiftUs = 0L
         guide(null)
         cutMarksHidden = false
@@ -6091,15 +6227,20 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // 2. V0 colada: o bloco entra no corte escolhido.
         if (plan.v0Index >= 0) {
             var index = plan.v0Index
-            for (l in g.filter { it.trackId == V0 }) ts = insertV0(ts, l.clip, index++)
+            for (l in g.filter { it.trackId == V0 && !(it.clip.id == pickedId && targetTrack != null && targetTrack != V0) }) ts = insertV0(ts, l.clip, index++)
         }
         // 3. Os demais, cada um na sua faixa, deslocados: colada empurra, livre sobrescreve.
-        for (l in g.filter { !(plan.v0Index >= 0 && it.trackId == V0) }) {
+        //    O clip segurado pode cair em outra faixa do mesmo tipo; os outros ficam nas suas.
+        for (l in g.filter { !(plan.v0Index >= 0 && it.trackId == V0 && it.clip.id != pickedId) }) {
             val c = l.clip
             val to = (l.startUs + plan.shiftUs).coerceAtLeast(0L)
             val video = tracks.first { it.id == l.trackId }.video
-            ts = if (isGlued(l.trackId)) insert(pushed(ts, DropTarget(l.trackId, to, c.durationUs, pushFromUs = to, pushUs = c.durationUs), null), c, l.trackId, video, to)
-                 else overwrite(ts, c, l.trackId, video, to)
+            val dest = if (l.clip.id == pickedId && targetTrack != null) targetTrack else l.trackId
+            ts = when {
+                dest == V0 && v0Ripple && l.trackId != V0 -> insertV0(ts, c, ts.first { it.id == V0 }.clips.count { it.endUs <= to })
+                isGlued(dest) -> insert(pushed(ts, DropTarget(dest, to, c.durationUs, pushFromUs = to, pushUs = c.durationUs), null), c, dest, video, to)
+                else -> overwrite(ts, c, dest, video, to)
+            }
         }
         if (ts == tracks) return
         confirmTick++

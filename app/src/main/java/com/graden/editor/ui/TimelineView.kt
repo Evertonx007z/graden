@@ -171,7 +171,7 @@ internal class Geo(
 
 private class LaneAnim(val lane: Lane, val top: Animatable<Float, AnimationVector1D>, val height: Animatable<Float, AnimationVector1D>)
 
-internal class ClipIcons(val film: VectorPainter, val music: VectorPainter, val image: VectorPainter)
+internal class ClipIcons(val film: VectorPainter, val music: VectorPainter, val image: VectorPainter, val link: VectorPainter)
 
 internal class Paints(private val density: Density) {
     private fun sp(v: Int) = with(density) { v.sp.toPx() }
@@ -295,7 +295,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
         }
     }
     val paints = remember(density) { Paints(density) }
-    val icons = ClipIcons(rememberVectorPainter(Lucide.Film), rememberVectorPainter(Lucide.Music), rememberVectorPainter(Lucide.Image))
+    val icons = ClipIcons(rememberVectorPainter(Lucide.Film), rememberVectorPainter(Lucide.Music), rememberVectorPainter(Lucide.Image), rememberVectorPainter(Lucide.Link))
     // Edge auto-scroll while a clip is being moved or trimmed: speed, finger travel and how far we have scrolled.
     val edgeSpeed = remember { mutableFloatStateOf(0f) }
     val dragMode = remember { arrayOf(Mode.NONE) }
@@ -841,10 +841,15 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 val mqLane = anims.firstOrNull { it.lane.key == mq.trackId } ?: continue
                 val mt = (mqLane.top.value - sc) + 3 * g.dp
                 val mh = mqLane.height.value - 6 * g.dp
+                // O clip segurado pode cair em outra faixa: o destino dele é desenhado nela.
+                val destLane = if (mqId == vm.groupPickedId) vm.groupTargetTrack?.let { dt -> anims.firstOrNull { it.lane.key == dt } } else null
+                val dt2 = destLane?.let { (it.top.value - sc) + 3 * g.dp } ?: mt
+                val dh = destLane?.let { it.height.value - 6 * g.dp } ?: mh
+                val laneChanged = destLane != null && destLane.lane.key != mq.trackId
                 if (mh <= 2f) continue
                 val ox0 = xOf(mq.startUs)
                 val ox1 = xOf(mq.clip.endUs) - 2.5f * g.dp
-                if (groupShift == 0L || mq.trackId in vm.lockedTracks) {
+                if ((groupShift == 0L && !laneChanged) || mq.trackId in vm.lockedTracks) {
                     if (ox1 - ox0 >= 2f) {
                         drawRoundRect(Palette.Accent.copy(alpha = 0.18f), Offset(ox0, mt), Size(ox1 - ox0, mh), CornerRadius(g.corner))
                         drawRoundRect(Palette.Accent, Offset(ox0, mt), Size(ox1 - ox0, mh), CornerRadius(g.corner), style = Stroke(2f * g.dp))
@@ -855,8 +860,8 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     val gx0 = xOf(gs)
                     val gx1 = xOf(gs + mq.clip.durationUs) - 2.5f * g.dp
                     if (gx1 - gx0 >= 2f) {
-                        drawRoundRect(Palette.Accent.copy(alpha = 0.30f), Offset(gx0, mt), Size(gx1 - gx0, mh), CornerRadius(g.corner))
-                        drawRoundRect(Color.White, Offset(gx0, mt), Size(gx1 - gx0, mh), CornerRadius(g.corner), style = Stroke(1.5f * g.dp))
+                        drawRoundRect(Palette.Accent.copy(alpha = 0.30f), Offset(gx0, dt2), Size(gx1 - gx0, dh), CornerRadius(g.corner))
+                        drawRoundRect(Color.White, Offset(gx0, dt2), Size(gx1 - gx0, dh), CornerRadius(g.corner), style = Stroke(1.5f * g.dp))
                     }
                 }
             }
@@ -869,20 +874,25 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 drawRect(Palette.Accent.copy(alpha = 0.12f), mqTopLeft, mqSize)
                 drawRect(Palette.Accent, mqTopLeft, mqSize, style = Stroke(1.5f * g.dp))
             }
-            // Os clipes ligados: uma linha da cor do grupo na base de cada um.
+            // Os clipes ligados: uma corrente no canto de cada um.
             val linkGroups = vm.linkGroups
             if (linkGroups.isNotEmpty()) for (lkTrack in vm.tracks) {
                 val lkLane = anims.firstOrNull { it.lane.key == lkTrack.id } ?: continue
                 val lkTop = (lkLane.top.value - sc) + 3 * g.dp
                 val lkH = lkLane.height.value - 6 * g.dp
-                if (lkH <= 8 * g.dp) continue
+                if (lkH <= 14 * g.dp) continue
                 for (lkClip in lkTrack.clips) {
                     if (lkClip.link == 0L || lkClip.link !in linkGroups) continue
                     val lx0 = xOf(lkClip.startUs)
                     val lx1 = xOf(lkClip.endUs) - 2.5f * g.dp
-                    if (lx1 < 0f || lx0 > size.width || lx1 - lx0 < 8 * g.dp) continue
-                    val lkColor = LinkColors[((lkClip.link % LinkColors.size).toInt() + LinkColors.size) % LinkColors.size]
-                    drawRoundRect(lkColor, Offset(lx0 + 3 * g.dp, lkTop + lkH - 5 * g.dp), Size(lx1 - lx0 - 6 * g.dp, 3 * g.dp), CornerRadius(1.5f * g.dp))
+                    if (lx1 < 0f || lx0 > size.width || lx1 - lx0 < 20 * g.dp) continue
+                    val gs = 11 * g.dp
+                    val ix = lx1 - gs - 3 * g.dp
+                    val iy = lkTop + lkH - gs - 2 * g.dp
+                    drawRoundRect(Color.Black.copy(alpha = 0.45f), Offset(ix - 2 * g.dp, iy - 2 * g.dp), Size(gs + 4 * g.dp, gs + 4 * g.dp), CornerRadius(3 * g.dp))
+                    translate(ix, iy) {
+                        with(icons.link) { draw(Size(gs, gs), colorFilter = ColorFilter.tint(Color.White)) }
+                    }
                 }
             }
             // Selection frame and trim handles
@@ -1806,8 +1816,3 @@ private fun marqueeHits(vm: EditorViewModel, lanes: List<Lane>, cx: Float, heade
     }
     return out
 }
-
-/** As cores dos grupos de clipes ligados: cada grupo usa uma, e os vizinhos diferem. */
-private val LinkColors = listOf(
-    Color(0xFF4DD0E1), Color(0xFFFFB74D), Color(0xFFBA68C8), Color(0xFF81C784), Color(0xFFF06292), Color(0xFFFFF176),
-)
