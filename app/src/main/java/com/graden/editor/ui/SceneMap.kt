@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -201,17 +202,8 @@ private fun SceneCell(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     // Segurar parado arrasta para a timeline; qualquer movimento de verdade antes
                     // do tempo é rolagem da grade ou scrub — sem isso, rolar devagar fechava a grade.
-                    var held = true
-                    val stillPx = 10.dp.toPx()
-                    kotlinx.coroutines.withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        while (true) {
-                            val ev = awaitPointerEvent()
-                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: run { held = false; break }
-                            if (!ch.pressed) { held = false; break }
-                            if ((ch.position - down.position).getDistance() > stillPx) { held = false; break }
-                        }
-                    }
-                    if (!held) return@awaitEachGesture
+                    val heldChange = awaitLongPressOrCancellation(down.id)
+                    if (heldChange == null || (heldChange.position - down.position).getDistance() > 10.dp.toPx()) return@awaitEachGesture
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onDragStart(c, origin + down.position)
                     var last = down.position
