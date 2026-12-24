@@ -44,6 +44,8 @@ data class MediaAsset(
     val dateMs: Long = 0L,
     /** The media box folder it is filed in ([MediaFolder.id]); null: in no folder (Root). */
     val folderId: String? = null,
+    /** Tags do usuário, separadas por vírgula. */
+    val tags: String = "",
     /** O arquivo não está neste aparelho (projeto aberto de um pacote leve). Os clipes ficam na timeline, mas não exportam até religar. */
     val offline: Boolean = false,
 ) {

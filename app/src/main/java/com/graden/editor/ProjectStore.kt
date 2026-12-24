@@ -43,6 +43,7 @@ class ProjectStore(private val dir: File) {
                     .apply { if (a.isRaw) put("raw", a.raw).put("rawCal", a.rawCal).put("rawHalf", a.rawHalf).put("rawShade", a.rawShading).putOpt("rawDev", a.rawDev) }
                     .apply { if (a.bytes > 0) put("bytes", a.bytes); if (a.dateMs > 0) put("date", a.dateMs) }
                     .apply { a.folderId?.let { put("folder", it) } }
+                    .apply { if (a.tags.isNotEmpty()) put("tags", a.tags) }
                     .apply { if (a.offline) put("offline", true) }
             )
         })
@@ -202,6 +203,7 @@ class ProjectStore(private val dir: File) {
                     o.optString("raw").ifEmpty { null }, o.optString("rawCal").ifEmpty { null }, o.optBoolean("rawHalf"), o.optBoolean("rawShade", true), o.optBoolean("fr"), o.optBoolean("hlg"),
                     o.optString("rawDev").ifEmpty { null }, o.optLong("bytes"), o.optLong("date"),
                     folderId = o.optString("folder").ifEmpty { null },
+                    tags = o.optString("tags"),
                     offline = o.optBoolean("offline"),
                 )
             }

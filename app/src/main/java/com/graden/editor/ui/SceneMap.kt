@@ -108,6 +108,7 @@ private fun SceneGrid(
     onDragEnd: () -> Unit,
 ) {
     BackHandler { onClose() }
+    var query by remember { mutableStateOf("") }
     val scenes = vm.tracks
         .filter { it.pictures && it.id !in vm.hiddenTracks }
         .flatMap { track ->
@@ -117,6 +118,7 @@ private fun SceneGrid(
             }
         }
         .sortedBy { it.clip.startUs }
+        .filter { vm.matches(it.asset, query) }
     val now = vm.playheadUs
     val current = scenes.indexOfLast { now >= it.clip.startUs && now < it.clip.endUs }
     val grid = rememberLazyGridState(initialFirstVisibleItemIndex = current.coerceAtLeast(0))
@@ -145,6 +147,7 @@ private fun SceneGrid(
             KToggle(animate) { animate = it }
             Spacer(Modifier.width(6.dp))
         })
+        SearchBox(query, "Buscar nome ou tag") { query = it }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(100.dp),
             modifier = Modifier.fillMaxSize(),

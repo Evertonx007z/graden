@@ -3938,10 +3938,43 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         pause()
         stopSelecting()
         mediaTab = "All"
+        mediaSearch = ""
         mediaFolder = a.folderId ?: FOLDER_ALL
         mediaReveal = a.id
         mediaBoxOpen = true
     }
+
+    // ---- tags e busca ----
+
+    var mediaSearch by mutableStateOf("")
+
+    fun tagList(text: String): List<String> = text.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** Todas as tags usadas no projeto. */
+    val allTags: List<String> get() = assets.values.flatMap { tagList(it.tags) }.distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
+
+    /** [replace]: troca as tags; senão, soma às que já existem (vários arquivos de uma vez). */
+    fun setTags(ids: Set<Int>, text: String, replace: Boolean) {
+        assets = assets.mapValues { (id, a) ->
+            if (id !in ids || isBuiltIn(a)) a else {
+                val all = if (replace) tagList(text) else tagList(a.tags) + tagList(text)
+                a.copy(tags = all.distinctBy { it.lowercase() }.joinToString(", "))
+            }
+        }
+        save()
+    }
+
+    /** Se o nome ou as tags têm todas as palavras da busca, sem ligar para acentos e maiúsculas. */
+    fun matches(asset: MediaAsset, query: String): Boolean {
+        if (query.isBlank()) return true
+        // Uma cópia invertida usa o nome e as tags do original.
+        val a = if (asset.isReversed) assets[asset.reverseOf] ?: asset else asset
+        val text = plain(a.name + " " + a.tags)
+        return plain(query).split(' ').all { it in text }
+    }
+
+    private fun plain(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{Mn}+"), "").lowercase()
 
     fun selectOnCanvas(clipId: Long?) {
         selectedClipId = clipId

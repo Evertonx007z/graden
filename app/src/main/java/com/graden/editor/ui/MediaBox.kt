@@ -109,9 +109,9 @@ fun MediaWindow(
     }
     val tab = vm.mediaTab.takeIf { it in tabs } ?: "All"
     // The built-in black picture (for gaps and fades) is a tool, not one of the user's files: always last, not counted.
-    val assets = vm.sortMedia(pool.filter { vm.inMediaTab(it, tab) && vm.inMediaFolder(it) }) { it }.sortedBy { vm.isBuiltIn(it) }
+    val assets = vm.sortMedia(pool.filter { vm.inMediaTab(it, tab) && vm.inMediaFolder(it) && vm.matches(it, vm.mediaSearch) }) { it }.sortedBy { vm.isBuiltIn(it) }
     // The other projects' files have no folder here: they show only in "All folders".
-    val others = if (vm.mediaFolder != EditorViewModel.FOLDER_ALL) emptyList() else vm.sortMedia(vm.otherMedia.filter { vm.inMediaTab(it.second, tab) }) { it.second }
+    val others = if (vm.mediaFolder != EditorViewModel.FOLDER_ALL) emptyList() else vm.sortMedia(vm.otherMedia.filter { vm.inMediaTab(it.second, tab) && vm.matches(it.second, vm.mediaSearch) }) { it.second }
     // Docked in a narrow column (a phone on its side): small tiles without names, so many fit. In a wide panel (a
     // tablet), the usual tiles with their names.
     var narrow by remember { mutableStateOf(true) }
@@ -216,6 +216,7 @@ fun MediaWindow(
             }
             RelinkDialogs(vm)
             if (tab != "Text") FolderBar(vm)
+            if (tab != "Text") SearchBox(vm.mediaSearch, "Search name or tag") { vm.mediaSearch = it }
             if (tab != "Text" && vm.selecting) SelectionBar(vm, assets.filter { !vm.isBuiltIn(it) })
             val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
             androidx.compose.runtime.LaunchedEffect(vm.mediaReveal) {
@@ -252,7 +253,7 @@ fun MediaWindow(
                 }
                 if (assets.isEmpty() && (tab != "All" || vm.importQueue.isEmpty())) item(span = { GridItemSpan(maxLineSpan) }) {
                     Empty(
-                        if (pool.isEmpty()) "Nothing here yet" else if (vm.mediaFolder != EditorViewModel.FOLDER_ALL) "Nothing in this folder" else "No ${tab.lowercase()} in this project",
+                        if (vm.mediaSearch.isNotBlank()) "Nothing found" else if (pool.isEmpty()) "Nothing here yet" else if (vm.mediaFolder != EditorViewModel.FOLDER_ALL) "Nothing in this folder" else "No ${tab.lowercase()} in this project",
                         if (pool.isEmpty()) onImport else null,
                     )
                 }
@@ -431,6 +432,7 @@ private fun AssetCard(
     val haptics = LocalHapticFeedback.current
     var origin by remember { mutableStateOf(Offset.Zero) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var tagging by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var scrubFrac by remember { mutableStateOf<Float?>(null) }
@@ -556,6 +558,10 @@ private fun AssetCard(
                         { Text("Show in timeline", color = Kit.Text, fontSize = 15.sp) }, { menu = false; vm.showInTimeline(a.id) },
                         leadingIcon = { Icon(Lucide.Film, null, tint = Kit.Text, modifier = Modifier.size(16.dp)) },
                     )
+                    if (from == null && !vm.isBuiltIn(a)) androidx.compose.material3.DropdownMenuItem(
+                        { Text("Tags…", color = Kit.Text, fontSize = 15.sp) }, { menu = false; tagging = true },
+                        leadingIcon = { Icon(Lucide.Pencil, null, tint = Kit.Text, modifier = Modifier.size(16.dp)) },
+                    )
                     if (from != null) androidx.compose.material3.DropdownMenuItem(
                         { Text("Add to this project", color = Kit.Text, fontSize = 15.sp) }, { menu = false; vm.adopt(a) },
                         leadingIcon = { Icon(Lucide.Plus, null, tint = Kit.Text, modifier = Modifier.size(16.dp)) },
@@ -570,6 +576,7 @@ private fun AssetCard(
         // Docked, the tiles stand alone (the name is in the tap menu), so many more fit for quick dragging.
         InfoSlot(list) {
             Label(a.name)
+            if (a.tags.isNotEmpty() && !LocalCompact.current) Text(a.tags, color = Kit.Accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (list || !LocalCompact.current) Text(
                 if (from != null) "From $from" else if (a.offline) "Offline · tap to relink" else if (status != null && !status.ready) status.text
                 else if (vm.isBuiltIn(a)) "Built in · for gaps and fades" else specs(a),
@@ -579,6 +586,7 @@ private fun AssetCard(
         }
     }
     if (moving) FolderPicker(vm, a) { moving = false }
+    if (tagging) TagDialog(vm, setOf(a.id)) { tagging = false }
     if (confirmDelete) {
         val used = vm.clipsUsing(a)
         Confirm(
@@ -957,6 +965,7 @@ private fun ViewIcon(showList: Boolean, tint: Color) {
 private fun SelectionBar(vm: EditorViewModel, visible: List<MediaAsset>) {
     var moving by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
+    var tagging by remember { mutableStateOf(false) }
     val picked = vm.picked
     val allOn = visible.isNotEmpty() && visible.all { it.id in picked }
     val shape = RoundedCornerShape(14.dp)
@@ -969,12 +978,14 @@ private fun SelectionBar(vm: EditorViewModel, visible: List<MediaAsset>) {
             BarAction(if (allOn) "None" else "All", null, Kit.Text) { vm.selectOnly(if (allOn) emptySet() else visible.map { it.id }.toSet()) }
             if (picked.isNotEmpty()) {
                 BarAction("Move", Lucide.Folder, Kit.Text) { moving = true }
+                BarAction("Tags", null, Kit.Text) { tagging = true }
                 BarAction("Delete", Lucide.Trash, Kit.Bad) { confirm = true }
             }
             BarAction("Done", null, Kit.Accent) { vm.stopSelecting() }
         }
     }
     if (moving) MoveManyDialog(vm, picked) { moving = false }
+    if (tagging) TagDialog(vm, picked) { tagging = false }
     if (confirm) {
         val used = picked.sumOf { id -> vm.assets[id]?.let { vm.clipsUsing(it) } ?: 0 }
         Confirm(
