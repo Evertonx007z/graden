@@ -6361,13 +6361,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Quanto o grupo andaria se fosse solto agora (para desenhar o destino enquanto o dedo arrasta). */
     var groupShiftUs by mutableStateOf(0L)
+        private set
     /** Centro do clip segurado sobre um corte: a faixa e o corte onde o grupo entra empurrando (null: não). */
     var groupInsertLane by mutableStateOf<Int?>(null)
         private set
     var groupInsertCutUs by mutableStateOf(0L)
         private set
     var groupInsertPushUs by mutableStateOf(0L)
-        private set
         private set
 
     val groupMoving: Boolean get() = groupOrig != null
