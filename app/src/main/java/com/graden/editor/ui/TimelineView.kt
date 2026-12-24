@@ -865,7 +865,11 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     val gw = if (mqId == vm.groupPickedId)
                         min(max(8 * g.dp, (mq.clip.durationUs / usPerPx).toFloat()), max(8 * g.dp, dh * 16f / 9f))
                     else (mq.clip.durationUs / usPerPx).toFloat()
-                    val gx0 = xOf(gs + mq.clip.durationUs / 2) - gw / 2
+                    val guideUs = vm.snapGuideUs
+                    val gx0 = if (mqId == vm.groupPickedId && vm.groupInsertLane == null && guideUs != null &&
+                        guideUs in gs..(gs + mq.clip.durationUs))
+                        xOf(guideUs) - gw * (guideUs - gs).toFloat() / mq.clip.durationUs
+                    else xOf(gs + mq.clip.durationUs / 2) - gw / 2
                     val gx1 = gx0 + gw - 2.5f * g.dp
                     if (gx1 - gx0 >= 2f) {
                         drawRoundRect(Palette.Accent.copy(alpha = 0.30f), Offset(gx0, dt2), Size(gx1 - gx0, dh), CornerRadius(g.corner))
@@ -988,7 +992,12 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     val w = min(max(8 * g.dp, (pc.durationUs / usPerPx).toFloat()), max(8 * g.dp, bh * 16f / 9f))
                     val centerX = if (d.insertCut) xOf(d.startUs)
                         else if (vm.isGlued(d.trackId)) finger.x else xOf(d.startUs + pc.durationUs / 2)
-                    val bx0 = centerX - w / 2
+                    // Ímã pegou numa ponta (ou batida): o shape encosta na linha branca por essa ponta,
+                    // em vez de ficar centrado com um vão até ela. No corte, continua centrado nele.
+                    val guideUs = vm.snapGuideUs
+                    val bx0 = if (!d.insertCut && guideUs != null && guideUs in d.startUs..(d.startUs + pc.durationUs))
+                        xOf(guideUs) - w * (guideUs - d.startUs).toFloat() / pc.durationUs
+                    else centerX - w / 2
                     val bx1 = bx0 + w - 2.5f * g.dp
                     val cap = pc.caption
                     if (cap != null) drawCaptionBlock(g, cap, bx0, bx1, by, bh, false)
@@ -1036,7 +1045,10 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     val w = min(max(8 * g.dp, (fresh.durationUs / usPerPx).toFloat()), max(8 * g.dp, bh * 16f / 9f))
                     val centerX = if (vm.isGlued(dest.trackId)) xOf(fresh.startUs + fresh.durationUs / 2)
                         else xOf(dest.startUs + fresh.durationUs / 2)
-                    val bx0 = centerX - w / 2
+                    val guideUs = vm.snapGuideUs
+                    val bx0 = if (guideUs != null && guideUs in dest.startUs..(dest.startUs + fresh.durationUs))
+                        xOf(guideUs) - w * (guideUs - dest.startUs).toFloat() / fresh.durationUs
+                    else centerX - w / 2
                     val bx1 = bx0 + w - 2.5f * g.dp
                     val video = !media.isAudio
                     val px = vm.proxies[media.id]
