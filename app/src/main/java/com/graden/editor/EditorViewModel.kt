@@ -236,6 +236,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
     var drop by mutableStateOf<DropTarget?>(null)
         private set
+    /** O que vem de fora (caixa de mídia ou cenas), para a timeline desenhar no formato real do clip. */
+    var dropClip by mutableStateOf<Clip?>(null)
+        private set
+    var dropMedia by mutableStateOf<MediaAsset?>(null)
+        private set
 
     /** Bumped when a dragged clip clicks into a slot (snap, new lane): the UI answers with a light tick. */
     var hapticTick by mutableIntStateOf(0)
@@ -1595,7 +1600,22 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val t = tracks.filter { !it.video && it.id !in lockedTracks }.minByOrNull { it.id }
             commit(insert(tracks, clip, t?.id ?: NEW_AUDIO, false, playheadUs))
         } else if (V0 !in lockedTracks) {
-            commit(insert(tracks, clip, V0, true, tracks.first { it.id == V0 }.endUs))
+            // Mesma regra do colar: pela posição do playhead, empurrando o que vem depois.
+            val lane = tracks.first { it.id == V0 }
+            val over = lane.clips.firstOrNull { playheadUs >= it.startUs && playheadUs < it.endUs }
+            val at = when {
+                over == null -> playheadUs
+                playheadUs - over.startUs < over.durationUs / 2 -> over.startUs
+                else -> over.endUs
+            }
+            if (v0Ripple) {
+                val index = lane.clips.count { it.startUs < at }
+                commit(ripple(insertV0(tracks, clip, index), at, clip.durationUs))
+            } else {
+                val after = lane.clips.filter { it.startUs >= at }.minOfOrNull { it.startUs }
+                val push = if (after == null) 0L else (at + clip.durationUs - after).coerceAtLeast(0L)
+                commit(insert(makeRoom(tracks, V0, at, push), clip, V0, true, at))
+            }
         } else return
         selectedClipId = clip.id
     }
@@ -1630,7 +1650,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             clearDrop()
             return
         }
-        drop = slot(target, timeUs, a.durationUs, null)
+        val start = grabStart(timeUs, a.durationUs)
+        dropMedia = a
+        dropClip = Clip(-1L, a.id, 0L, a.durationUs).copy(startUs = start)
+        drop = slot(target, if (target == V0 && v0Ripple) timeUs else start, a.durationUs, null)
     }
 
     /** The landing spot on [target] for a clip wanting to start at [wantUs]: snapped, then moved clear of other clips. */
@@ -1737,9 +1760,39 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun clearDrop() {
         guide(null)
         drop = null
+        dropClip = null
+        dropMedia = null
         lastDropLane = Int.MIN_VALUE
         lastDropSlot = -1L
         lastPushFrom = -1L
+    }
+
+    /** O começo do clip arrastado de fora: o dedo segura um pouco para dentro dele (no máximo a metade). */
+    private fun grabStart(fingerUs: Long, durationUs: Long): Long {
+        val grab = (pullPx * 5 / pxPerSec * 1e6f).toLong()
+        return (fingerUs - minOf(durationUs / 2, grab)).coerceAtLeast(0L)
+    }
+
+    /**
+     * Abre [pushUs] de espaço na faixa [trackId] a partir de [fromUs]. Numa faixa de vídeo, o que está ligado aos
+     * clips empurrados (o áudio) anda junto, mesmo que fique um vazio.
+     */
+    private fun makeRoom(ts: List<Track>, trackId: Int, fromUs: Long, pushUs: Long): List<Track> {
+        val lane = ts.firstOrNull { it.id == trackId } ?: return ts
+        if (pushUs <= 0L) return ts
+        val (moving, staying) = lane.clips.partition { it.startUs >= fromUs }
+        val links = if (lane.video) moving.map { it.link }.filter { it != 0L }.toSet() else emptySet()
+        val stayingLinks = staying.map { it.link }.toSet()
+        return ts.map { t ->
+            val first = when {
+                t.id == trackId -> fromUs
+                t.id in lockedTracks -> null
+                else -> t.clips.filter { it.link in links && (it.startUs >= fromUs - 50_000L || it.link !in stayingLinks) }
+                    .minOfOrNull { it.startUs }
+            }
+            if (first == null) t
+            else t.copy(clips = t.clips.map { c -> if (c.startUs >= first) c.copy(startUs = c.startUs + pushUs) else c })
+        }
     }
 
     fun dropAsset(a: MediaAsset) {
@@ -2075,13 +2128,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleMarker() {
         val tol = (1_000_000f / meta.fps).toLong()
         val near = markers.firstOrNull { abs(it - playheadUs) <= tol }
+        if (near != null) markerNames = markerNames - near
         markers = if (near != null) markers - near else (markers + playheadUs).sorted()
         confirmTick++
         save()
     }
 
-    fun removeMarker(us: Long) { markers = markers - us; save() }
-    fun clearMarkers() { markers = emptyList(); save() }
+    fun removeMarker(us: Long) { markers = markers - us; markerNames = markerNames - us; save() }
+    fun clearMarkers() { markers = emptyList(); markerNames = emptyMap(); save() }
 
     /** Nomes das bandeiras, pelo tempo de cada uma. */
     var markerNames by mutableStateOf<Map<Long, String>>(emptyMap())
@@ -2468,7 +2522,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         var ts = tracks
         confirmTick++
         // A V0 colada primeiro: ela empurra as outras faixas, e o que se cola nelas entra depois.
-        val groups = fresh.groupBy { it.first.trackId }.entries.sortedBy { if (it.key == V0 && v0Ripple) 0 else 1 }
+        val groups = fresh.groupBy { it.first.trackId }.entries.sortedBy { if (it.key == V0 && v0Ripple) 0 else if (it.value.first().first.video) 1 else 2 }
         for ((laneId, group) in groups) {
             val src = group.first().first
             val clips = group.map { it.second }
@@ -2489,7 +2543,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 val to = clips.maxOf { it.endUs }
                 val after = lane.clips.filter { it.startUs >= from }.minOfOrNull { it.startUs }
                 val push = if (after == null) 0L else (to - after).coerceAtLeast(0L)
-                var next = pushed(ts, DropTarget(laneId, from, to - from, pushFromUs = from, pushUs = push), null)
+                var next = makeRoom(ts, laneId, from, push)
                 for (c in clips.sortedBy { it.startUs }) next = insert(next, c, laneId, src.video, c.startUs)
                 ts = next
             }
@@ -4011,7 +4065,34 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             clearDrop()
             return
         }
-        drop = slot(target, timeUs, clip.durationUs, null)
+        val start = grabStart(timeUs, clip.durationUs)
+        dropMedia = assets[clip.assetId]
+        dropClip = clip.copy(startUs = start)
+        drop = slot(target, if (target == V0 && v0Ripple) timeUs else start, clip.durationUs, null)
+    }
+
+    /** Seta das cenas: insere uma cópia do corte na V0 pela posição do playhead, como o colar. */
+    fun insertScene(clip: Clip) {
+        if (V0 in lockedTracks) { say("This layer is locked"); return }
+        val copy = clip.copy(id = nextClipId++, link = 0L, transition = null)
+        val lane = tracks.first { it.id == V0 }
+        val over = lane.clips.firstOrNull { playheadUs >= it.startUs && playheadUs < it.endUs }
+        val at = when {
+            over == null -> playheadUs
+            playheadUs - over.startUs < over.durationUs / 2 -> over.startUs
+            else -> over.endUs
+        }
+        if (v0Ripple) {
+            val index = lane.clips.count { it.startUs < at }
+            commit(ripple(insertV0(tracks, copy, index), at, copy.durationUs))
+        } else {
+            val after = lane.clips.filter { it.startUs >= at }.minOfOrNull { it.startUs }
+            val push = if (after == null) 0L else (at + copy.durationUs - after).coerceAtLeast(0L)
+            commit(insert(makeRoom(tracks, V0, at, push), copy, V0, true, at))
+        }
+        confirmTick++
+        selectedClipId = copy.id
+        multiSel = emptySet()
     }
 
     /** Soltar a cena arrastada: entra uma cópia do corte (sem o vínculo), como soltar uma mídia. */

@@ -505,6 +505,9 @@ private fun ProjectCover(vm: EditorViewModel, p: ProjectSummary, modifier: Modif
 @Composable
 private fun ProjectActions(vm: EditorViewModel, p: ProjectSummary?, modifier: Modifier, onClose: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+
+    // Fora do menu: o seletor de arquivo precisa continuar vivo depois que o menu fecha.
+    val saver = rememberBundleSaver(vm)
     var shown by remember { mutableStateOf<ProjectSummary?>(null) }
     if (p != null) shown = p
     if (p != null) Box(Modifier.fillMaxSize().background(Color(0xA6000000)).pointerInput(Unit) { detectTapGestures { onClose() } })
@@ -557,7 +560,6 @@ private fun ProjectActions(vm: EditorViewModel, p: ProjectSummary?, modifier: Mo
                     KDivider(58.dp)
                     KRow("Duplicate", "A full copy: edit, grades and all", icon = Lucide.Copy, onClick = { vm.duplicateProject(pr.id); onClose() })
                     KDivider(58.dp)
-                    val saver = rememberBundleSaver(vm)
                     KRow("Export project", "One .graden file with its media, to move or back up", icon = Lucide.Upload, onClick = { saver(pr.id, pr.meta.name, true); onClose() })
                     KDivider(58.dp)
                     KRow("Export project (light)", "Only the edit, no media. Relink the files on the other phone", icon = Lucide.Upload, onClick = { saver(pr.id, pr.meta.name, false); onClose() })

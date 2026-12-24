@@ -46,6 +46,9 @@ import kotlin.math.roundToInt
 
 private class Scene(val clip: Clip, val asset: MediaAsset, val lane: String)
 
+/** A aba aberta (0: cenas, 1: marcadores), lembrada enquanto o app está aberto. */
+private var sceneTab by mutableIntStateOf(0)
+
 /**
  * A button that opens a grid with one picture per clip on the timeline; tap one to go there,
  * slide across a thumbnail to scrub it, hold and drag one onto the timeline to drop a copy.
@@ -142,12 +145,21 @@ private fun SceneGrid(
             .pointerInput(Unit) { detectTapGestures { } }
             .systemBarsPadding()
     ) {
-        KHeader("Cenas", "${scenes.size} cortes · toque para ir até lá", onClose = onClose, trailing = {
-            Text("Animar", color = Kit.Dim, fontSize = 13.sp, modifier = Modifier.padding(end = 8.dp))
-            KToggle(animate) { animate = it }
-            Spacer(Modifier.width(6.dp))
+        val subtitle = if (sceneTab == 0) "${scenes.size} cortes · toque para ir até lá"
+            else "${vm.markers.size} marcadores · toque para ir até lá"
+        KHeader("Cenas", subtitle, onClose = onClose, trailing = {
+            if (sceneTab == 0) {
+                Text("Animar", color = Kit.Dim, fontSize = 13.sp, modifier = Modifier.padding(end = 8.dp))
+                KToggle(animate) {
+                    animate = it
+                    // Ligar depois de rolar: anima a primeira fileira visível se a escolhida saiu da tela.
+                    if (it && animRow == null) animClip = shown.firstOrNull()?.key as? Long
+                }
+                Spacer(Modifier.width(6.dp))
+            }
         })
-        MarkerRow(vm, onClose)
+        KTabs(listOf("Cenas", "Marcadores"), sceneTab) { sceneTab = it }
+        if (sceneTab == 1) MarkerList(vm, onClose) else {
         SearchBox(query, "Buscar nome ou tag") { query = it }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(100.dp),
@@ -168,6 +180,7 @@ private fun SceneGrid(
                     onClose, onDragStart, onDrag, onDragEnd,
                 )
             }
+        }
         }
     }
 }
@@ -280,6 +293,18 @@ private fun SceneCell(
                     drawLine(Color.White, Offset(size.width * f, 0f), Offset(size.width * f, size.height), 2.dp.toPx())
                 }
             }
+            // Seta: insere este corte na timeline, na posição do playhead.
+            Box(
+                Modifier.align(Alignment.TopStart).padding(4.dp).size(28.dp).clip(CircleShape).background(Color(0xA6000000))
+                    .pointerInput(c) {
+                        // onLongPress vazio: segurar não insere ao soltar.
+                        detectTapGestures(onLongPress = {}, onTap = {
+                            vm.insertScene(c)
+                            onClose()
+                        })
+                    },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Lucide.InsertRight, "Inserir na timeline", tint = Color.White, modifier = Modifier.size(16.dp)) }
         }
         // Deslizar o dedo sobre a faixa do tempo/layer ativa a animação daquela fileira (três de cada vez).
         Box(

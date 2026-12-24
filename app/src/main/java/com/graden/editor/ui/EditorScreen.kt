@@ -617,7 +617,7 @@ fun EditorScreen(vm: EditorViewModel) {
                     .border(1.5.dp, Color.White, RoundedCornerShape(10.dp))
             ) { TextTile(cap, Modifier.fillMaxSize()) }
         }
-        dragScene?.let { c ->
+        dragScene?.takeIf { vm.drop == null }?.let { c ->
             val a = vm.assets[c.assetId]
             val w = 120.dp
             val h = 68.dp
@@ -642,7 +642,7 @@ fun EditorScreen(vm: EditorViewModel) {
                 if (a != null) vm.thumbs.get(a, c.srcAt(c.durationUs / 2), vm.proxies[a.id])?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             }
         }
-        dragAsset?.let { a ->
+        dragAsset?.takeIf { vm.drop == null }?.let { a ->
             val w = 120.dp
             val h = 68.dp
             val lift = remember { Animatable(0.6f) }

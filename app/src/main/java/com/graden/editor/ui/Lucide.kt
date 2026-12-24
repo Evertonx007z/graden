@@ -63,6 +63,7 @@ object Lucide {
     val ChevronsLeft by lazy { icon("M11 17 l-5 -5 l5 -5", "M18 17 l-5 -5 l5 -5") }
     val ChevronsRight by lazy { icon("M6 17 l5 -5 l-5 -5", "M13 17 l5 -5 l-5 -5") }
     val Play by lazy { icon("M6 3 L20 12 L6 21 Z", filled = true) }
+    val InsertRight by lazy { icon("M3 12 h13", "m11 7 5 5 -5 5", "M21 5 v14") }
     val Pause by lazy { icon(rect(5f, 4f, 4f, 16f, 1f), rect(15f, 4f, 4f, 16f, 1f), filled = true) }
     val Undo by lazy { icon("M9 14 L4 9 l5 -5", "M4 9 h10.5 a5.5 5.5 0 0 1 5.5 5.5 a5.5 5.5 0 0 1 -5.5 5.5 H11") }
     val Redo by lazy { icon("M15 14 l5 -5 l-5 -5", "M20 9 H9.5 A5.5 5.5 0 0 0 4 14.5 A5.5 5.5 0 0 0 9.5 20 H13") }

@@ -454,7 +454,7 @@ internal fun TrimTimeline(vm: EditorViewModel, modifier: Modifier, onEdge: (Edge
 
             // ---- beats and flags, to cut on.
             for (b in vm.beatList) { val bx = xOf(b.timeUs); if (bx > -2 && bx < size.width + 2) { drawLine(BeatRed.copy(alpha = 0.5f), Offset(bx, g.rulerH - 4 * g.dp), Offset(bx, size.height), 0.8f * g.dp); drawCircle(BeatRed, 2.2f * g.dp, Offset(bx, g.rulerH - 3 * g.dp)) } }
-            for (m in vm.markers) { val bx = xOf(m); if (bx > -2 && bx < size.width + 2) { drawLine(FlagBlue.copy(alpha = 0.5f), Offset(bx, g.rulerH - 8 * g.dp), Offset(bx, size.height), 0.8f * g.dp); drawRect(FlagBlue, Offset(bx, g.rulerH - 8 * g.dp), Size(5 * g.dp, 4 * g.dp)) } }
+            for (m in vm.markers) { val bx = xOf(m); if (bx > -2 && bx < size.width + 2) { drawLine(FlagBlue.copy(alpha = 0.5f), Offset(bx, g.rulerH - 8 * g.dp), Offset(bx, g.rulerH + 4 * g.dp), 0.8f * g.dp); drawRect(FlagBlue, Offset(bx, g.rulerH - 8 * g.dp), Size(5 * g.dp, 4 * g.dp)) } }
 
             // ---- the layers' names, in the corner, out of the clips' way.
             drawRect(Brush.horizontalGradient(listOf(Color(0xFF0C0D11), Color(0xB30C0D11), Color.Transparent), 0f, 34 * g.dp), Offset(0f, g.rulerH), Size(34 * g.dp, size.height - g.rulerH))

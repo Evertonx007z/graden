@@ -1010,6 +1010,28 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 }
             }
 
+            // Mídia ou cena arrastada de fora: o mesmo formato de clip, no lugar onde vai cair.
+            val fresh = vm.dropClip
+            val media = vm.dropMedia
+            val dest = vm.drop
+            if (moving == null && fresh != null && media != null && dest != null) {
+                val la = anims.firstOrNull { it.lane.key == dest.trackId }
+                val lh = la?.height?.value ?: 0f
+                if (la != null && lh > 8 * g.dp) clipRect(top = g.rulerH) {
+                    val w = max(8 * g.dp, (fresh.durationUs / usPerPx).toFloat())
+                    val bx0 = if (vm.isGlued(dest.trackId)) xOf(fresh.startUs) else xOf(dest.startUs)
+                    val bx1 = bx0 + w - 2.5f * g.dp
+                    val by = (la.top.value - sc) + 3 * g.dp
+                    val bh = lh - 6 * g.dp
+                    val video = !media.isAudio
+                    val px = vm.proxies[media.id]
+                    val thumb: ((Long) -> androidx.compose.ui.graphics.ImageBitmap?)? =
+                        if (!compact && video && (media.isImage || px != null)) { us: Long -> vm.thumbs.get(media, us, px) } else null
+                    drawClipBlock(g, paints, path, icons, media, vm.waves.wave(media), video, false, fresh.inUs, fresh.durationUs, bx0, bx1, by, bh, usPerPx, false, fresh.snd, 1f, fresh.speed, null, thumb, fresh.blend, false)
+                    drawRoundRect(Color.White, Offset(bx0, by), Size(bx1 - bx0, bh), CornerRadius(g.corner), style = Stroke(1.5f * g.dp))
+                }
+            }
+
             // The magnet's guide: a fine white line down through the lanes where an edge or the playhead just snapped.
             (listOfNotNull(vm.snapGuideUs) + vm.snapGuideMore).forEach { gu ->
                 val gx = xOf(gu)
@@ -1682,7 +1704,8 @@ internal val FlagBlue = Color(0xFF5B9DFF)
 /** A flag and its number on the ruler, and from it a thin, faint blue line down through every layer. */
 private fun DrawScope.drawFlag(g: Geo, paints: Paints, x: Float, bottom: Float, n: Int) {
     val top = g.rulerH - 12 * g.dp
-    drawLine(FlagBlue.copy(alpha = 0.62f), Offset(x, g.rulerH), Offset(x, bottom), 0.9f * g.dp)
+    // Só até o vão entre a régua e o primeiro clip, para não poluir a timeline.
+    drawLine(FlagBlue.copy(alpha = 0.62f), Offset(x, g.rulerH), Offset(x, g.rulerH + 6 * g.dp), 0.9f * g.dp)
     drawLine(FlagBlue, Offset(x, top), Offset(x, g.rulerH), 1.2f * g.dp)
     val pennant = Path().apply {
         moveTo(x, top); lineTo(x + 8 * g.dp, top); lineTo(x + 5.8f * g.dp, top + 3 * g.dp); lineTo(x + 8 * g.dp, top + 6 * g.dp); lineTo(x, top + 6 * g.dp); close()
