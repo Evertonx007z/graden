@@ -131,7 +131,7 @@ private fun SceneGrid(
     val visible = grid.layoutInfo.visibleItemsInfo.map { it.index }.toSet()
     // Animação das miniaturas: liga/desliga no topo; ligadas, só animam três de cada vez —
     // as da fileira onde o dedo deslizou por último sobre os tempos (começa na cena atual).
-    var animate by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+    var animate by remember { mutableStateOf(false) }
     var animCenter by remember { mutableIntStateOf(current.coerceAtLeast(0)) }
     val labelBounds = remember { mutableStateMapOf<Int, Rect>() }
 
@@ -190,6 +190,7 @@ private fun SceneCell(
     val c = s.clip
     val haptics = LocalHapticFeedback.current
     var origin by remember { mutableStateOf(Offset.Zero) }
+    var labelOrigin by remember { mutableStateOf(Offset.Zero) }
     var scrubFrac by remember { mutableStateOf<Float?>(null) }
     val lastFrame = remember { arrayOfNulls<androidx.compose.ui.graphics.ImageBitmap>(1) }
     val shape = RoundedCornerShape(10.dp)
@@ -278,7 +279,7 @@ private fun SceneCell(
         // Deslizar o dedo sobre a faixa do tempo/layer ativa a animação daquela fileira (três de cada vez).
         Box(
             Modifier.fillMaxWidth().padding(top = 3.dp)
-                .onGloballyPositioned { onLabelBounds(it.boundsInRoot()) }
+                .onGloballyPositioned { labelOrigin = it.positionInRoot(); onLabelBounds(it.boundsInRoot()) }
                 .pointerInput(c.id) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -295,7 +296,7 @@ private fun SceneCell(
                                 if (kotlin.math.abs(dx) > slop) active = true else continue
                             }
                             ch.consume()
-                            onLabelSlide(origin + ch.position)
+                            onLabelSlide(labelOrigin + ch.position)
                         }
                     }
                 }
