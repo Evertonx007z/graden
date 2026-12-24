@@ -320,7 +320,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     // The clip stays under the finger while the timeline moves beneath it.
                     scrolled[0] += us
                     when (dragMode[0]) {
-                        Mode.MOVE -> if (pick.value != Offset.Unspecified) vm.moveDrag(travel[0] + scrolled[0], pickLane[0])
+                        Mode.MOVE -> if (pick.value != Offset.Unspecified) vm.moveDrag(travel[0] + scrolled[0], pickLane[0], vm.playheadUs + ((pick.value.x - vm.timelineW / 2f) / vm.pxPerSec * 1e6f).toLong())
                         Mode.MARQUEE -> if (marqueeA.value != Offset.Unspecified) {
                             // O conteúdo andou, e o ponto onde o retângulo começou anda com ele.
                             marqueeA.value = marqueeA.value - Offset(us / 1e6f * vm.pxPerSec, 0f)
@@ -483,7 +483,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                                 pickLane[0] = laneKeyAt(down.position.y + vm.laneScroll, rows0, 3 * g.dp)
                                 dragMode[0] = Mode.MOVE
                                 pick.value = down.position
-                                vm.moveDrag(0L, pickLane[0])
+                                vm.moveDrag(0L, pickLane[0], vm.playheadUs + ((down.position.x - cx) / vm.pxPerSec * 1e6f).toLong())
                             } else if (marqueeOk) {
                                 mode = Mode.MARQUEE
                                 vm.marqueeStart()
@@ -561,7 +561,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                                     val rows = layoutLanes(size.height.toFloat(), this, vm.tracks, 0, vm.laneScale, vm.timelineCompact)
                                     pickLane[0] = laneKeyAt(ch.position.y + vm.laneScroll, rows, 3 * g.dp)
                                     pick.value = ch.position
-                                    vm.moveDrag(travelUs + scrolled[0], pickLane[0])
+                                    vm.moveDrag(travelUs + scrolled[0], pickLane[0], vm.playheadUs + ((ch.position.x - cx) / vm.pxPerSec * 1e6f).toLong())
                                 }
                                 // Whichever way the finger goes first decides: sideways moves through time, up and down scrolls the lanes.
                                 Mode.NONE -> if (abs(totalY) > viewConfiguration.touchSlop && abs(totalY) > abs(total) && vm.laneScrollMax > 0f) {
@@ -872,6 +872,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                         mq.clip.beatTimes.any { it + groupShift == guideUs })
                     val gx0 = if (mqId == vm.groupPickedId && vm.groupInsertLane == null && ownGuide && guideUs != null)
                         xOf(guideUs) - gw * (guideUs - gs).toFloat() / mq.clip.durationUs
+                    else if (mqId == vm.groupPickedId && pick.value != Offset.Unspecified) pick.value.x - vm.heldGrabFrac * gw
                     else xOf(gs + mq.clip.durationUs / 2) - gw / 2
                     val gx1 = gx0 + gw - 2.5f * g.dp
                     if (gx1 - gx0 >= 2f) {
@@ -994,7 +995,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     // assim dá para mirar o centro num corte. Menor que isso, fica no tamanho real.
                     val w = min(max(8 * g.dp, (pc.durationUs / usPerPx).toFloat()), max(8 * g.dp, bh * 16f / 9f))
                     val centerX = if (d.insertCut) xOf(d.startUs)
-                        else if (vm.isGlued(d.trackId)) finger.x else xOf(d.startUs + pc.durationUs / 2)
+                        else finger.x + (0.5f - vm.heldGrabFrac) * w
                     // Ímã pegou numa ponta (ou batida): o shape encosta na linha branca por essa ponta,
                     // em vez de ficar centrado com um vão até ela. No corte, continua centrado nele.
                     val guideUs = vm.snapGuideUs
@@ -1046,8 +1047,8 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     val bh = lh - 6 * g.dp
                     // Mesmo formato compacto 16:9 do clip segurado, centrado no centro dele.
                     val w = min(max(8 * g.dp, (fresh.durationUs / usPerPx).toFloat()), max(8 * g.dp, bh * 16f / 9f))
-                    val centerX = if (vm.isGlued(dest.trackId)) xOf(fresh.startUs + fresh.durationUs / 2)
-                        else xOf(dest.startUs + fresh.durationUs / 2)
+                    val centerX = (vm.dropFingerUs?.let { xOf(it) } ?: xOf(dest.startUs + fresh.durationUs / 2)) +
+                        (0.5f - vm.heldGrabFrac) * w
                     val guideUs = vm.snapGuideUs
                     val bx0 = if (guideUs != null && guideUs in dest.startUs..(dest.startUs + fresh.durationUs))
                         xOf(guideUs) - w * (guideUs - dest.startUs).toFloat() / fresh.durationUs

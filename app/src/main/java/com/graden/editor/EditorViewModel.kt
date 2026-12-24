@@ -243,6 +243,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var dropMedia by mutableStateOf<MediaAsset?>(null)
         private set
+    /** Onde o dedo pegou o clip segurado (0: início, 1: fim): o shape compacto fica embaixo do dedo. */
+    var heldGrabFrac by mutableFloatStateOf(0.5f)
+        private set
+    /** O tempo sob o dedo ao arrastar de fora, para o shape ficar embaixo dele. */
+    var dropFingerUs by mutableStateOf<Long?>(null)
+        private set
 
     /** Bumped when a dragged clip clicks into a slot (snap, new lane): the UI answers with a light tick. */
     var hapticTick by mutableIntStateOf(0)
@@ -1653,10 +1659,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val start = grabStart(timeUs, a.durationUs)
+        dropFingerUs = timeUs
         dropMedia = a
         dropClip = Clip(-1L, a.id, 0L, a.durationUs).copy(startUs = start)
         drop = if (target == V0 && v0Ripple) slot(target, timeUs, a.durationUs, null) else {
-            val dest = compactSnap(start + a.durationUs / 2, a.durationUs, !a.isAudio, emptySet(), emptyList())
+            heldGrabFrac = if (a.durationUs > 0L) ((timeUs - start).toFloat() / a.durationUs).coerceIn(0f, 1f) else 0.5f
+            val dest = compactSnap(shapeCenterUs(start, a.durationUs, !a.isAudio), a.durationUs, !a.isAudio, emptySet(), emptyList())
             when {
                 dest != null -> slot(target, dest, a.durationUs, null, preSnapped = dest)
                 compactHalfUs(a.durationUs, !a.isAudio) < a.durationUs / 2 -> {
@@ -1773,6 +1781,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         drop = null
         dropClip = null
         dropMedia = null
+        dropFingerUs = null
         lastDropLane = Int.MIN_VALUE
         lastDropSlot = -1L
         lastPushFrom = -1L
@@ -4085,10 +4094,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val start = grabStart(timeUs, clip.durationUs)
+        dropFingerUs = timeUs
         dropMedia = assets[clip.assetId]
         dropClip = clip.copy(startUs = start)
         drop = if (target == V0 && v0Ripple) slot(target, timeUs, clip.durationUs, null) else {
-            val dest = compactSnap(start + clip.durationUs / 2, clip.durationUs, true, setOf(clip.id),
+            heldGrabFrac = if (clip.durationUs > 0L) ((timeUs - start).toFloat() / clip.durationUs).coerceIn(0f, 1f) else 0.5f
+            val dest = compactSnap(shapeCenterUs(start, clip.durationUs, true), clip.durationUs, true, setOf(clip.id),
                 clip.beatTimes.map { it - clip.startUs })
             when {
                 dest != null -> slot(target, dest, clip.durationUs, null, preSnapped = dest)
@@ -6312,6 +6323,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         return (compactW / 2f / pxPerSec * 1e6f).toLong()
     }
 
+    /** O centro do shape compacto como desenhado: embaixo do dedo, na posição relativa em que foi pego. */
+    private fun shapeCenterUs(proposedStartUs: Long, durationUs: Long, video: Boolean): Long {
+        val half = compactHalfUs(durationUs, video)
+        return proposedStartUs + (heldGrabFrac * durationUs).toLong() + ((0.5f - heldGrabFrac) * 2 * half).toLong()
+    }
+
     /**
      * Ímã do shape compacto: quem encosta nas bordas é o shape reduzido centrado no clip, não o clip
      * inteiro — assim ele encosta na linha branca sem pular, e ao soltar o clip encaixa de verdade.
@@ -6369,23 +6386,25 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
      * The picked-up clip has travelled [deltaUs] sideways and the finger is over lane [laneKey]
      * (null: stay on its own lane). Video and audio clips stay on lanes of their own kind.
      */
-    fun moveDrag(deltaUs: Long, laneKey: Int?) {
-        if (groupOrig != null) { groupDrag(deltaUs, laneKey); return }
+    fun moveDrag(deltaUs: Long, laneKey: Int?, fingerUs: Long? = null) {
+        if (groupOrig != null) { groupDrag(deltaUs, laneKey, fingerUs); return }
         val l = moveOrig ?: return
+        if (fingerUs != null && l.clip.durationUs > 0L)
+            heldGrabFrac = ((fingerUs - (l.clip.startUs + deltaUs)).toFloat() / l.clip.durationUs).coerceIn(0f, 1f)
         val video = tracks.first { it.id == l.trackId }.video
         // A caption stays on caption layers: its own, or another one it is dragged over.
         val target = if (l.clip.isCaption) tracks.firstOrNull { it.id == laneKey && it.captions && it.id !in lockedTracks }?.id ?: l.trackId
             else if (laneKey == null) l.trackId else targetLane(video, laneKey, l.clip.id)
         // Centro sobre um corte da faixa: a linha branca acende no corte e soltar insere empurrando.
         val cut = if (target == V0 && v0Ripple) null
-            else cutUnderCenter(target, l.clip.startUs + deltaUs + l.clip.durationUs / 2, setOf(l.clip.id))
+            else cutUnderCenter(target, shapeCenterUs(l.clip.startUs + deltaUs, l.clip.durationUs, video), setOf(l.clip.id))
         if (cut != null) {
             guide(cut)
             if (drop?.insertCut != true || drop?.startUs != cut) hapticTick++
             drop = DropTarget(target, cut, l.clip.durationUs, pushFromUs = cut, pushUs = l.clip.durationUs, insertCut = true)
         } else {
             val want = l.clip.startUs + deltaUs
-            val dest = compactSnap(want + l.clip.durationUs / 2, l.clip.durationUs, video, setOf(l.clip.id),
+            val dest = compactSnap(shapeCenterUs(want, l.clip.durationUs, video), l.clip.durationUs, video, setOf(l.clip.id),
                 l.clip.beatTimes.map { it - l.clip.startUs })
             drop = when {
                 dest != null -> slot(target, dest, l.clip.durationUs, l.clip.id, preSnapped = dest)
@@ -6501,11 +6520,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         lastGroupIndex = groupPlan(0L).v0Index
         return true
     }
-    private fun groupDrag(deltaUs: Long, laneKey: Int? = null) {
+    private fun groupDrag(deltaUs: Long, laneKey: Int? = null, fingerUs: Long? = null) {
         val g = groupOrig ?: return
         // Vertical: os clips do mesmo tipo do segurado trocam de faixa junto com ele, mantendo a
         // distância entre as faixas (dois vídeos sobem juntos); os de outro tipo ficam (vídeo sobe, áudio fica).
         val picked = g.firstOrNull { it.clip.id == groupPickedId }
+        if (picked != null && fingerUs != null && picked.clip.durationUs > 0L)
+            heldGrabFrac = ((fingerUs - (picked.startUs + deltaUs)).toFloat() / picked.clip.durationUs).coerceIn(0f, 1f)
         if (picked != null && laneKey != null) {
             val pickedTrack = tracks.first { it.id == picked.trackId }
             val dest = if (picked.clip.isCaption) tracks.firstOrNull { it.id == laneKey && it.captions && it.id !in lockedTracks }?.id ?: picked.trackId
@@ -6543,7 +6564,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (picked != null && !(v0Ripple && g.any { it.trackId == V0 })) {
             val destLane = groupTargetTracks[picked.clip.id] ?: picked.trackId
             if (destLane >= 0) {
-                val center = picked.startUs + deltaUs + picked.clip.durationUs / 2
+                val center = shapeCenterUs(picked.startUs + deltaUs, picked.clip.durationUs, tracks.first { it.id == picked.trackId }.video)
                 val cut = cutUnderCenter(destLane, center, g.map { it.clip.id }.toSet())
                 if (cut != null) {
                     if (groupInsertCutUs != cut) hapticTick++
@@ -6557,7 +6578,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     // Ímã do shape compacto do clip segurado, como no clip único.
                     val pickedVideo = tracks.first { it.id == picked.trackId }.video
-                    val dest = compactSnap(picked.startUs + deltaUs + picked.clip.durationUs / 2,
+                    val dest = compactSnap(shapeCenterUs(picked.startUs + deltaUs, picked.clip.durationUs, pickedVideo),
                         picked.clip.durationUs, pickedVideo, g.map { it.clip.id }.toSet(),
                         picked.clip.beatTimes.map { it - picked.clip.startUs })
                     if (dest != null) {
