@@ -866,8 +866,11 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                         min(max(8 * g.dp, (mq.clip.durationUs / usPerPx).toFloat()), max(8 * g.dp, dh * 16f / 9f))
                     else (mq.clip.durationUs / usPerPx).toFloat()
                     val guideUs = vm.snapGuideUs
-                    val gx0 = if (mqId == vm.groupPickedId && vm.groupInsertLane == null && guideUs != null &&
-                        guideUs in gs..(gs + mq.clip.durationUs))
+                    // Só ancora se a linha é ponta ou batida do próprio clip segurado; se quem
+                    // encostou foi um companheiro do grupo, o shape fica centrado no destino.
+                    val ownGuide = guideUs != null && (guideUs == gs || guideUs == gs + mq.clip.durationUs ||
+                        mq.clip.beatTimes.any { it + groupShift == guideUs })
+                    val gx0 = if (mqId == vm.groupPickedId && vm.groupInsertLane == null && ownGuide && guideUs != null)
                         xOf(guideUs) - gw * (guideUs - gs).toFloat() / mq.clip.durationUs
                     else xOf(gs + mq.clip.durationUs / 2) - gw / 2
                     val gx1 = gx0 + gw - 2.5f * g.dp

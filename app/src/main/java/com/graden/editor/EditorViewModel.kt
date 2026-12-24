@@ -1655,15 +1655,24 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val start = grabStart(timeUs, a.durationUs)
         dropMedia = a
         dropClip = Clip(-1L, a.id, 0L, a.durationUs).copy(startUs = start)
-        drop = slot(target, if (target == V0 && v0Ripple) timeUs else start, a.durationUs, null)
+        drop = if (target == V0 && v0Ripple) slot(target, timeUs, a.durationUs, null) else {
+            val dest = compactSnap(start + a.durationUs / 2, a.durationUs, !a.isAudio, emptySet(), emptyList())
+            when {
+                dest != null -> slot(target, dest, a.durationUs, null, preSnapped = dest)
+                compactHalfUs(a.durationUs, !a.isAudio) < a.durationUs / 2 -> {
+                    guide(null); slot(target, start, a.durationUs, null, preSnapped = start.coerceAtLeast(0L))
+                }
+                else -> slot(target, start, a.durationUs, null)
+            }
+        }
     }
 
     /** The landing spot on [target] for a clip wanting to start at [wantUs]: snapped, then moved clear of other clips. */
-    private fun slot(target: Int, wantUs: Long, durationUs: Long, exceptClip: Long?): DropTarget {
+    private fun slot(target: Int, wantUs: Long, durationUs: Long, exceptClip: Long?, preSnapped: Long? = null): DropTarget {
         if (target == V0 && v0Ripple) { guide(null); return cut(wantUs, durationUs, exceptClip) }
         val others = (tracks.firstOrNull { it.id == target }?.clips ?: emptyList()).filter { it.id != exceptClip }
         val raw = wantUs.coerceAtLeast(0L)
-        val snapped = snap(raw, durationUs, exceptClip)
+        val snapped = preSnapped ?: snap(raw, durationUs, exceptClip)
         // Tick when entering a different lane or clicking onto a different snap edge.
         val slotId = if (snapped != raw) snapped else -1L
         if (target != lastDropLane) hapticTick++
@@ -4078,7 +4087,17 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val start = grabStart(timeUs, clip.durationUs)
         dropMedia = assets[clip.assetId]
         dropClip = clip.copy(startUs = start)
-        drop = slot(target, if (target == V0 && v0Ripple) timeUs else start, clip.durationUs, null)
+        drop = if (target == V0 && v0Ripple) slot(target, timeUs, clip.durationUs, null) else {
+            val dest = compactSnap(start + clip.durationUs / 2, clip.durationUs, true, setOf(clip.id),
+                clip.beatTimes.map { it - clip.startUs })
+            when {
+                dest != null -> slot(target, dest, clip.durationUs, null, preSnapped = dest)
+                compactHalfUs(clip.durationUs, true) < clip.durationUs / 2 -> {
+                    guide(null); slot(target, start, clip.durationUs, null, preSnapped = start.coerceAtLeast(0L))
+                }
+                else -> slot(target, start, clip.durationUs, null)
+            }
+        }
     }
 
     /** Seta das cenas: insere uma cópia do corte na V0 pela posição do playhead, como o colar. */
@@ -6282,6 +6301,57 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         return best
     }
 
+    /** Metade da largura do shape compacto 16:9 do clip segurado, em µs (metade da duração se ele não encolhe). */
+    private fun compactHalfUs(durationUs: Long, video: Boolean): Long {
+        if (pxPerSec <= 0f) return durationUs / 2
+        val dp = pullPx / 12f
+        val laneHdp = (if (timelineCompact) (if (video) 40f else 32f) else (if (video) 54f else 46f)) * laneScale
+        val compactW = (laneHdp - 6f) * dp * 16f / 9f
+        val realW = durationUs / 1e6f * pxPerSec
+        if (realW <= compactW) return durationUs / 2
+        return (compactW / 2f / pxPerSec * 1e6f).toLong()
+    }
+
+    /**
+     * Ímã do shape compacto: quem encosta nas bordas é o shape reduzido centrado no clip, não o clip
+     * inteiro — assim ele encosta na linha branca sem pular, e ao soltar o clip encaixa de verdade.
+     * Devolve o início de destino já encaixado, ou null se o clip não encolhe ou nada está perto.
+     * [beatOffsets] são as batidas do clip segurado medidas do início dele.
+     */
+    private fun compactSnap(centerUs: Long, durationUs: Long, video: Boolean, excludeIds: Set<Long>, beatOffsets: List<Long>): Long? {
+        if (!snapEnabled || pxPerSec <= 0f) return null
+        val half = compactHalfUs(durationUs, video)
+        if (half >= durationUs / 2) return null
+        val pullUs = (pullPx / pxPerSec * 1e6f).toLong()
+        // Pontos do shape: esquerda, direita e batidas (fração da largura -> deslocamento no clip).
+        val points = ArrayList<Pair<Long, Long>>() // ponto no shape (µs do centro) -> deslocamento no clip
+        points += -half to 0L
+        points += half to durationUs
+        for (b in beatOffsets) points += (centerUs - half + 2 * half * b / durationUs - centerUs) to b
+        var bestDest: Long? = null
+        var bestGuide: Long? = null
+        var bestDist = pullUs
+        fun consider(target: Long) {
+            for ((point, offset) in points) {
+                val d = abs(centerUs + point - target)
+                if (d <= bestDist) { bestDist = d; bestGuide = target; bestDest = target - offset }
+            }
+        }
+        consider(0L)
+        consider(playheadUs)
+        for (t in tracks) for (c in t.clips) if (c.id !in excludeIds) {
+            consider(c.startUs)
+            consider(c.endUs)
+            for (b in c.beatTimes) consider(b)
+        }
+        for (m in markers) consider(m)
+        val dest = bestDest ?: return null
+        if (dest < 0L) return null
+        guide(bestGuide)
+        snapGuideMore = emptyList()
+        return dest
+    }
+
     fun moveStart(clipId: Long): Boolean {
         val l = locate(clipId) ?: return false
         if (l.trackId in lockedTracks) return false
@@ -6313,7 +6383,19 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             guide(cut)
             if (drop?.insertCut != true || drop?.startUs != cut) hapticTick++
             drop = DropTarget(target, cut, l.clip.durationUs, pushFromUs = cut, pushUs = l.clip.durationUs, insertCut = true)
-        } else drop = slot(target, l.clip.startUs + deltaUs, l.clip.durationUs, l.clip.id)
+        } else {
+            val want = l.clip.startUs + deltaUs
+            val dest = compactSnap(want + l.clip.durationUs / 2, l.clip.durationUs, video, setOf(l.clip.id),
+                l.clip.beatTimes.map { it - l.clip.startUs })
+            drop = when {
+                dest != null -> slot(target, dest, l.clip.durationUs, l.clip.id, preSnapped = dest)
+                // Clip encolhido sem ímã no shape: nada de ímã pelas bordas reais, senão o shape pula.
+                compactHalfUs(l.clip.durationUs, video) < l.clip.durationUs / 2 -> {
+                    guide(null); slot(target, want, l.clip.durationUs, l.clip.id, preSnapped = want.coerceAtLeast(0L))
+                }
+                else -> slot(target, want, l.clip.durationUs, l.clip.id)
+            }
+        }
     }
 
     fun moveEnd() {
@@ -6470,7 +6552,18 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     val onLane = g.filter { (groupTargetTracks[it.clip.id] ?: it.trackId) == destLane }
                     groupInsertPushUs = onLane.maxOf { it.clip.endUs } - onLane.minOf { it.startUs }
                     groupShiftUs = cut - picked.startUs
+                    groupDelta = groupShiftUs
                     guide(cut)
+                } else {
+                    // Ímã do shape compacto do clip segurado, como no clip único.
+                    val pickedVideo = tracks.first { it.id == picked.trackId }.video
+                    val dest = compactSnap(picked.startUs + deltaUs + picked.clip.durationUs / 2,
+                        picked.clip.durationUs, pickedVideo, g.map { it.clip.id }.toSet(),
+                        picked.clip.beatTimes.map { it - picked.clip.startUs })
+                    if (dest != null) {
+                        groupShiftUs = dest - picked.startUs
+                        groupDelta = groupShiftUs
+                    }
                 }
             }
         }
