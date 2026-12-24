@@ -15,6 +15,8 @@ data class UiState(
     val locked: Set<Int> = emptySet(),
     /** Timeline markers, in µs. */
     val markers: List<Long> = emptyList(),
+    /** Nomes das bandeiras, pelo tempo de cada uma. */
+    val markerNames: Map<Long, String> = emptyMap(),
 )
 
 /**
@@ -56,6 +58,7 @@ class ProjectStore(private val dir: File) {
             "ui", JSONObject().put("playheadUs", ui.playheadUs).put("pxPerSec", ui.pxPerSec.toDouble()).put("laneScale", ui.laneScale.toDouble())
                 .put("snap", ui.snap).put("muted", ids(ui.muted)).put("hidden", ids(ui.hidden)).put("locked", ids(ui.locked))
                 .put("markers", JSONArray().apply { ui.markers.forEach { put(it) } })
+                .put("markerNames", JSONObject().apply { ui.markerNames.forEach { (us, n) -> put(us.toString(), n) } })
         )
         val tmp = File(file.path + ".tmp")
         tmp.writeText(root.toString())
@@ -229,6 +232,7 @@ class ProjectStore(private val dir: File) {
                 u.optLong("playheadUs"), u.optDouble("pxPerSec", 0.0).toFloat(), u.optDouble("laneScale", 1.0).toFloat(),
                 u.optBoolean("snap", true), ids("muted"), ids("hidden"), ids("locked"),
                 u.optJSONArray("markers")?.let { a -> (0 until a.length()).map { a.getLong(it) }.sorted() } ?: emptyList(),
+                u.optJSONObject("markerNames")?.let { o -> o.keys().asSequence().associate { it.toLong() to o.getString(it) } } ?: emptyMap(),
             )
             val meta = ProjectMeta.fromJson(root.optJSONObject("meta"), ProjectMeta.defaultName(from.lastModified()), from.lastModified())
             val fa = root.optJSONArray("folders")

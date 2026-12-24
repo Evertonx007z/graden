@@ -680,6 +680,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             laneScroll = 0f
             playheadUs = ui.playheadUs
             markers = ui.markers
+            markerNames = ui.markerNames
             apply(loaded.tracks, save = false)
             projectId = id
             if (offlineAssets.isNotEmpty()) tell("${offlineAssets.size} media offline: relink them in the media box")
@@ -2082,6 +2083,16 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun removeMarker(us: Long) { markers = markers - us; save() }
     fun clearMarkers() { markers = emptyList(); save() }
 
+    /** Nomes das bandeiras, pelo tempo de cada uma. */
+    var markerNames by mutableStateOf<Map<Long, String>>(emptyMap())
+        private set
+
+    fun nameMarker(us: Long, name: String) {
+        val clean = name.trim().take(40)
+        markerNames = if (clean.isEmpty()) markerNames - us else markerNames + (us to clean)
+        save()
+    }
+
     fun jumpMarker(forward: Boolean) {
         val t = if (forward) markers.firstOrNull { it > playheadUs + 1000 } else markers.lastOrNull { it < playheadUs - 1000 }
         t?.let { seek(it) }
@@ -2635,7 +2646,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var manualSaveTick by mutableIntStateOf(0)
         private set
 
-    private fun uiState() = UiState(playheadUs, _pxPerSec, _laneScale, _snap, mutedTracks, hiddenTracks, lockedTracks, markers)
+    private fun uiState() = UiState(playheadUs, _pxPerSec, _laneScale, _snap, mutedTracks, hiddenTracks, lockedTracks, markers, markerNames.filterKeys { it in markers })
 
     /** Every edit is written straight away, in the background. */
     private fun save() {

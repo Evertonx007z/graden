@@ -122,20 +122,20 @@ private fun SceneGrid(
     val now = vm.playheadUs
     val current = scenes.indexOfLast { now >= it.clip.startUs && now < it.clip.endUs }
     val grid = rememberLazyGridState(initialFirstVisibleItemIndex = current.coerceAtLeast(0))
-    // Animated thumbnails: one clock for the grid; only the cells on screen use it.
+    // Miniaturas animadas: um relógio de 700 ms, que só roda com a animação ligada.
+    var animate by remember { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
+    LaunchedEffect(animate) {
+        while (animate) {
             kotlinx.coroutines.delay(700)
             tick++
         }
     }
-    val visible = grid.layoutInfo.visibleItemsInfo.map { it.index }.toSet()
-    // Animação das miniaturas: liga/desliga no topo; ligadas, só animam três de cada vez —
-    // as da fileira onde o dedo deslizou por último sobre os tempos (começa na cena atual).
-    var animate by remember { mutableStateOf(false) }
-    var animCenter by remember { mutableIntStateOf(current.coerceAtLeast(0)) }
-    val labelBounds = remember { mutableStateMapOf<Int, Rect>() }
+    // Anima a fileira inteira onde o dedo deslizou por último (começa na da cena atual).
+    var animClip by remember { mutableStateOf(scenes.getOrNull(current.coerceAtLeast(0))?.clip?.id) }
+    val shown = grid.layoutInfo.visibleItemsInfo
+    val animRow = shown.firstOrNull { it.key == animClip }?.row
+    val animating = shown.filter { it.row == animRow }.map { it.index }.toSet()
 
     Column(
         Modifier.fillMaxSize().background(Kit.Sheet)
@@ -147,6 +147,7 @@ private fun SceneGrid(
             KToggle(animate) { animate = it }
             Spacer(Modifier.width(6.dp))
         })
+        MarkerRow(vm, onClose)
         SearchBox(query, "Buscar nome ou tag") { query = it }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(100.dp),
@@ -159,14 +160,11 @@ private fun SceneGrid(
             itemsIndexed(scenes, key = { _, s -> s.clip.id }) { index, s ->
                 SceneCell(
                     vm, s, index,
-                    animate && index in visible && kotlin.math.abs(index - animCenter) <= 1,
+                    animate && index in animating,
                     grid.isScrollInProgress,
-                    tick, current >= 0 && scenes[current].clip.id == s.clip.id,
-                    onLabelBounds = { labelBounds[index] = it },
-                    onLabelSlide = { pos ->
-                        labelBounds.entries.firstOrNull { (_, r) -> pos.x in r.left..r.right && pos.y in (r.top - 24f)..(r.bottom + 24f) }
-                            ?.let { animCenter = it.key }
-                    },
+                    if (index in animating) tick else 0, current >= 0 && scenes[current].clip.id == s.clip.id,
+                    onLabelBounds = {},
+                    onLabelSlide = { animClip = s.clip.id; animate = true },
                     onClose, onDragStart, onDrag, onDragEnd,
                 )
             }
@@ -263,9 +261,13 @@ private fun SceneCell(
             val sf = scrubFrac
             val time = when {
                 s.asset.isImage -> 0L
-                sf != null -> c.srcAt((c.durationUs * sf).toLong())
-                // Animated (three at a time, see SceneGrid): the picture steps through the cut.
-                animated -> c.srcAt(c.durationUs * (15 + 23 * ((tick + index) % 4)) / 100)
+                // 48 posições fixas, como na mídia: os quadros se repetem e ficam no cache.
+                sf != null -> c.srcAt(c.durationUs * (2 * (sf * 48).toInt().coerceIn(0, 47) + 1) / 96)
+                animated -> {
+                    // Um ponto a cada 2 s do corte: no mínimo 4, no máximo 24.
+                    val n = (c.durationUs / 2_000_000L).toInt().coerceIn(4, 24)
+                    c.srcAt(c.durationUs * (2 * ((tick + index) % n) + 1) / (2 * n))
+                }
                 else -> c.srcAt(c.durationUs / 2)
             }
             vm.thumbs.version
@@ -281,7 +283,7 @@ private fun SceneCell(
         }
         // Deslizar o dedo sobre a faixa do tempo/layer ativa a animação daquela fileira (três de cada vez).
         Box(
-            Modifier.fillMaxWidth().padding(top = 3.dp)
+            Modifier.fillMaxWidth().padding(top = 3.dp).heightIn(min = 28.dp)
                 .onGloballyPositioned { labelOrigin = it.positionInRoot(); onLabelBounds(it.boundsInRoot()) }
                 .pointerInput(c.id) {
                     awaitEachGesture {
