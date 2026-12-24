@@ -379,14 +379,18 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
         val room = remember { Animatable(0f) }
         // On V1 and up: a clip dropped into a gap too small for it pushes the clips after the gap along; they slide
         // there while it is held, so it is clear where it will land.
-        val freePush = liveDrop?.takeIf { it.trackId != V0 && it.pushUs > 0L }
+        val freePush = liveDrop?.takeIf { (it.trackId != V0 || it.insertCut) && it.pushUs > 0L }
         val pushLane = remember { mutableStateOf(Int.MIN_VALUE) }
         val pushFrom = remember { mutableStateOf(0L) }
         if (freePush != null) {
             pushLane.value = freePush.trackId
             pushFrom.value = freePush.pushFromUs
+        } else if (vm.groupInsertLane != null) {
+            pushLane.value = vm.groupInsertLane!!
+            pushFrom.value = vm.groupInsertCutUs
         }
-        val pushUs = androidx.compose.animation.core.animateFloatAsState(freePush?.pushUs?.toFloat() ?: 0f, spring(0.8f, 420f), label = "push").value
+        val pushTarget = freePush?.pushUs ?: vm.groupInsertPushUs
+        val pushUs = androidx.compose.animation.core.animateFloatAsState(pushTarget.toFloat(), spring(0.8f, 420f), label = "push").value
         LaunchedEffect(slotKey) {
             room.animateTo(0f, tween(110))
             slot.value = liveDrop?.takeIf { it.trackId == V0 && vm.v0Ripple }
@@ -712,7 +716,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     val clip = laneClips[ci]
                     if (clip.startUs > tR) break
                     val push = if (track.id == V0 && clip.startUs >= gapAt) gapPx
-                    else if (track.id == pushLane.value && clip.id != moving && clip.startUs >= pushFrom.value) (pushUs / usPerPx).toFloat()
+                    else if (track.id == pushLane.value && clip.id != moving && clip.id !in vm.multiSel && clip.startUs >= pushFrom.value) (pushUs / usPerPx).toFloat()
                     else 0f
                     // A text: its words on a coloured bar (caption, lyrics and music, or a text added by hand).
                     val cap = clip.caption
@@ -857,8 +861,12 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 } else {
                     if (ox1 - ox0 >= 2f) drawRoundRect(Color.Black.copy(alpha = 0.45f), Offset(ox0, mt), Size(ox1 - ox0, mh), CornerRadius(g.corner))
                     val gs = (mq.startUs + groupShift).coerceAtLeast(0L)
-                    val gx0 = xOf(gs)
-                    val gx1 = xOf(gs + mq.clip.durationUs) - 2.5f * g.dp
+                    // O clip segurado encolhe para o formato compacto 16:9, centrado no centro dele.
+                    val gw = if (mqId == vm.groupPickedId)
+                        min(max(8 * g.dp, (mq.clip.durationUs / usPerPx).toFloat()), max(8 * g.dp, dh * 16f / 9f))
+                    else (mq.clip.durationUs / usPerPx).toFloat()
+                    val gx0 = xOf(gs + mq.clip.durationUs / 2) - gw / 2
+                    val gx1 = gx0 + gw - 2.5f * g.dp
                     if (gx1 - gx0 >= 2f) {
                         drawRoundRect(Palette.Accent.copy(alpha = 0.30f), Offset(gx0, dt2), Size(gx1 - gx0, dh), CornerRadius(g.corner))
                         drawRoundRect(Color.White, Offset(gx0, dt2), Size(gx1 - gx0, dh), CornerRadius(g.corner), style = Stroke(1.5f * g.dp))
@@ -973,11 +981,15 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 val la = d?.let { dd -> anims.firstOrNull { it.lane.key == dd.trackId } }
                 val lh = la?.height?.value ?: 0f
                 if (d != null && la != null && lh > 8 * g.dp) clipRect(top = g.rulerH) {
-                    val w = max(8 * g.dp, (pc.durationUs / usPerPx).toFloat())
-                    val bx0 = if (vm.isGlued(d.trackId)) finger.x - w / 2 else xOf(d.startUs)
-                    val bx1 = bx0 + w - 2.5f * g.dp
                     val by = (la.top.value - sc) + 3 * g.dp
                     val bh = lh - 6 * g.dp
+                    // Clip muito largo encolhe para um formato compacto 16:9, centrado no centro dele:
+                    // assim dá para mirar o centro num corte. Menor que isso, fica no tamanho real.
+                    val w = min(max(8 * g.dp, (pc.durationUs / usPerPx).toFloat()), max(8 * g.dp, bh * 16f / 9f))
+                    val centerX = if (d.insertCut) xOf(d.startUs)
+                        else if (vm.isGlued(d.trackId)) finger.x else xOf(d.startUs + pc.durationUs / 2)
+                    val bx0 = centerX - w / 2
+                    val bx1 = bx0 + w - 2.5f * g.dp
                     val cap = pc.caption
                     if (cap != null) drawCaptionBlock(g, cap, bx0, bx1, by, bh, false)
                     else {
@@ -1018,11 +1030,14 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 val la = anims.firstOrNull { it.lane.key == dest.trackId }
                 val lh = la?.height?.value ?: 0f
                 if (la != null && lh > 8 * g.dp) clipRect(top = g.rulerH) {
-                    val w = max(8 * g.dp, (fresh.durationUs / usPerPx).toFloat())
-                    val bx0 = if (vm.isGlued(dest.trackId)) xOf(fresh.startUs) else xOf(dest.startUs)
-                    val bx1 = bx0 + w - 2.5f * g.dp
                     val by = (la.top.value - sc) + 3 * g.dp
                     val bh = lh - 6 * g.dp
+                    // Mesmo formato compacto 16:9 do clip segurado, centrado no centro dele.
+                    val w = min(max(8 * g.dp, (fresh.durationUs / usPerPx).toFloat()), max(8 * g.dp, bh * 16f / 9f))
+                    val centerX = if (vm.isGlued(dest.trackId)) xOf(fresh.startUs + fresh.durationUs / 2)
+                        else xOf(dest.startUs + fresh.durationUs / 2)
+                    val bx0 = centerX - w / 2
+                    val bx1 = bx0 + w - 2.5f * g.dp
                     val video = !media.isAudio
                     val px = vm.proxies[media.id]
                     val thumb: ((Long) -> androidx.compose.ui.graphics.ImageBitmap?)? =

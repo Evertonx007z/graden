@@ -139,7 +139,8 @@ internal fun ClipActionBar(vm: EditorViewModel, l: com.graden.editor.EditorViewM
                 }
                 Action(Lucide.Split, "Split", enabled = canCut) { vm.split() }
                 Action(Lucide.Lock, "Lock") { vm.toggleLock(l.trackId) }
-                Action(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
+                // Duplicate saiu daqui: continua na barra de baixo, e libera espaço no pop-up.
+                // Action(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
                 if (!l.clip.isCaption) Action(Lucide.Folder, "Media") { vm.showInMedia(l.clip.id) }
                 Seam()
                 Action(Lucide.Trash, "Delete", ink = Color(0xFFFF7B74)) { vm.deleteSelected() }

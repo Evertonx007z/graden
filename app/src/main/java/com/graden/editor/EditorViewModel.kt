@@ -85,6 +85,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val trackId: Int, val startUs: Long, val durationUs: Long, val index: Int = -1,
         /** On a free lane: clips starting at or after [pushFromUs] move right by [pushUs] to make room. */
         val pushFromUs: Long = 0L, val pushUs: Long = 0L,
+        /** Centro do clip segurado sobre um corte: entra no corte empurrando, em vez de sobrescrever. */
+        val insertCut: Boolean = false,
     )
 
     var assets by mutableStateOf<Map<Int, MediaAsset>>(emptyMap())
@@ -2484,6 +2486,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         copied = found.sortedWith(compareBy({ it.first.startUs }, { it.third }))
             .map { (l, t, _) -> Copied(l.clip, t.id, t.video, t.captions, l.startUs - first) }
         say(if (found.size == 1) "Clip copied" else "${found.size} clips copied")
+    }
+
+    /** Recorta a seleção: copia para a mesma área de transferência e remove; colar é o Paste de sempre. */
+    fun cutSelected() {
+        copySelected()
+        if (copied.isEmpty()) return
+        if (multiSel.isNotEmpty()) deleteMulti() else deleteSelected()
+        say(if (copied.size == 1) "Clip cut" else "${copied.size} clips cut")
     }
 
     /**
@@ -6252,6 +6262,26 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     // ---- picking a clip up and putting it down somewhere else ------------------------
 
     /** Long-press on a clip picks it up. It stays where it is, greyed, until it is dropped. */
+    /**
+     * O corte da faixa [trackId] sob o centro do clip segurado, se houver: dois clips encostados
+     * (fim de um = início do outro, fora os que estão sendo levados) e o centro dentro do alcance do ímã.
+     */
+    private fun cutUnderCenter(trackId: Int, centerUs: Long, excludeIds: Set<Long>): Long? {
+        if (!snapEnabled || pxPerSec <= 0f) return null
+        val lane = tracks.firstOrNull { it.id == trackId } ?: return null
+        val clips = lane.clips.filter { it.id !in excludeIds }.sortedBy { it.startUs }
+        val tol = (pullPx / pxPerSec * 1e6f).toLong()
+        var best: Long? = null
+        var bestDist = tol
+        for (i in 0 until clips.size - 1) {
+            val cut = clips[i].endUs
+            if (cut != clips[i + 1].startUs) continue
+            val d = abs(cut - centerUs)
+            if (d <= bestDist) { bestDist = d; best = cut }
+        }
+        return best
+    }
+
     fun moveStart(clipId: Long): Boolean {
         val l = locate(clipId) ?: return false
         if (l.trackId in lockedTracks) return false
@@ -6276,7 +6306,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // A caption stays on caption layers: its own, or another one it is dragged over.
         val target = if (l.clip.isCaption) tracks.firstOrNull { it.id == laneKey && it.captions && it.id !in lockedTracks }?.id ?: l.trackId
             else if (laneKey == null) l.trackId else targetLane(video, laneKey, l.clip.id)
-        drop = slot(target, l.clip.startUs + deltaUs, l.clip.durationUs, l.clip.id)
+        // Centro sobre um corte da faixa: a linha branca acende no corte e soltar insere empurrando.
+        val cut = if (target == V0 && v0Ripple) null
+            else cutUnderCenter(target, l.clip.startUs + deltaUs + l.clip.durationUs / 2, setOf(l.clip.id))
+        if (cut != null) {
+            guide(cut)
+            if (drop?.insertCut != true || drop?.startUs != cut) hapticTick++
+            drop = DropTarget(target, cut, l.clip.durationUs, pushFromUs = cut, pushUs = l.clip.durationUs, insertCut = true)
+        } else drop = slot(target, l.clip.startUs + deltaUs, l.clip.durationUs, l.clip.id)
     }
 
     fun moveEnd() {
@@ -6292,7 +6329,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (d.trackId == l.trackId && (if (l.trackId == V0 && v0Ripple) d.index == v0.indexOfFirst { it.id == c.id } else d.startUs == c.startUs)) return
         val video = tracks.first { it.id == l.trackId }.video
         var ts = withClip(c.id) { emptyList() }
-        if (d.trackId == V0 && v0Ripple) {
+        if (d.insertCut) {
+            // Entra no corte: abre espaço empurrando (o áudio ligado aos empurrados acompanha).
+            ts = insert(makeRoom(ts, d.trackId, d.startUs, c.durationUs), c, d.trackId, video, d.startUs)
+            if (l.trackId == V0 && v0Ripple) ts = ripple(ts, c.endUs, -c.durationUs)
+        } else if (d.trackId == V0 && v0Ripple) {
             ts = insertV0(ts, c, d.index)
             if (l.trackId != V0) ts = ripple(ts, v0.take(d.index).sumOf { it.durationUs }, c.durationUs)
         } else {
@@ -6320,6 +6361,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Quanto o grupo andaria se fosse solto agora (para desenhar o destino enquanto o dedo arrasta). */
     var groupShiftUs by mutableStateOf(0L)
+    /** Centro do clip segurado sobre um corte: a faixa e o corte onde o grupo entra empurrando (null: não). */
+    var groupInsertLane by mutableStateOf<Int?>(null)
+        private set
+    var groupInsertCutUs by mutableStateOf(0L)
+        private set
+    var groupInsertPushUs by mutableStateOf(0L)
+        private set
         private set
 
     val groupMoving: Boolean get() = groupOrig != null
@@ -6366,6 +6414,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         groupTargetTracks = emptyMap()
         groupDelta = 0L
         groupShiftUs = 0L
+        groupInsertLane = null
+        groupInsertPushUs = 0L
         lastGroupIndex = groupPlan(0L).v0Index
         return true
     }
@@ -6404,6 +6454,26 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val p = groupPlan(delta)
         groupShiftUs = p.shiftUs
         if (p.v0Index != lastGroupIndex) { lastGroupIndex = p.v0Index; hapticTick++ }
+        // Centro do clip segurado sobre um corte da faixa de destino: entra no corte empurrando,
+        // em vez de sobrescrever; o resto do grupo (o áudio ligado) anda o mesmo tanto.
+        groupInsertLane = null
+        groupInsertPushUs = 0L
+        if (picked != null && !(v0Ripple && g.any { it.trackId == V0 })) {
+            val destLane = groupTargetTracks[picked.clip.id] ?: picked.trackId
+            if (destLane >= 0) {
+                val center = picked.startUs + deltaUs + picked.clip.durationUs / 2
+                val cut = cutUnderCenter(destLane, center, g.map { it.clip.id }.toSet())
+                if (cut != null) {
+                    if (groupInsertCutUs != cut) hapticTick++
+                    groupInsertLane = destLane
+                    groupInsertCutUs = cut
+                    val onLane = g.filter { (groupTargetTracks[it.clip.id] ?: it.trackId) == destLane }
+                    groupInsertPushUs = onLane.maxOf { it.clip.endUs } - onLane.minOf { it.startUs }
+                    groupShiftUs = cut - picked.startUs
+                    guide(cut)
+                }
+            }
+        }
     }
 
     /** Puxa o deslocamento do grupo para uma borda próxima, por qualquer ponta (início, fim, batida) de um clipe marcado. */
@@ -6447,15 +6517,22 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val g = groupOrig ?: return
         val plan = groupPlan(groupDelta)
         val targetTracks = groupTargetTracks
+        val insertLane = groupInsertLane
+        val insertCut = groupInsertCutUs
+        val insertPush = groupInsertPushUs
         groupOrig = null
         groupPickedId = null
         groupTargetTracks = emptyMap()
         groupShiftUs = 0L
+        groupInsertLane = null
+        groupInsertPushUs = 0L
         guide(null)
         cutMarksHidden = false
         // 1. Tira os clipes do grupo de onde estão.
         val ids = g.map { it.clip.id }.toSet()
         var ts = tracks.map { t -> if (t.clips.none { it.id in ids }) t else t.copy(clips = t.clips.filter { it.id !in ids }) }
+        // Inserção no corte: abre o espaço uma vez, empurrando (o áudio ligado aos empurrados acompanha).
+        if (insertLane != null) ts = makeRoom(ts, insertLane, insertCut, insertPush)
         // 2. V0 colada: o bloco entra no corte escolhido.
         if (plan.v0Index >= 0) {
             var index = plan.v0Index
@@ -6472,6 +6549,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val dest = if (dest0 < 0) created[dest0] ?: dest0 else dest0
             val beforeIds = ts.map { it.id }.toSet()
             ts = when {
+                insertLane != null -> insert(ts, c, dest, video, to)
                 dest == V0 && v0Ripple && l.trackId != V0 -> insertV0(ts, c, ts.first { it.id == V0 }.clips.count { it.endUs <= to })
                 isGlued(dest) -> insert(pushed(ts, DropTarget(dest, to, c.durationUs, pushFromUs = to, pushUs = c.durationUs), null), c, dest, video, to)
                 else -> overwrite(ts, c, dest, video, to)

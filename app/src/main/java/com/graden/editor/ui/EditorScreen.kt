@@ -2158,6 +2158,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         Tool(Lucide.Trash, "Delete", color = Palette.Danger) { vm.deleteSelected() }
         Tool(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
         Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
+        Tool(Lucide.Scissors, "Cut clip", width = 60.dp) { vm.cutSelected() }
         if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
         return
     }
@@ -2167,6 +2168,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
     Tool(Lucide.Trash, "Delete", color = Palette.Danger) { vm.deleteSelected() }
     Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
+    Tool(Lucide.Scissors, "Cut clip", width = 60.dp) { vm.cutSelected() }
     if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
     if (vm.selectedLinked) Tool(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
     if (kind != Selection.PICTURE) Tool(Lucide.Gauge, "Speed") { vm.openTrim(bySpeed = true) }
