@@ -98,7 +98,7 @@ fun MediaWindow(
     val shown = docked || (vm.mediaBoxOpen && !dragging)
     val p by animateFloatAsState(if (shown) 1f else 0f, spring(dampingRatio = 0.86f, stiffness = 420f), label = "media sheet")
     androidx.compose.runtime.LaunchedEffect(vm.mediaBoxOpen, docked) { if (vm.mediaBoxOpen || docked) vm.loadOtherMedia() }
-    androidx.compose.runtime.LaunchedEffect(vm.mediaBoxOpen) { if (!vm.mediaBoxOpen && !docked) vm.stopSelecting() }
+    androidx.compose.runtime.LaunchedEffect(vm.mediaBoxOpen) { if (!vm.mediaBoxOpen && !docked) { vm.stopSelecting(); vm.mediaReveal = null } }
     // Stay composed during a drag even though invisible: the drag gesture lives in a card of this sheet.
     if (p < 0.004f && !shown && !dragging) return
     // Reversed copies belong to the clips that use them, not to the pool.
@@ -217,10 +217,17 @@ fun MediaWindow(
             RelinkDialogs(vm)
             if (tab != "Text") FolderBar(vm)
             if (tab != "Text" && vm.selecting) SelectionBar(vm, assets.filter { !vm.isBuiltIn(it) })
+            val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+            androidx.compose.runtime.LaunchedEffect(vm.mediaReveal) {
+                val i = assets.indexOfFirst { it.id == vm.mediaReveal }
+                val before = 1 + if (tab == "All" && !vm.mediaList) vm.importQueue.size else 0
+                if (i >= 0) gridState.scrollToItem(before + i)
+            }
             if (tab == "Text") TextSection(vm, onTextDragStart, onDrag, onDragEnd)
             else LazyVerticalGrid(
                 // About three across on a phone; fewer in a narrow docked column, more in a wide one.
                 (if (vm.mediaList) GridCells.Fixed(1) else if (!docked) GridCells.Fixed(3) else GridCells.Adaptive(96.dp)), Modifier.fillMaxSize(),
+                state = gridState,
                 contentPadding = if (docked) PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp) else PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (docked) 5.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(if (docked) 5.dp else 14.dp),
             ) {
@@ -250,13 +257,15 @@ fun MediaWindow(
                     )
                 }
                 items(assets, key = { it.id }) { a ->
-                    androidx.compose.runtime.CompositionLocalProvider(LocalCompact provides (dense && !vm.mediaList)) {
-                        // Selecting: a tap ticks, and holding does not start a drag to the timeline.
-                        val off = vm.selecting
-                        AssetCard(
-                            vm, a, null, if (off) NoStart else onDragStart, if (off) NoDrag else onDrag, if (off) NoEnd else onDragEnd,
-                            list = vm.mediaList, selecting = off && !vm.isBuiltIn(a), checked = a.id in picked, onToggle = { vm.toggleSelected(a.id) },
-                        )
+                    Box(if (vm.mediaReveal == a.id) Modifier.border(3.dp, Kit.Accent, TileShape) else Modifier) {
+                        androidx.compose.runtime.CompositionLocalProvider(LocalCompact provides (dense && !vm.mediaList)) {
+                            // Selecting: a tap ticks, and holding does not start a drag to the timeline.
+                            val off = vm.selecting
+                            AssetCard(
+                                vm, a, null, if (off) NoStart else onDragStart, if (off) NoDrag else onDrag, if (off) NoEnd else onDragEnd,
+                                list = vm.mediaList, selecting = off && !vm.isBuiltIn(a), checked = a.id in picked, onToggle = { vm.toggleSelected(a.id) },
+                            )
+                        }
                     }
                 }
                 if (others.isNotEmpty()) {
@@ -494,6 +503,8 @@ private fun AssetCard(
             ) { Icon(if (a.isImage && !a.isGif) Lucide.Image else Lucide.Film, null, tint = Color.White, modifier = Modifier.size(12.dp)) }
             val canPreview = from == null && !list && !selecting && !a.offline && !a.isAudio && !a.isImage && !vm.isBuiltIn(a)
             if (canPreview) PreviewButton(Modifier.align(Alignment.TopStart).padding(4.dp)) { vm.openPreview(a) }
+            val uses = if (from == null && !selecting && !vm.isBuiltIn(a)) vm.clipsOf(a.id).size else 0
+            if (uses > 0) Tag("×$uses", Modifier.align(Alignment.TopEnd).padding(if (small) 2.dp else 6.dp), small = small)
             val kind = when { a.isRaw -> "RAW"; a.isGif -> "GIF"; a.hdr -> "HDR"; else -> null }
             kind?.let {
                 val c = when (it) { "RAW" -> Color(0xFFFF6B6B); "GIF" -> Color(0xFFB794F6); else -> Color(0xFFFFC857) }
@@ -540,6 +551,10 @@ private fun AssetCard(
                     if (from == null && !vm.isBuiltIn(a)) androidx.compose.material3.DropdownMenuItem(
                         { Text("Move to folder…", color = Kit.Text, fontSize = 15.sp) }, { menu = false; moving = true },
                         leadingIcon = { Icon(Lucide.Folder, null, tint = Kit.Text, modifier = Modifier.size(16.dp)) },
+                    )
+                    if (uses > 0) androidx.compose.material3.DropdownMenuItem(
+                        { Text("Show in timeline", color = Kit.Text, fontSize = 15.sp) }, { menu = false; vm.showInTimeline(a.id) },
+                        leadingIcon = { Icon(Lucide.Film, null, tint = Kit.Text, modifier = Modifier.size(16.dp)) },
                     )
                     if (from != null) androidx.compose.material3.DropdownMenuItem(
                         { Text("Add to this project", color = Kit.Text, fontSize = 15.sp) }, { menu = false; vm.adopt(a) },

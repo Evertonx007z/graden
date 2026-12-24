@@ -3906,6 +3906,43 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun canvasStack(): List<Pair<Track, Clip>> =
         tracks.asReversed().filter { it.pictures && it.id !in hiddenTracks && it.id !in lockedTracks }.mapNotNull { t -> t.clipAt(playheadUs)?.let { t to it } }
 
+    // ---- localizar: da mídia para a timeline e de volta ----
+
+    /** A mídia a destacar quando a tela de mídia abre. */
+    var mediaReveal by mutableStateOf<Int?>(null)
+
+    /** Os clipes da timeline que usam este arquivo (ou a cópia invertida dele). */
+    fun clipsOf(assetId: Int): List<Clip> = tracks.flatMap { it.clips }
+        .filter { it.assetId == assetId || assets[it.assetId]?.reverseOf == assetId }
+        .sortedBy { it.startUs }
+        .distinctBy { it.startUs }
+
+    /** Vai até o próximo uso do arquivo; depois do último, volta ao primeiro. */
+    fun showInTimeline(assetId: Int) {
+        val uses = clipsOf(assetId)
+        if (uses.isEmpty()) return
+        val next = uses.indexOfFirst { it.startUs + it.durationUs / 2 > playheadUs + 1000 }.coerceAtLeast(0)
+        val c = uses[next]
+        mediaBoxOpen = false
+        seek(c.startUs + c.durationUs / 2)
+        selectScene(c.id)
+        tell("Clip ${next + 1} of ${uses.size}")
+    }
+
+    /** Abre a tela de mídia no arquivo deste clipe. */
+    fun showInMedia(clipId: Long) {
+        val clip = locate(clipId)?.clip ?: return
+        var a = assets[clip.assetId] ?: return
+        if (a.isReversed) a = assets[a.reverseOf] ?: return
+        if (isBuiltIn(a)) return
+        pause()
+        stopSelecting()
+        mediaTab = "All"
+        mediaFolder = a.folderId ?: FOLDER_ALL
+        mediaReveal = a.id
+        mediaBoxOpen = true
+    }
+
     fun selectOnCanvas(clipId: Long?) {
         selectedClipId = clipId
     }

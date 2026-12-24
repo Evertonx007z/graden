@@ -140,6 +140,7 @@ internal fun ClipActionBar(vm: EditorViewModel, l: com.graden.editor.EditorViewM
                 Action(Lucide.Split, "Split", enabled = canCut) { vm.split() }
                 Action(Lucide.Lock, "Lock") { vm.toggleLock(l.trackId) }
                 Action(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
+                if (!l.clip.isCaption) Action(Lucide.Folder, "Media") { vm.showInMedia(l.clip.id) }
                 Seam()
                 Action(Lucide.Trash, "Delete", ink = Color(0xFFFF7B74)) { vm.deleteSelected() }
             }
@@ -156,7 +157,7 @@ private val BarRim = Brush.verticalGradient(listOf(Color(0x66FFFFFF), Color(0x1F
 private fun Seam() = Box(Modifier.width(1.dp).height(24.dp).background(Color(0x24FFFFFF)))
 
 @Composable
-private fun Action(icon: ImageVector?, label: String, ink: Color = Color(0xFFF1F2F5), diamond: Int = 0, curve: Boolean = false, enabled: Boolean = true, wide: androidx.compose.ui.unit.Dp = 51.dp, onClick: () -> Unit) {
+private fun Action(icon: ImageVector?, label: String, ink: Color = Color(0xFFF1F2F5), diamond: Int = 0, curve: Boolean = false, enabled: Boolean = true, wide: androidx.compose.ui.unit.Dp = 45.dp, onClick: () -> Unit) {
     val tint = if (enabled) ink else ink.copy(alpha = 0.32f)
     Column(
         Modifier.width(wide).height(42.dp).clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick),
