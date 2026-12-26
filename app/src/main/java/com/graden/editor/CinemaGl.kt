@@ -271,7 +271,7 @@ class CinemaGl(private val context: Context) {
 
     /** The same depth map as numbers, or null. */
     fun depthMap(): LensDepth? {
-        val r = loaded ?: return null
+        val r = loaded as? CinemaRun ?: return null
         return runCatching { val m = r.maps(loadedIndex); LensDepth(m.values, m.width, m.height) }.getOrNull()
     }
 

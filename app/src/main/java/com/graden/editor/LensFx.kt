@@ -119,7 +119,7 @@ object LensKinds {
         )),
         LensKind("whip", "Whip pan", GROUP_CAMERA, "A fast swing of the camera, smeared by motion.", listOf(
             t("at", "Starts at"), f("duration", "Duration", 0.05f, 1.5f, 0.3f, 2, "s"), f("distance", "Distance", 0.2f, 3f, 1.3f, 2, " screens"),
-            f("dir", "Direction", 0f, 360f, 0f, 0, "°"), c("phase", "Swing", listOf("In (arrives)", "Out (leaves)")), f("blur", "Motion blur", 0f, 1f, 0.85f),
+            f("dir", "Direction", 0f, 360f, 0f, 0, "°"), c("phase", "Swing", listOf("In (arrives)", "Out (leaves)", "Out and back"), 2), f("blur", "Motion blur", 0f, 1f, 0.85f),
         )),
         LensKind("dutch", "Dutch angle", GROUP_CAMERA, "Tilts the horizon. Animate Angle for a rolling camera.", listOf(
             f("angle", "Angle", -45f, 45f, 12f, 1, "°"), c("edges", "Edges", EDGES),
@@ -286,8 +286,12 @@ object LensEval {
     private fun whip(e: LensEffect, us: Long, aspect: Float, o: Pose) {
         val at = (e.v("at", us) * 1e6).toLong(); val dur = (max(e.v("duration", us), 0.02f) * 1e6f).toLong()
         val u = ((us - at).toFloat() / dur).coerceIn(0f, 1f)
-        val ease = if (u < 0.5f) 8f * u * u * u * u else 1f - 8f * (1f - u).pow(4)
-        val f = if (e.v("phase", us) < 0.5f) 1f - ease else ease
+        fun swing(x: Float) = if (x < 0.5f) 8f * x * x * x * x else 1f - 8f * (1f - x).pow(4)
+        val f = when (e.v("phase", us).toInt()) {
+            0 -> 1f - swing(u)                                  // arrives: starts away, comes to rest
+            1 -> swing(u)                                       // leaves: starts at rest, ends away
+            else -> swing(if (u < 0.5f) u * 2f else (1f - u) * 2f)   // out and back
+        }
         val a = rad(e.v("dir", us)); val d = e.v("distance", us) * f
         o.dx += cos(a) * d * aspect; o.dy += sin(a) * d
     }
@@ -363,8 +367,8 @@ object LensEval {
             if (!e.on) continue
             val inten = e.v("intensity", us)
             when (e.kind) {
-                "shake" -> { if (e.v("edges", us) < 0.5f) { fitShift += inten * 0.035f * (1f + e.v("spread", us)); fitRoll += inten * e.v("roll", us) * 0.06f } else mirror = true }
-                "handheld" -> { if (e.v("edges", us) < 0.5f) { fitShift += inten * 0.022f * 1.8f; fitRoll += inten * e.v("sway", us) * 0.02f } else mirror = true }
+                "shake" -> { if (e.v("edges", us) < 0.5f) { val sp = e.v("spread", us); fitShift += 0.85f * inten * 0.035f * sqrt(1f + sp * sp); fitRoll += 0.85f * inten * e.v("roll", us) * 0.06f } else mirror = true }
+                "handheld" -> { if (e.v("edges", us) < 0.5f) { fitShift += 0.85f * inten * 0.022f * 1.28f; fitRoll += 0.85f * inten * e.v("sway", us) * 0.02f } else mirror = true }
                 "dutch" -> if (e.v("edges", us) >= 0.5f) mirror = true
                 "whip", "crash", "dolly" -> mirror = true
             }
@@ -397,7 +401,9 @@ object LensEval {
             if (e.kind == "crash") { s.zpx = e.v("cx", us); s.zpy = e.v("cy", us) }
         }
         s.mx = shutterMx / aspect; s.my = shutterMy
-        s.zblur = zl
+        val smear = sqrt(s.mx * s.mx + s.my * s.my)
+        if (smear > 0.4f) { s.mx *= 0.4f / smear; s.my *= 0.4f / smear }
+        s.zblur = zl.coerceIn(-0.35f, 0.35f)
 
         // Lens distortion.
         lens.get("barrel")?.takeIf { it.on }?.let { e -> s.k1 += e.v("amount", us) * 0.9f; s.kFit = e.v("fit", us); s.fishCx = e.v("cx", us); s.fishCy = e.v("cy", us) }
@@ -464,7 +470,7 @@ object LensEval {
             if (bl > 0f) {
                 val la = dollyBgLn(e, us - h); val lb = dollyBgLn(e, us + h)
                 zl += (lb - la) * inv * (1f / 8f) * bl
-                s.zblur = zl; s.zpx = s.dPx; s.zpy = s.dPy
+                s.zblur = zl.coerceIn(-0.35f, 0.35f); s.zpx = s.dPx; s.zpy = s.dPy
             }
         }
         // How many samples the blurs need (more for longer smears; fewer when asked to save work).
