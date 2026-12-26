@@ -853,7 +853,9 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 if (mh <= 2f) continue
                 val ox0 = xOf(mq.startUs)
                 val ox1 = xOf(mq.clip.endUs) - 2.5f * g.dp
-                if ((groupShift == 0L && !laneChanged) || mq.trackId in vm.lockedTracks) {
+                // O clip segurado nunca cai no ramo de origem enquanto está levantado: mesmo parado
+                // no long-press (shift zero), ele desenha a origem apagada e o shape embaixo do dedo.
+                if ((groupShift == 0L && !laneChanged && mqId != vm.groupPickedId) || mq.trackId in vm.lockedTracks) {
                     if (ox1 - ox0 >= 2f) {
                         drawRoundRect(Palette.Accent.copy(alpha = 0.18f), Offset(ox0, mt), Size(ox1 - ox0, mh), CornerRadius(g.corner))
                         drawRoundRect(Palette.Accent, Offset(ox0, mt), Size(ox1 - ox0, mh), CornerRadius(g.corner), style = Stroke(2f * g.dp))
@@ -861,7 +863,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 } else {
                     if (ox1 - ox0 >= 2f) drawRoundRect(Color.Black.copy(alpha = 0.45f), Offset(ox0, mt), Size(ox1 - ox0, mh), CornerRadius(g.corner))
                     val gs = (mq.startUs + groupShift).coerceAtLeast(0L)
-                    // O clip segurado encolhe para o formato compacto 16:9, centrado no centro dele.
+                    // O clip segurado encolhe para o formato compacto 16:9, embaixo do dedo.
                     val gw = if (mqId == vm.groupPickedId)
                         min(max(8 * g.dp, (mq.clip.durationUs / usPerPx).toFloat()), max(8 * g.dp, dh * 16f / 9f))
                     else (mq.clip.durationUs / usPerPx).toFloat()

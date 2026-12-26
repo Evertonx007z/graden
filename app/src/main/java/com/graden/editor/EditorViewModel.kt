@@ -1662,8 +1662,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         dropFingerUs = timeUs
         dropMedia = a
         dropClip = Clip(-1L, a.id, 0L, a.durationUs).copy(startUs = start)
+        heldGrabFrac = if (a.durationUs > 0L) ((timeUs - start).toFloat() / a.durationUs).coerceIn(0f, 1f) else 0.5f
         drop = if (target == V0 && v0Ripple) slot(target, timeUs, a.durationUs, null) else {
-            heldGrabFrac = if (a.durationUs > 0L) ((timeUs - start).toFloat() / a.durationUs).coerceIn(0f, 1f) else 0.5f
             val dest = compactSnap(shapeCenterUs(start, a.durationUs, !a.isAudio), a.durationUs, !a.isAudio, emptySet(), emptyList())
             when {
                 dest != null -> slot(target, dest, a.durationUs, null, preSnapped = dest)
@@ -4097,8 +4097,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         dropFingerUs = timeUs
         dropMedia = assets[clip.assetId]
         dropClip = clip.copy(startUs = start)
+        heldGrabFrac = if (clip.durationUs > 0L) ((timeUs - start).toFloat() / clip.durationUs).coerceIn(0f, 1f) else 0.5f
         drop = if (target == V0 && v0Ripple) slot(target, timeUs, clip.durationUs, null) else {
-            heldGrabFrac = if (clip.durationUs > 0L) ((timeUs - start).toFloat() / clip.durationUs).coerceIn(0f, 1f) else 0.5f
             val dest = compactSnap(shapeCenterUs(start, clip.durationUs, true), clip.durationUs, true, setOf(clip.id),
                 clip.beatTimes.map { it - clip.startUs })
             when {
