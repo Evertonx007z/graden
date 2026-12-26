@@ -55,11 +55,11 @@ import com.graden.editor.Tf
 import kotlin.math.abs
 
 /**
- * Transform: Move (a drag pad plus exact position, scale and rotation) and Pivot (the fixed anchor point
- * the picture scales and turns about). Move goes through the same path as dragging on the preview, so on a
- * clip with keyframes it sets the keyframe at the playhead; the pivot is fixed for the whole clip and
- * moving it compensates position so the picture stays where it is. ✕ takes the visit back, ✓ keeps it as
- * one undo step.
+ * Transform: Move (a drag pad plus exact position, scale and rotation, with keyframe add/remove and jumps),
+ * Pivot (the fixed anchor point the picture scales and turns about) and Curve (the stretch's timing, per
+ * property if picked). Move goes through the same path as dragging on the preview, so on a clip with
+ * keyframes it sets the keyframe at the playhead; the pivot is fixed for the whole clip and moving it
+ * compensates position so the picture stays where it is. ✕ takes the visit back, ✓ keeps it as one undo step.
  */
 @Composable
 internal fun ColumnScope.TransformDock(vm: EditorViewModel) {
@@ -75,13 +75,17 @@ internal fun ColumnScope.TransformDock(vm: EditorViewModel) {
     val note = when {
         locked -> "Layer locked"
         tab == 1 -> "Fixed for the whole clip · the picture stays put"
+        tab == 2 -> "Timing between keyframes, per property if picked"
         !inside -> "Playhead is outside this clip"
         c.keys.isNotEmpty() -> "◆ Sets the keyframe at the playhead"
         else -> "Drag the pad, or set exact values"
     }
     DockHeader("Transform", note, onCancel = { vm.closeTransform(keep = false) }, onDone = { vm.closeTransform(keep = true) }) {
-        val changed = if (tab == 0) tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f
-        else c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
+        val changed = when (tab) {
+            0 -> tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f
+            1 -> c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
+            else -> false
+        }
         if (changed && !locked) Text(
             "Reset", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
@@ -91,14 +95,25 @@ internal fun ColumnScope.TransformDock(vm: EditorViewModel) {
                 }.padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
-    KSegmented(listOf("Move", "Pivot"), tab, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { tab = it }
-    if (tab == 0) MoveTab(vm, c, tf, inside && !locked, Modifier.weight(1f))
-    else PivotTab(vm, c, !locked, Modifier.weight(1f))
+    KSegmented(listOf("Move", "Pivot", "Curve"), tab, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        tab = it
+        if (it == 2) vm.prepareTransformCurve()
+    }
+    when (tab) {
+        0 -> MoveTab(vm, c, tf, inside && !locked, locked, Modifier.weight(1f))
+        1 -> PivotTab(vm, c, !locked, Modifier.weight(1f))
+        else -> CurveTab(vm, c, !locked)
+    }
 }
 
 @Composable
-private fun MoveTab(vm: EditorViewModel, c: Clip, tf: Tf, enabled: Boolean, modifier: Modifier) {
-    Row(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+private fun MoveTab(vm: EditorViewModel, c: Clip, tf: Tf, enabled: Boolean, locked: Boolean, modifier: Modifier) {
+    Column(modifier.fillMaxWidth()) {
+        KeyBar(vm, c, !locked)
+        Row(
+            Modifier.fillMaxWidth().weight(1f).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
         MovePad(tf, enabled, c.id, Modifier.weight(1.05f).fillMaxHeight()) { x, y ->
             vm.editTransform { it.copy(x = x, y = y) }
         }
@@ -126,7 +141,55 @@ private fun MoveTab(vm: EditorViewModel, c: Clip, tf: Tf, enabled: Boolean, modi
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
+        }
     }
+}
+
+/** Keyframes from inside Transform: jump to the one before/after, add or remove the one at the playhead. */
+@Composable
+private fun KeyBar(vm: EditorViewModel, c: Clip, enabled: Boolean) {
+    val here = vm.transformKeyHere()
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BarKey(Lucide.ChevronLeft, "Previous keyframe", 36.dp, enabled = c.keys.isNotEmpty()) { vm.jumpTransformKey(false) }
+        Text(
+            if (here) "◆ Remove keyframe" else "◇ Add keyframe",
+            color = if (here) Palette.Accent else Palette.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.weight(1f).alpha(if (enabled) 1f else 0.45f).clip(CircleShape)
+                .background(if (here) SolidColor(Palette.Accent.copy(alpha = 0.22f)) else Kit.RaisedFill)
+                .border(1.dp, if (here) SolidColor(Palette.Accent) else Kit.Rim, CircleShape)
+                .clickable(enabled = enabled) { vm.toggleTransformKey() }
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+        )
+        BarKey(Lucide.ChevronRight, "Next keyframe", 36.dp, enabled = c.keys.isNotEmpty()) { vm.jumpTransformKey(true) }
+    }
+}
+
+/** The Curve dock inside Transform, or why there is no stretch to shape yet. */
+@Composable
+private fun ColumnScope.CurveTab(vm: EditorViewModel, c: Clip, enabled: Boolean) {
+    if (c.keys.size < 2) {
+        Column(
+            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 24.dp),
+            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                "A curve shapes the stretch between two keyframes. Add one at the playhead, move the playhead, add another, then pick how each property travels between them.",
+                color = Palette.TextDim, fontSize = 12.5.sp, lineHeight = 17.sp, textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "◇ Add keyframe", color = Palette.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.alpha(if (enabled) 1f else 0.45f).clip(CircleShape).background(Kit.RaisedFill)
+                    .border(1.dp, Kit.Rim, CircleShape)
+                    .clickable(enabled = enabled) { vm.toggleTransformKey() }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
+    } else CurveDock(vm, embedded = true)
 }
 
 @Composable

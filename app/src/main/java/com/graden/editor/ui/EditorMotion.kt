@@ -247,8 +247,8 @@ internal enum class Dock { FX, CURVE, TRANSFORM, BLEND, TEXT, BEATS }
 internal val EditorViewModel.dock: Dock?
     get() = when {
         fxTarget != null -> Dock.FX
-        curveKeySrc != null -> Dock.CURVE
         transformClipId != null -> Dock.TRANSFORM
+        curveKeySrc != null -> Dock.CURVE
         blendClipId != null -> Dock.BLEND
         textPanelFor != null -> Dock.TEXT
         beatsClipId != null -> Dock.BEATS

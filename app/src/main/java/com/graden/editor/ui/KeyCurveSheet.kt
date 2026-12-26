@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -59,6 +60,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.graden.editor.CurveProp
 import com.graden.editor.EditorViewModel
 import com.graden.editor.KCurve
 import com.graden.editor.KeyCurves
@@ -75,20 +77,61 @@ private val Warm = Brush.verticalGradient(listOf(Color(0xFF3A2918), Color(0xFF26
  * Everything shows on the picture as it is picked; ✕ puts it all back, ✓ keeps it as one undo step.
  */
 @Composable
-internal fun ColumnScope.CurveDock(vm: EditorViewModel) {
+internal fun ColumnScope.CurveDock(vm: EditorViewModel, embedded: Boolean = false) {
     val seg = vm.curveEditing()
-    LaunchedEffect(vm.curveKeySrc, seg == null) { if (vm.curveKeySrc != null && seg == null) vm.closeCurve() }
+    LaunchedEffect(vm.curveKeySrc, seg == null) { if (!embedded && vm.curveKeySrc != null && seg == null) vm.closeCurve() }
     var last by remember { mutableStateOf(seg) }
     if (seg != null) last = seg
     val (a, _) = last ?: return
     var editing by remember { mutableStateOf(false) }
-    // What the curve was as the point editor opened, for its ✕ and reset.
+    // What the picked property's own curve was as the editor opened (null: it followed the stretch), for ✕ and reset.
     var editStart by remember { mutableStateOf<KCurve?>(null) }
-    val edit = { editStart = a.curve; if (a.curve == null) vm.setCurve(KeyCurves.of(a)); editing = true }
+    var editReset by remember { mutableStateOf<KCurve?>(null) }
+    fun arm(prop: CurveProp, key: com.graden.editor.Key) {
+        editStart = key.curveFor(prop)
+        editReset = key.effectiveCurve(prop) ?: KeyCurves.of(key)
+    }
+    val edit = { arm(vm.curveProp, a); if (editStart == null) vm.setCurve(editReset); editing = true }
     // Another stretch of the same clip, without shutting the sheet: its own preset, its own custom shape.
-    val switch = { direction: Int -> vm.gotoCurveSegment(direction); editStart = vm.curveEditing()?.first?.curve }
-    if (!editing) Presets(vm, a, onEdit = edit, onSwitch = switch)
-    else key(vm.curveKeySrc) { PointEditor(vm, a, editStart, onBack = { editing = false }, onSwitch = switch) }
+    val switch = { direction: Int ->
+        vm.gotoCurveSegment(direction)
+        vm.curveEditing()?.first?.let { arm(vm.curveProp, it) }
+    }
+    val pickProp = { prop: CurveProp ->
+        vm.curveProp = prop
+        arm(prop, a)
+        if (editing && editStart == null) vm.setCurve(editReset)
+    }
+    if (!editing) Presets(vm, a, embedded, onEdit = edit, onSwitch = switch, onProp = pickProp)
+    else key(vm.curveKeySrc, vm.curveProp) {
+        PointEditor(vm, a, editStart, editReset, onBack = { editing = false }, onSwitch = switch, onProp = pickProp)
+    }
+}
+
+/** All, or one property of the stretch: a dot marks a property with a curve of its own. */
+@Composable
+private fun PropertyBar(vm: EditorViewModel, a: com.graden.editor.Key, onProp: (CurveProp) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (prop in CurveProp.entries) {
+            val on = vm.curveProp == prop
+            val own = prop != CurveProp.ALL && a.curveFor(prop) != null
+            Row(
+                Modifier.clip(CircleShape)
+                    .background(if (on) SolidColor(Palette.Accent.copy(alpha = 0.22f)) else Kit.RaisedFill)
+                    .border(1.dp, if (on) SolidColor(Palette.Accent) else Kit.Rim, CircleShape)
+                    .clickable { onProp(prop) }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(prop.label, color = if (on) Palette.Text else Palette.TextDim, fontSize = 12.sp,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                if (own) Box(Modifier.size(5.dp).clip(CircleShape).background(Palette.Accent))
+            }
+        }
+    }
 }
 
 @Composable
@@ -124,19 +167,28 @@ private fun SegmentBar(vm: EditorViewModel, onSwitch: (Int) -> Unit) {
 // ---- the grid -------------------------------------------------------------------------------------------------------
 
 @Composable
-private fun ColumnScope.Presets(vm: EditorViewModel, a: com.graden.editor.Key, onEdit: () -> Unit, onSwitch: (Int) -> Unit) {
-    val cur = a.curve
+private fun ColumnScope.Presets(
+    vm: EditorViewModel, a: com.graden.editor.Key, embedded: Boolean,
+    onEdit: () -> Unit, onSwitch: (Int) -> Unit, onProp: (CurveProp) -> Unit,
+) {
+    val own = a.curveFor(vm.curveProp)
+    val cur = a.effectiveCurve(vm.curveProp)
     val name = cur?.let(KeyCurves::nameOf)
     val tiles = buildList<@Composable () -> Unit> {
-        add { Tile("Original", KeyCurves.of(a.copy(curve = null)), on = cur == null) { if (cur != null) { vm.setCurve(null); vm.previewCurve(fromStart = true) } } }
+        // Original: the property back to the stretch's curve, the stretch back to the keyframe's own ease.
+        add { Tile("Original", KeyCurves.of(a.copy(curve = null)), on = own == null) { if (own != null) { vm.setCurve(null); vm.previewCurve(fromStart = true) } } }
         add { Tile("Custom", null, on = cur != null && (name == null || name == "Bezier")) { onEdit() } }
         KeyCurves.PRESETS.forEach { (n, c) ->
             add { Tile(n, c, on = name == n) { if (name == n) onEdit() else { vm.setCurve(c); vm.previewCurve(fromStart = true) } } }
         }
     }
     val half = (tiles.size + 1) / 2
-    DockHeader("Curve", name ?: if (cur == null) "Original" else "Custom", onCancel = { vm.closeCurve(keep = false) }, onDone = { vm.closeCurve(keep = true) })
+    if (!embedded) DockHeader(
+        "Curve", "${vm.curveProp.label} · ${name ?: if (cur == null) "Original" else "Custom"}",
+        onCancel = { vm.closeCurve(keep = false) }, onDone = { vm.closeCurve(keep = true) },
+    )
     SegmentBar(vm, onSwitch)
+    PropertyBar(vm, a, onProp)
     Column(
         Modifier.fillMaxWidth().weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
@@ -190,14 +242,18 @@ private fun Sliders(ink: Color) {
 // ---- the points -----------------------------------------------------------------------------------------------------
 
 @Composable
-private fun ColumnScope.PointEditor(vm: EditorViewModel, a: com.graden.editor.Key, editStart: KCurve?, onBack: () -> Unit, onSwitch: (Int) -> Unit) {
-    val curve = a.curve ?: KeyCurves.of(a)
-    var bezierMode by remember { mutableStateOf(a.curve?.bezier?.size == 4) }
+private fun ColumnScope.PointEditor(
+    vm: EditorViewModel, a: com.graden.editor.Key, editStart: KCurve?, editReset: KCurve?,
+    onBack: () -> Unit, onSwitch: (Int) -> Unit, onProp: (CurveProp) -> Unit,
+) {
+    val curve = a.effectiveCurve(vm.curveProp) ?: KeyCurves.of(a)
+    var bezierMode by remember { mutableStateOf(curve.bezier?.size == 4) }
     var sel by remember { mutableIntStateOf(-1) }
     if (sel >= curve.pts.size - 1) sel = -1
     val span = vm.curveSpan()
     val at = span?.let { (f, t) -> if (vm.playheadUs in f..t && t > f) (vm.playheadUs - f).toFloat() / (t - f) else null }
     SegmentBar(vm, onSwitch)
+    PropertyBar(vm, a, onProp)
     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         // The same stretch shaped by points, or by two cubic bezier handles as in AbsentMotion.
         KSegmented(listOf("Points", "Bezier"), if (bezierMode) 1 else 0, Modifier.width(152.dp)) { pick ->
@@ -235,7 +291,7 @@ private fun ColumnScope.PointEditor(vm: EditorViewModel, a: com.graden.editor.Ke
     }
     if (bezierMode) BezierGraph(vm, curve, at, Modifier.fillMaxWidth().weight(1f).heightIn(min = 140.dp).padding(horizontal = 16.dp, vertical = 10.dp))
     else Graph(vm, curve, at, sel, { sel = it }, Modifier.fillMaxWidth().weight(1f).heightIn(min = 140.dp).padding(horizontal = 16.dp, vertical = 10.dp))
-    val start = editStart ?: KeyCurves.of(a.copy(curve = null))
+    val start = editReset ?: KeyCurves.of(a.copy(curve = null))
     BottomBar(
         { BarKey(Lucide.X, "Cancel", 40.dp) { vm.setCurve(editStart); onBack() } },
         { BarKey(Lucide.RotateCcw, "Reset", 40.dp, enabled = !curve.near(start)) { vm.setCurve(start); sel = -1 } },

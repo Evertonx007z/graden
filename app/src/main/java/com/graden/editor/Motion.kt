@@ -1,10 +1,16 @@
 package com.graden.editor
 
 import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.pow
+
+/** What a stretch's curve can be picked for: everything together, or one property on its own. */
+enum class CurveProp(val label: String) {
+    ALL("All"), POSITION("Position"), SCALE("Scale"), ROTATION("Rotation"), OPACITY("Opacity")
+}
 
 /**
  * One keyframe of a picture's motion. [srcUs] is a time in the clip's source, so a keyframe stays on the frame it was set
@@ -21,22 +27,65 @@ data class Key(
     val ease: Int = Ease.SMOOTH,
     /** The curve to the next keyframe, picked from a preset or shaped by hand; when null, [ease] is used. */
     val curve: KCurve? = null,
+    /** A property's own curve to the next keyframe, over [curve]: a zoom can ease one way while the slide eases another. */
+    val posCurve: KCurve? = null,
+    val scaleCurve: KCurve? = null,
+    val rotCurve: KCurve? = null,
+    val opacityCurve: KCurve? = null,
 ) {
+    /** The curve picked for [prop] itself; null means it follows [curve] (or [ease]). */
+    fun curveFor(prop: CurveProp): KCurve? = when (prop) {
+        CurveProp.ALL -> curve
+        CurveProp.POSITION -> posCurve
+        CurveProp.SCALE -> scaleCurve
+        CurveProp.ROTATION -> rotCurve
+        CurveProp.OPACITY -> opacityCurve
+    }
+
+    /** The curve [prop] actually travels by: its own, else the stretch's. */
+    fun effectiveCurve(prop: CurveProp): KCurve? = curveFor(prop) ?: curve
+
+    /** This keyframe with [prop]'s curve set; ALL sets the stretch's and clears the properties' own. */
+    fun withCurve(prop: CurveProp, k: KCurve?): Key = when (prop) {
+        CurveProp.ALL -> copy(curve = k, posCurve = null, scaleCurve = null, rotCurve = null, opacityCurve = null)
+        CurveProp.POSITION -> copy(posCurve = k)
+        CurveProp.SCALE -> copy(scaleCurve = k)
+        CurveProp.ROTATION -> copy(rotCurve = k)
+        CurveProp.OPACITY -> copy(opacityCurve = k)
+    }
+
     fun toJson(): JSONArray = JSONArray().put(srcUs).put(x.toDouble()).put(y.toDouble()).put(scale.toDouble()).put(rot.toDouble()).put(opacity.toDouble()).put(ease).apply {
         // A bezier keeps its four handles here (the form a 2026-11-28 build already read); points go as an array.
-        curve?.let { c -> if (c.bezier?.size == 4) c.bezier.forEach { put(it.toDouble()) } else put(c.toJson()) }
+        when {
+            curve?.bezier?.size == 4 -> curve.bezier.forEach { put(it.toDouble()) }
+            curve != null -> put(curve.toJson())
+            posCurve != null || scaleCurve != null || rotCurve != null || opacityCurve != null -> put(JSONObject.NULL)
+        }
+        if (posCurve != null || scaleCurve != null || rotCurve != null || opacityCurve != null) put(JSONObject().apply {
+            posCurve?.let { put("p", it.toJsonValue()) }
+            scaleCurve?.let { put("s", it.toJsonValue()) }
+            rotCurve?.let { put("r", it.toJsonValue()) }
+            opacityCurve?.let { put("o", it.toJsonValue()) }
+        })
     }
     companion object {
-        fun fromJson(a: JSONArray) = Key(
-            a.getLong(0), a.optDouble(1, 0.0).toFloat(), a.optDouble(2, 0.0).toFloat(), a.optDouble(3, 1.0).toFloat(),
-            a.optDouble(4, 0.0).toFloat(), a.optDouble(5, 1.0).toFloat(), a.optInt(6, Ease.SMOOTH),
-            when {
-                a.optJSONArray(7) != null -> KCurve.fromJson(a.getJSONArray(7))
-                // A build of 2026-11-28 kept a bezier's two handles here: redrawn as points.
-                a.length() >= 11 -> KeyCurves.fromBezier(a.getDouble(7).toFloat(), a.getDouble(8).toFloat(), a.getDouble(9).toFloat(), a.getDouble(10).toFloat())
-                else -> null
-            },
-        )
+        fun fromJson(a: JSONArray): Key {
+            val props = (0 until a.length()).firstNotNullOfOrNull { a.optJSONObject(it) }
+            return Key(
+                a.getLong(0), a.optDouble(1, 0.0).toFloat(), a.optDouble(2, 0.0).toFloat(), a.optDouble(3, 1.0).toFloat(),
+                a.optDouble(4, 0.0).toFloat(), a.optDouble(5, 1.0).toFloat(), a.optInt(6, Ease.SMOOTH),
+                when {
+                    a.optJSONArray(7) != null -> KCurve.fromJson(a.getJSONArray(7))
+                    // A build of 2026-11-28 kept a bezier's two handles here: redrawn as points.
+                    a.length() >= 11 && a.opt(7) is Number -> KeyCurves.fromBezier(a.getDouble(7).toFloat(), a.getDouble(8).toFloat(), a.getDouble(9).toFloat(), a.getDouble(10).toFloat())
+                    else -> null
+                },
+                KCurve.fromJsonValue(props?.opt("p")),
+                KCurve.fromJsonValue(props?.opt("s")),
+                KCurve.fromJsonValue(props?.opt("r")),
+                KCurve.fromJsonValue(props?.opt("o")),
+            )
+        }
     }
 }
 
@@ -99,10 +148,21 @@ data class KCurve(val pts: List<Pair<Float, Float>>, /** Cubic bezier handles (x
 
     fun toJson(): JSONArray = JSONArray().apply { pts.forEach { put(it.first.toDouble()).put(it.second.toDouble()) } }
 
+    /** As stored inside a keyframe's property curves: points as an array, a bezier as its handles under "b". */
+    fun toJsonValue(): Any = if (bezier?.size == 4) JSONObject().put("b", JSONArray().apply { bezier.forEach { put(it.toDouble()) } }) else toJson()
+
     companion object {
         fun fromJson(a: JSONArray): KCurve? {
             val p = (0 until a.length() / 2).map { a.getDouble(it * 2).toFloat() to a.getDouble(it * 2 + 1).toFloat() }
             return if (p.size < 2) null else KCurve(p)
+        }
+
+        fun fromJsonValue(v: Any?): KCurve? = when (v) {
+            is JSONArray -> fromJson(v)
+            is JSONObject -> v.optJSONArray("b")?.takeIf { it.length() >= 4 }?.let {
+                KeyCurves.fromBezier(it.getDouble(0).toFloat(), it.getDouble(1).toFloat(), it.getDouble(2).toFloat(), it.getDouble(3).toFloat())
+            }
+            else -> null
         }
     }
 }
@@ -258,9 +318,14 @@ fun Clip.keyAt(src: Long): Key {
     val a = ks[i]
     val b = ks[i + 1]
     val p = (src - a.srcUs).toFloat() / (b.srcUs - a.srcUs).coerceAtLeast(1L)
-    val t = (a.curve?.at(p) ?: Ease.apply(a.ease, p)).coerceIn(0f, 1f)
-    fun l(p: Float, q: Float) = p + (q - p) * t
-    return Key(src, l(a.x, b.x), l(a.y, b.y), l(a.scale, b.scale), l(a.rot, b.rot), l(a.opacity, b.opacity).coerceIn(0f, 1f), a.ease, a.curve)
+    fun tFor(prop: CurveProp) = (a.effectiveCurve(prop)?.at(p) ?: Ease.apply(a.ease, p)).coerceIn(0f, 1f)
+    fun l(p: Float, q: Float, t: Float) = p + (q - p) * t
+    val tp = tFor(CurveProp.POSITION)
+    return Key(
+        src, l(a.x, b.x, tp), l(a.y, b.y, tp), l(a.scale, b.scale, tFor(CurveProp.SCALE)),
+        l(a.rot, b.rot, tFor(CurveProp.ROTATION)), l(a.opacity, b.opacity, tFor(CurveProp.OPACITY)).coerceIn(0f, 1f),
+        a.ease, a.curve, a.posCurve, a.scaleCurve, a.rotCurve, a.opacityCurve,
+    )
 }
 
 /** The keyframe within half a frame of source time [src], if any. */

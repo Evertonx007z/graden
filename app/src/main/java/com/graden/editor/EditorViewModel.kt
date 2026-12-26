@@ -4277,7 +4277,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var curveKeySrc by mutableStateOf<Long?>(null)
         private set
 
-    fun openCurve() { canvasEditEnd(); curveKeySrc = curveSegment()?.first?.srcUs }
+    /** What the Curve sheet is picking a curve for: the whole stretch, or one property of it. */
+    var curveProp by mutableStateOf(CurveProp.ALL)
+
+    fun openCurve() { canvasEditEnd(); curveProp = CurveProp.ALL; curveKeySrc = curveSegment()?.first?.srcUs }
 
     /** Shuts the Curve sheet: [keep] makes what was picked one undo step, else the curve goes back to how it was. */
     fun closeCurve(keep: Boolean = true) {
@@ -4294,10 +4297,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         return if (i < 0 || i >= c.keys.size - 1) null else c.keys[i] to c.keys[i + 1]
     }
 
-    /** Sets the edited stretch's curve (null: back to the keyframe's own); kept, as one undo step, when the sheet is closed with ✓. */
+    /**
+     * Sets the edited stretch's curve for [curveProp] (null: a property back to the stretch's curve, the stretch
+     * back to the keyframe's own ease); kept, as one undo step, when the sheet is closed with ✓.
+     */
     fun setCurve(k: KCurve?) {
         val src = curveKeySrc ?: return
-        editMotion(live = true) { c -> c.copy(keys = c.keys.map { if (it.srcUs == src) it.copy(curve = k) else it }) }
+        editMotion(live = true) { c -> c.copy(keys = c.keys.map { if (it.srcUs == src) it.withCurve(curveProp, k) else it }) }
     }
 
     /** The edited stretch on the timeline, as (start, end) times. */
@@ -4362,6 +4368,48 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun closeTransform(keep: Boolean) {
         if (keep) canvasEditEnd() else canvasBefore?.let { b -> canvasBefore = null; apply(b) }
         transformClipId = null
+        curveKeySrc = null
+        curveProp = CurveProp.ALL
+    }
+
+    /** Whether a keyframe sits at the playhead on the Transform sheet's clip. */
+    fun transformKeyHere(): Boolean {
+        val c = transformClip() ?: return false
+        return playheadUs >= c.startUs && playheadUs < c.endUs && c.keyNear(c.srcAt(playheadUs - c.startUs)) != null
+    }
+
+    /**
+     * Adds a keyframe at the playhead on the Transform sheet's clip, or takes away the one there, as part of the
+     * sheet's visit: no need to shut it and click the clip on the timeline first.
+     */
+    fun toggleTransformKey() {
+        val c = transformClip() ?: return
+        selectedClipId = c.id
+        if (playheadUs < c.startUs || playheadUs >= c.endUs) seek(c.startUs)
+        val here = keyHere()
+        editTransformClip { cl ->
+            if (here == null) cl.withKeyAt(playheadUs - cl.startUs) { it }
+            else {
+                val rest = cl.keys.filter { it.srcUs != here.srcUs }
+                if (rest.isEmpty()) cl.copy(keys = rest, tf = cl.tf.copy(x = here.x, y = here.y, scale = here.scale, rot = here.rot), opacity = here.opacity * cl.opacity)
+                else cl.copy(keys = rest)
+            }
+        }
+        if (curveEditing() == null) curveKeySrc = curveSegment()?.first?.srcUs
+    }
+
+    /** Moves the playhead to the Transform clip's next (or previous) keyframe. */
+    fun jumpTransformKey(forward: Boolean) {
+        val c = transformClip() ?: return
+        selectedClipId = c.id
+        jumpKey(forward)
+    }
+
+    /** Points the Curve tab inside Transform at the stretch under the playhead, keeping the sheet's visit intact. */
+    fun prepareTransformCurve() {
+        val c = transformClip() ?: return
+        selectedClipId = c.id
+        if (curveEditing() == null) curveKeySrc = curveSegment()?.first?.srcUs
     }
 
     /** The clip the sheet works on, as it is now. */
