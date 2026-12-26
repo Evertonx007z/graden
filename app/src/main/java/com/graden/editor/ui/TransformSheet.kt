@@ -1,0 +1,337 @@
+package com.graden.editor.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.graden.editor.Clip
+import com.graden.editor.EditorViewModel
+import com.graden.editor.Tf
+import kotlin.math.abs
+
+/**
+ * Transform: Move (a drag pad plus exact position, scale and rotation) and Pivot (the fixed anchor point
+ * the picture scales and turns about). Move goes through the same path as dragging on the preview, so on a
+ * clip with keyframes it sets the keyframe at the playhead; the pivot is fixed for the whole clip and
+ * moving it compensates position so the picture stays where it is. ✕ takes the visit back, ✓ keeps it as
+ * one undo step.
+ */
+@Composable
+internal fun ColumnScope.TransformDock(vm: EditorViewModel) {
+    val clip = vm.transformClip()
+    LaunchedEffect(vm.transformClipId, clip == null) { if (vm.transformClipId != null && clip == null) vm.closeTransform(keep = true) }
+    var last by remember { mutableStateOf(clip) }
+    if (clip != null) last = clip
+    val c = last ?: return
+    var tab by remember(vm.transformClipId) { mutableIntStateOf(0) }
+    val tf = vm.shownTf(c)
+    val inside = vm.playheadUs >= c.startUs && vm.playheadUs < c.endUs
+    val locked = vm.locate(c.id)?.trackId in vm.lockedTracks
+    val note = when {
+        locked -> "Layer locked"
+        tab == 1 -> "Fixed for the whole clip · the picture stays put"
+        !inside -> "Playhead is outside this clip"
+        c.keys.isNotEmpty() -> "◆ Sets the keyframe at the playhead"
+        else -> "Drag the pad, or set exact values"
+    }
+    DockHeader("Transform", note, onCancel = { vm.closeTransform(keep = false) }, onDone = { vm.closeTransform(keep = true) }) {
+        val changed = if (tab == 0) tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f
+        else c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
+        if (changed && !locked) Text(
+            "Reset", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
+                .clickable {
+                    if (tab == 0) vm.editTransform { it.copy(x = 0f, y = 0f, scale = 1f, rot = 0f) }
+                    else vm.setPivot(0.5f, 0.5f)
+                }.padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+    }
+    KSegmented(listOf("Move", "Pivot"), tab, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { tab = it }
+    if (tab == 0) MoveTab(vm, c, tf, inside && !locked, Modifier.weight(1f))
+    else PivotTab(vm, c, !locked, Modifier.weight(1f))
+}
+
+@Composable
+private fun MoveTab(vm: EditorViewModel, c: Clip, tf: Tf, enabled: Boolean, modifier: Modifier) {
+    Row(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        MovePad(tf, enabled, c.id, Modifier.weight(1.05f).fillMaxHeight()) { x, y ->
+            vm.editTransform { it.copy(x = x, y = y) }
+        }
+        Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+            if (!enabled) Text(
+                "Go to clip", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
+                    .clickable { vm.seek(c.startUs) }.padding(horizontal = 12.dp, vertical = 7.dp),
+            )
+            ValueSlider("X", tf.x * 100f, -100f, 100f, "%+.1f%%", enabled, -300f, 300f) { v ->
+                vm.editTransform { it.copy(x = v / 100f) }
+            }
+            ValueSlider("Y", tf.y * 100f, -100f, 100f, "%+.1f%%", enabled, -300f, 300f) { v ->
+                vm.editTransform { it.copy(y = v / 100f) }
+            }
+            ValueSlider("Scale", tf.scale * 100f, 10f, 300f, "%.0f%%", enabled, 5f, 2000f) { v ->
+                vm.editTransform { it.copy(scale = (v / 100f).coerceIn(0.05f, 20f)) }
+            }
+            ValueSlider("Rotation", tf.rot, -180f, 180f, "%+.0f°", enabled, -720f, 720f) { v ->
+                vm.editTransform { it.copy(rot = v) }
+            }
+            Text(
+                if (c.keys.isNotEmpty()) "Curve still shapes the stretch between keyframes." else "Add a keyframe, then Move writes the next one at the playhead.",
+                color = Palette.TextDim, fontSize = 10.5.sp, lineHeight = 14.sp,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PivotTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Modifier) {
+    Row(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        PivotPad(c.tf, enabled, c.id, Modifier.weight(1.05f).fillMaxHeight()) { x, y -> vm.setPivot(x, y) }
+        Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+            ValueSlider("Pivot X", c.tf.pivotX * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v ->
+                vm.setPivot(v / 100f, c.tf.pivotY)
+            }
+            ValueSlider("Pivot Y", c.tf.pivotY * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v ->
+                vm.setPivot(c.tf.pivotX, v / 100f)
+            }
+            // The nine anchor presets: corners, edges and centre of the whole picture.
+            Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (py in listOf(0f, 0.5f, 1f)) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (px in listOf(0f, 0.5f, 1f)) {
+                        val on = abs(c.tf.pivotX - px) < 0.001f && abs(c.tf.pivotY - py) < 0.001f
+                        Box(
+                            Modifier.weight(1f).height(30.dp).alpha(if (enabled) 1f else 0.38f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (on) Palette.Accent.copy(alpha = 0.22f) else Kit.RaisedFill)
+                                .border(1.dp, if (on) Palette.Accent else Kit.Rim, RoundedCornerShape(9.dp))
+                                .clickable(enabled = enabled) { vm.setPivot(px, py) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(Modifier.size(if (on) 8.dp else 6.dp).clip(CircleShape).background(if (on) Palette.Accent else Palette.TextDim))
+                        }
+                    }
+                }
+            }
+            Text(
+                "Scale and rotation turn about this point, on the preview and in the export.",
+                color = Palette.TextDim, fontSize = 10.5.sp, lineHeight = 14.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+/** The Move drag pad: relative dragging, snapping X/Y to the canvas centre with a tick. */
+@Composable
+private fun MovePad(tf: Tf, enabled: Boolean, clipId: Long, modifier: Modifier, onMove: (Float, Float) -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    val now by rememberUpdatedState(tf)
+    val move by rememberUpdatedState(onMove)
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier.alpha(if (enabled) 1f else 0.45f).clip(shape).background(Color(0xFF101115)).border(1.dp, Kit.Rim, shape)
+            .pointerInput(enabled, clipId) {
+                if (!enabled) return@pointerInput
+                var rawX = 0f
+                var rawY = 0f
+                var snappedX = false
+                var snappedY = false
+                detectDragGestures(
+                    onDragStart = {
+                        rawX = now.x
+                        rawY = now.y
+                        snappedX = rawX == 0f
+                        snappedY = rawY == 0f
+                    },
+                    onDrag = { change, drag ->
+                        change.consume()
+                        rawX += drag.x / size.width * 0.45f
+                        rawY += drag.y / size.height * 0.45f
+                        val sx = abs(rawX) < 0.004f
+                        val sy = abs(rawY) < 0.004f
+                        if ((sx && !snappedX) || (sy && !snappedY)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        snappedX = sx
+                        snappedY = sy
+                        move(if (sx) 0f else rawX, if (sy) 0f else rawY)
+                    },
+                )
+            },
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val grid = Color.White.copy(alpha = 0.07f)
+            for (f in listOf(1f / 3f, 2f / 3f)) {
+                drawLine(grid, Offset(size.width * f, 0f), Offset(size.width * f, size.height), 1.dp.toPx())
+                drawLine(grid, Offset(0f, size.height * f), Offset(size.width, size.height * f), 1.dp.toPx())
+            }
+            drawLine(Palette.Accent.copy(alpha = 0.35f), Offset(size.width / 2f, 0f), Offset(size.width / 2f, size.height), 1.dp.toPx())
+            drawLine(Palette.Accent.copy(alpha = 0.35f), Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), 1.dp.toPx())
+            val at = Offset(
+                (tf.x.coerceIn(-0.5f, 0.5f) + 0.5f) * size.width,
+                (tf.y.coerceIn(-0.5f, 0.5f) + 0.5f) * size.height,
+            )
+            drawCircle(Palette.Accent.copy(alpha = 0.25f), 13.dp.toPx(), at)
+            drawCircle(Palette.Accent, 6.dp.toPx(), at)
+            drawCircle(Color.White, 2.dp.toPx(), at)
+        }
+        Text(
+            if (enabled) "Drag to move" else "Outside the clip",
+            color = Palette.TextDim, fontSize = 10.5.sp,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+    }
+}
+
+/** The Pivot drag pad: relative dragging across the picture, snapping to the nine anchor points. */
+@Composable
+private fun PivotPad(tf: Tf, enabled: Boolean, clipId: Long, modifier: Modifier, onPivot: (Float, Float) -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    val now by rememberUpdatedState(tf)
+    val pivot by rememberUpdatedState(onPivot)
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier.alpha(if (enabled) 1f else 0.45f).clip(shape).background(Color(0xFF101115)).border(1.dp, Kit.Rim, shape)
+            .pointerInput(enabled, clipId) {
+                if (!enabled) return@pointerInput
+                var rawX = 0.5f
+                var rawY = 0.5f
+                var snappedX = false
+                var snappedY = false
+                fun snap(v: Float): Float {
+                    val target = listOf(0f, 0.5f, 1f).minByOrNull { abs(v - it) } ?: v
+                    return if (abs(v - target) < 0.025f) target else v
+                }
+                detectDragGestures(
+                    onDragStart = {
+                        rawX = now.pivotX
+                        rawY = now.pivotY
+                        snappedX = snap(rawX) == rawX
+                        snappedY = snap(rawY) == rawY
+                    },
+                    onDrag = { change, drag ->
+                        change.consume()
+                        rawX = (rawX + drag.x / size.width).coerceIn(-0.05f, 1.05f)
+                        rawY = (rawY + drag.y / size.height).coerceIn(-0.05f, 1.05f)
+                        val x = snap(rawX.coerceIn(0f, 1f))
+                        val y = snap(rawY.coerceIn(0f, 1f))
+                        val sx = x == 0f || x == 0.5f || x == 1f
+                        val sy = y == 0f || y == 0.5f || y == 1f
+                        if ((sx && !snappedX) || (sy && !snappedY)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        snappedX = sx
+                        snappedY = sy
+                        pivot(x, y)
+                    },
+                )
+            },
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val grid = Color.White.copy(alpha = 0.09f)
+            for (f in listOf(0.5f)) {
+                drawLine(grid, Offset(size.width * f, 0f), Offset(size.width * f, size.height), 1.dp.toPx())
+                drawLine(grid, Offset(0f, size.height * f), Offset(size.width, size.height * f), 1.dp.toPx())
+            }
+            for (fx in listOf(0f, 0.5f, 1f)) for (fy in listOf(0f, 0.5f, 1f)) {
+                val p = Offset(
+                    fx * size.width + if (fx == 0f) 7.dp.toPx() else if (fx == 1f) -7.dp.toPx() else 0f,
+                    fy * size.height + if (fy == 0f) 7.dp.toPx() else if (fy == 1f) -7.dp.toPx() else 0f,
+                )
+                drawCircle(Color.White.copy(alpha = 0.28f), 2.5.dp.toPx(), p)
+            }
+            val at = Offset(tf.pivotX * size.width, tf.pivotY * size.height)
+            val arm = 11.dp.toPx()
+            drawCircle(Palette.Accent.copy(alpha = 0.22f), 14.dp.toPx(), at)
+            drawCircle(Palette.Accent, 7.dp.toPx(), at, style = Stroke(1.5.dp.toPx()))
+            drawLine(Palette.Accent, Offset(at.x - arm, at.y), Offset(at.x + arm, at.y), 1.5.dp.toPx())
+            drawLine(Palette.Accent, Offset(at.x, at.y - arm), Offset(at.x, at.y + arm), 1.5.dp.toPx())
+            drawCircle(Color.White, 2.dp.toPx(), at)
+        }
+        Text(
+            "Drag the anchor point",
+            color = Palette.TextDim, fontSize = 10.5.sp,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+    }
+}
+
+/** One exact value: a slider for the common range, tap the number to type a wider one. */
+@Composable
+private fun ValueSlider(
+    label: String,
+    value: Float,
+    min: Float,
+    max: Float,
+    format: String,
+    enabled: Boolean,
+    numericMin: Float,
+    numericMax: Float,
+    onChange: (Float) -> Unit,
+) {
+    var typing by remember(label) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().height(42.dp).alpha(if (enabled) 1f else 0.45f)) {
+        Row(Modifier.fillMaxWidth().height(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = Palette.Text, fontSize = 12.sp, modifier = Modifier.width(58.dp))
+            Spacer(Modifier.weight(1f))
+            Text(
+                format.format(value), color = Palette.Accent, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                textAlign = TextAlign.End,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = enabled) { typing = true }
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+        Slider(
+            value = value.coerceIn(min, max),
+            onValueChange = { if (enabled) onChange(it) },
+            valueRange = min..max,
+            enabled = enabled,
+            colors = SliderDefaults.colors(thumbColor = Palette.Accent, activeTrackColor = Palette.Accent, inactiveTrackColor = Palette.Line),
+            modifier = Modifier.fillMaxWidth().height(24.dp),
+        )
+    }
+    if (typing) NumberEntry(label, value, numericMin, numericMax, { typing = false }) { onChange(it) }
+}

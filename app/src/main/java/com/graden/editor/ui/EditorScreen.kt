@@ -111,6 +111,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
+import com.graden.editor.CanvasGeoMath
 import com.graden.editor.DeviceProfiler
 import com.graden.editor.EditorViewModel
 import com.graden.editor.opacityAt
@@ -136,7 +137,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.zIndex
 import com.graden.editor.Look
 import com.graden.editor.ProjectMeta
+import com.graden.editor.Tf
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -1078,8 +1082,9 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
                     scaleX = sc * tf.scale * (if (tf.flipH) -1f else 1f)
                     scaleY = sc * tf.scale * (if (tf.flipV) -1f else 1f)
                     rotationZ = tf.rot
-                    translationX = tf.x * size.width
-                    translationY = tf.y * size.height
+                    val tr = pivotTranslation(tf, aspect, vm.meta.scaling == "Fill", size.width.toFloat(), size.height.toFloat(), scaleX, scaleY, rotationZ)
+                    translationX = tr.x
+                    translationY = tr.y
                     if (tf.cropped) {
                         clip = true
                         shape = CropShape(aspect, vm.meta.scaling == "Fill", tf)
@@ -1343,6 +1348,21 @@ private fun zoomOf(c: com.graden.editor.Clip?, centre: Float): Float {
     return kotlin.math.abs(s * centre)
 }
 
+/**
+ * The graphics-layer translation that places [tf]'s pivot at x/y from the canvas centre while the layer
+ * itself still scales and turns about its own centre: the pivot offset, scaled and turned, comes back off.
+ */
+private fun pivotTranslation(tf: Tf, pictureAspect: Float, fill: Boolean, width: Float, height: Float, scaleX: Float, scaleY: Float, rot: Float): Offset {
+    val (dx, dy) = CanvasGeoMath.pivotOffset(width, height, pictureAspect, fill, tf)
+    val r = Math.toRadians(rot.toDouble())
+    val sx = dx * scaleX
+    val sy = dy * scaleY
+    return Offset(
+        tf.x * width - (sx * cos(r) - sy * sin(r)).toFloat(),
+        tf.y * height - (sx * sin(r) + sy * cos(r)).toFloat(),
+    )
+}
+
 /** How much of the canvas width a picture of [aspect] fills before it is scaled, fit or fill. */
 private fun shownFracOf(aspect: Float, canvasAspect: Float, fill: Boolean): Float =
     if ((aspect > canvasAspect) == fill) aspect / canvasAspect else 1f
@@ -1387,11 +1407,13 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                         val s = centreK * tf.scale
                         val mx = if (tf.flipH) -1f else 1f
                         val my = if (tf.flipV) -1f else 1f
-                        scaleX = s * mx
-                        scaleY = s * my
-                        translationX = tf.x * size.width
-                        translationY = tf.y * size.height
-                        rotationZ = tf.rot
+                        // A transition/animation look scales and turns the picture too, about the same pivot.
+                        scaleX = (look?.sx ?: 1f) * s * mx
+                        scaleY = (look?.sy ?: 1f) * s * my
+                        rotationZ = tf.rot + (look?.rot ?: 0f)
+                        val tr = pivotTranslation(tf, pictureAspect, vm.meta.scaling == "Fill", size.width.toFloat(), size.height.toFloat(), scaleX, scaleY, rotationZ)
+                        translationX = tr.x + (look?.tx ?: 0f) * size.width
+                        translationY = tr.y + (look?.ty ?: 0f) * size.height
                         if (cropShown) {
                             clip = true
                             shape = CropShape(pictureAspect, vm.meta.scaling == "Fill", tf)
@@ -1415,11 +1437,6 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                         }
                         else {
                             alpha = (look.alpha * opacity).coerceIn(0.004f, 1f)
-                            translationX += look.tx * size.width
-                            translationY += look.ty * size.height
-                            scaleX = look.sx * s * mx
-                            scaleY = look.sy * s * my
-                            rotationZ = tf.rot + look.rot
                             if (look.clipped) {
                                 clip = true
                                 shape = LookShape(look)
@@ -1457,9 +1474,10 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                     val s = centre * restTf.scale
                     scaleX = s * (if (restTf.flipH) -1f else 1f)
                     scaleY = s * (if (restTf.flipV) -1f else 1f)
-                    translationX = restTf.x * size.width
-                    translationY = restTf.y * size.height
                     rotationZ = restTf.rot
+                    val tr = pivotTranslation(restTf, restAspect, vm.meta.scaling == "Fill", size.width.toFloat(), size.height.toFloat(), scaleX, scaleY, rotationZ)
+                    translationX = tr.x
+                    translationY = tr.y
                     if (restTf.cropped) {
                         clip = true
                         shape = CropShape(restAspect, vm.meta.scaling == "Fill", restTf)
@@ -2172,6 +2190,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
     if (vm.selectedLinked) Tool(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
     if (kind != Selection.PICTURE) Tool(Lucide.Gauge, "Speed") { vm.openTrim(bySpeed = true) }
+    if (picture) Tool(Lucide.Move, "Transform", width = 64.dp) { vm.openTransform() }
     if (picture) Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
     if (picture) {
         Tool(Lucide.Palette, "Color", tinted = true) { vm.openColor() }

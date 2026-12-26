@@ -242,12 +242,13 @@ internal fun PreviewOnStage(stage: PreviewStage, page: Page, canvasAspect: Float
 
 // ---- the dock --------------------------------------------------------------------------------------------------------
 
-internal enum class Dock { FX, CURVE, BLEND, TEXT, BEATS }
+internal enum class Dock { FX, CURVE, TRANSFORM, BLEND, TEXT, BEATS }
 
 internal val EditorViewModel.dock: Dock?
     get() = when {
         fxTarget != null -> Dock.FX
         curveKeySrc != null -> Dock.CURVE
+        transformClipId != null -> Dock.TRANSFORM
         blendClipId != null -> Dock.BLEND
         textPanelFor != null -> Dock.TEXT
         beatsClipId != null -> Dock.BEATS
@@ -258,6 +259,7 @@ internal val EditorViewModel.dock: Dock?
 internal fun EditorViewModel.closeDock() {
     if (fxTarget != null) closeFx()
     if (curveKeySrc != null) closeCurve(keep = true)
+    if (transformClipId != null) closeTransform(keep = true)
     if (blendClipId != null) closeBlend(keep = true)
     if (textPanelFor != null) textPanelFor = null
     if (beatsClipId != null) closeBeats()
@@ -391,6 +393,7 @@ internal fun DockPanel(vm: EditorViewModel, dock: DockState, from: Edge, modifie
         when (kind) {
             Dock.FX -> FxDock(vm)
             Dock.CURVE -> CurveDock(vm)
+            Dock.TRANSFORM -> TransformDock(vm)
             Dock.BLEND -> BlendDock(vm)
             Dock.TEXT -> TextDock(vm)
             Dock.BEATS -> BeatsDock(vm)

@@ -155,6 +155,10 @@ object Lucide {
     val RotateCcw by lazy { icon("M3 12 a9 9 0 1 0 9 -9 a9.75 9.75 0 0 0 -6.74 2.74 L3 8", "M3 3 v5 h5") }
     /** Two overlapping circles: blend modes. */
     val Blend by lazy { icon("M9 4 a6 6 0 1 0 0 12 a6 6 0 1 0 0 -12", "M15 8 a6 6 0 1 0 0 12 a6 6 0 1 0 0 -12") }
+    /** Move: arrows out from the centre, for the Transform sheet. */
+    val Move by lazy {
+        icon("M12 2 v20", "M2 12 h20", "M8 6 l4 -4 4 4", "M8 18 l4 4 4 -4", "M6 8 l-4 4 4 4", "M18 8 l4 4 -4 4")
+    }
     val Copy by lazy { icon(rect(8f, 8f, 14f, 14f, 2f), "M4 16 a2 2 0 0 1 -2 -2 V4 a2 2 0 0 1 2 -2 h10 a2 2 0 0 1 2 2") }
     val ClipboardPaste by lazy {
         icon(

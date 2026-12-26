@@ -35,11 +35,11 @@ object CaptionRender {
             if (a.isAudio) continue
             val aspect = if (a.width > 0 && a.height > 0) a.width.toFloat() / a.height else 16f / 9f
             val (bw, bh) = CanvasGeoMath.base(cw, ch, aspect, fill)
-            val tf = c.tf
+            val tf = c.tfAt(us - c.startUs)
             val fw = bw * tf.scale; val fh = bh * tf.scale
             val w = fw * (1 - tf.cropL - tf.cropR); val h = fh * (1 - tf.cropT - tf.cropB)
-            val x = cw / 2 + tf.x * cw + fw * (tf.cropL - tf.cropR) / 2
-            val y = ch / 2 + tf.y * ch + fh * (tf.cropT - tf.cropB) / 2
+            val x = cw / 2 + tf.x * cw + fw * ((tf.cropL - tf.cropR) / 2 - (tf.pivotX - 0.5f))
+            val y = ch / 2 + tf.y * ch + fh * ((tf.cropT - tf.cropB) / 2 - (tf.pivotY - 0.5f))
             val r = RectF(x - w / 2, y - h / 2, x + w / 2, y + h / 2)
             if (r.intersect(0f, 0f, cw, ch) && r.width() > 8 && r.height() > 8) return r
         }

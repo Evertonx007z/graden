@@ -1009,15 +1009,18 @@ class Compositor(private val context: Context, private val project: ExportProjec
         val cine = project.cinema[p.clip.id]?.takeIf { !a.isImage }
         val src = if (cine == null) raw else copies[p.clip.id]?.let { c -> cinemaGl.render(raw, c[2], c[3], true, cine, srcAt(p, us), true, 0) } ?: raw
 
-        // Local (canvas) point q to canvas: c + t + R·S·(q - c).
+        // Local (canvas) point q to canvas: c + t + R·S·(q - pivot).
         val cx = cw / 2f
         val cy = ch / 2f
+        val (pivotDx, pivotDy) = CanvasGeoMath.pivotOffset(cw, ch, aspect, fillMode, tf)
+        val pivotX = cx + pivotDx
+        val pivotY = cy + pivotDy
         val cr = cos(rot).toFloat()
         val sr = sin(rot).toFloat()
         val m = floatArrayOf(
             cr * sx, sr * sx, 0f,
             -sr * sy, cr * sy, 0f,
-            cx + tx - (cr * sx * cx - sr * sy * cy), cy + ty - (sr * sx * cx + cr * sy * cy), 1f,
+            cx + tx - (cr * sx * pivotX - sr * sy * pivotY), cy + ty - (sr * sx * pivotX + cr * sy * pivotY), 1f,
         )
         GLES20.glViewport(canvas[0], outH - canvas[1] - canvas[3], canvas[2], canvas[3])
         // Atalho: clipe sem efeito nenhum é só desenhado, sem o shader de cor

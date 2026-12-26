@@ -60,9 +60,11 @@ data class MediaAsset(
 }
 
 /**
- * A picture's place on the canvas. With all defaults it fits the canvas, centred. [x] and [y] move
- * its centre by fractions of the canvas width and height; [scale] is relative to fitting; [rot] is
- * in degrees. The crop values are fractions of the picture cut off each side.
+ * A picture's place on the canvas. With all defaults it fits the canvas, centred. [x] and [y] place
+ * its pivot by fractions of the canvas width and height from the canvas centre; [scale] is relative
+ * to fitting; [rot] is in degrees. The crop values are fractions of the picture cut off each side.
+ * [pivotX] and [pivotY] are the fixed anchor point across the whole picture, before crop: 0.5, 0.5
+ * is its centre, as every clip was placed before the pivot could be moved.
  */
 data class Tf(
     val x: Float = 0f,
@@ -76,6 +78,9 @@ data class Tf(
     /** Mirrored left-to-right / top-to-bottom. */
     val flipH: Boolean = false,
     val flipV: Boolean = false,
+    /** The fixed anchor point for scaling and turning, across the whole picture (0..1). */
+    val pivotX: Float = 0.5f,
+    val pivotY: Float = 0.5f,
 ) {
     val isIdentity: Boolean get() = this == Tf()
     val cropped: Boolean get() = cropL > 0f || cropT > 0f || cropR > 0f || cropB > 0f

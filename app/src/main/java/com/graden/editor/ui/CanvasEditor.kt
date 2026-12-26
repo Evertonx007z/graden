@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.view.HapticFeedbackConstants
+import com.graden.editor.CanvasGeoMath
 import com.graden.editor.Clip
 import com.graden.editor.EditorViewModel
 import com.graden.editor.Tf
@@ -59,7 +60,7 @@ import kotlin.math.sin
 /**
  * Geometry shared by the preview and the canvas gestures. A clip's picture first sits in its base
  * rectangle (fitted to, or covering, the canvas, centred), then is cropped, then scaled and turned
- * about the canvas centre and moved by its [Tf].
+ * about its fixed pivot; [Tf.x] and [Tf.y] place that pivot from the canvas centre.
  */
 object CanvasGeo {
     fun base(w: Float, h: Float, pictureAspect: Float, fill: Boolean): Rect {
@@ -75,20 +76,26 @@ object CanvasGeo {
         base.right - tf.cropR * base.width, base.bottom - tf.cropB * base.height,
     )
 
+    /** Where [tf]'s pivot sits from the picture's centre, in canvas pixels. */
+    fun pivotOffset(w: Float, h: Float, pictureAspect: Float, fill: Boolean, tf: Tf): Offset {
+        val (dx, dy) = CanvasGeoMath.pivotOffset(w, h, pictureAspect, fill, tf)
+        return Offset(dx, dy)
+    }
+
     /** A point of the untransformed canvas to where it is shown. */
-    fun toScreen(q: Offset, w: Float, h: Float, tf: Tf, scale: Float): Offset {
+    fun toScreen(q: Offset, w: Float, h: Float, tf: Tf, scale: Float, pivot: Offset = Offset.Zero): Offset {
         val c = Offset(w / 2f, h / 2f)
         val r = Math.toRadians(tf.rot.toDouble())
-        val d = (q - c) * scale
+        val d = (q - c - pivot) * scale
         return c + Offset((d.x * cos(r) - d.y * sin(r)).toFloat(), (d.x * sin(r) + d.y * cos(r)).toFloat()) + Offset(tf.x * w, tf.y * h)
     }
 
     /** The inverse of [toScreen]. */
-    fun toLocal(p: Offset, w: Float, h: Float, tf: Tf, scale: Float): Offset {
+    fun toLocal(p: Offset, w: Float, h: Float, tf: Tf, scale: Float, pivot: Offset = Offset.Zero): Offset {
         val c = Offset(w / 2f, h / 2f)
         val r = Math.toRadians(-tf.rot.toDouble())
         val d = p - c - Offset(tf.x * w, tf.y * h)
-        return c + Offset((d.x * cos(r) - d.y * sin(r)).toFloat(), (d.x * sin(r) + d.y * cos(r)).toFloat()) / scale
+        return c + pivot + Offset((d.x * cos(r) - d.y * sin(r)).toFloat(), (d.x * sin(r) + d.y * cos(r)).toFloat()) / scale
     }
 }
 
@@ -170,8 +177,10 @@ fun BoxScope.CanvasOverlay(vm: EditorViewModel) {
                     return@awaitEachGesture
                 }
                 fun contains(c: Clip, p: Offset): Boolean {
-                    val local = CanvasGeo.toLocal(p, w, h, vm.shownTf(c), scaleOf(c))
-                    return CanvasGeo.crop(CanvasGeo.base(w, h, aspectOf(c), fill), vm.shownTf(c)).contains(local)
+                    val tf = vm.shownTf(c)
+                    val pivot = CanvasGeo.pivotOffset(w, h, aspectOf(c), fill, tf)
+                    val local = CanvasGeo.toLocal(p, w, h, tf, scaleOf(c), pivot)
+                    return CanvasGeo.crop(CanvasGeo.base(w, h, aspectOf(c), fill), tf).contains(local)
                 }
                 val under = vm.canvasStack().firstOrNull { contains(it.second, down.position) }?.second
                 // The selected picture takes a drag or pinch that starts on it or on empty canvas (a pinch on a small layer
@@ -217,15 +226,18 @@ fun BoxScope.CanvasOverlay(vm: EditorViewModel) {
                     val square = (rawRot / 90f).roundToInt() * 90f
                     val snapR = abs(rawRot - square) < 4f
                     val rot = if (snapR) square else rawRot
-                    val scale = (vm.shownTf(cur).scale * zoom).coerceIn(0.05f, 20f)
-                    // Snapping goes by what is visible: the cropped part, which may not be the middle of the picture.
+                    val curTf = vm.shownTf(cur)
+                    val scale = (curTf.scale * zoom).coerceIn(0.05f, 20f)
+                    // Snapping goes by what is visible: the cropped part, measured from the pivot it turns about.
                     val ss = scale * vm.centreScaleOf(cur)
                     val base = CanvasGeo.base(w, h, aspectOf(cur), fill)
-                    val kept = CanvasGeo.crop(base, vm.shownTf(cur))
-                    val d = kept.center - base.center
+                    val kept = CanvasGeo.crop(base, curTf)
+                    val d = kept.center - base.center - CanvasGeo.pivotOffset(w, h, aspectOf(cur), fill, curTf)
                     val r = Math.toRadians(rot.toDouble())
-                    val offX = ((d.x * cos(r) - d.y * sin(r)) * ss).toFloat()
-                    val offY = ((d.x * sin(r) + d.y * cos(r)) * ss).toFloat()
+                    val mx = if (curTf.flipH) -1f else 1f
+                    val my = if (curTf.flipV) -1f else 1f
+                    val offX = ((d.x * mx * cos(r) - d.y * my * sin(r)) * ss).toFloat()
+                    val offY = ((d.x * mx * sin(r) + d.y * my * cos(r)) * ss).toFloat()
                     // Half the visible size on screen, for snapping edges to the canvas edges when square to it.
                     val sideways = ((rot / 90f).roundToInt() % 2 + 2) % 2 == 1
                     val upright = snapR
@@ -263,7 +275,7 @@ fun BoxScope.CanvasOverlay(vm: EditorViewModel) {
                     snappedRot = snapR
                     guideX = gx
                     guideY = gy
-                    vm.setTf(cur.id, vm.shownTf(cur).copy(x = (nx - offX) / w, y = (ny - offY) / h, scale = scale, rot = rot))
+                    vm.setTf(cur.id, curTf.copy(x = (nx - offX) / w, y = (ny - offY) / h, scale = scale, rot = rot))
                     ev.changes.forEach { it.consume() }
                 }
                 guideX = Float.NaN
@@ -299,12 +311,14 @@ fun BoxScope.CanvasOverlay(vm: EditorViewModel) {
                 }
             }
             val c = sel ?: return@Canvas
+            val tf = vm.shownTf(c)
             val s = scaleOf(c)
-            val r = CanvasGeo.crop(CanvasGeo.base(w, h, aspectOf(c), fill), vm.shownTf(c))
+            val r = CanvasGeo.crop(CanvasGeo.base(w, h, aspectOf(c), fill), tf)
+            val pivot = Offset(w / 2f, h / 2f) + CanvasGeo.pivotOffset(w, h, aspectOf(c), fill, tf)
             withTransform({
-                translate(vm.shownTf(c).x * w, vm.shownTf(c).y * h)
-                rotate(vm.shownTf(c).rot, Offset(w / 2, h / 2))
-                scale(s, s, Offset(w / 2, h / 2))
+                translate(tf.x * w - (pivot.x - w / 2f), tf.y * h - (pivot.y - h / 2f))
+                rotate(tf.rot, pivot)
+                scale(s, s, pivot)
             }) {
                 val line = 1.5.dp.toPx() / s
                 drawRect(Color.Black.copy(alpha = 0.4f), r.topLeft, r.size, style = Stroke(line * 2.2f))
@@ -314,6 +328,16 @@ fun BoxScope.CanvasOverlay(vm: EditorViewModel) {
                     drawCircle(Color.White, dot, p)
                     drawCircle(Palette.Accent, dot * 0.55f, p)
                 }
+            }
+            // The anchor itself, while Transform is open or once it has been moved off centre.
+            if (vm.transformClipId == c.id || tf.pivotX != 0.5f || tf.pivotY != 0.5f) {
+                val at = Offset(w / 2f + tf.x * w, h / 2f + tf.y * h)
+                val arm = 10.dp.toPx()
+                drawCircle(Color.Black.copy(alpha = 0.45f), 7.dp.toPx(), at)
+                drawCircle(Palette.Accent, 6.dp.toPx(), at, style = Stroke(1.5.dp.toPx()))
+                drawLine(Palette.Accent, Offset(at.x - arm, at.y), Offset(at.x + arm, at.y), 1.5.dp.toPx())
+                drawLine(Palette.Accent, Offset(at.x, at.y - arm), Offset(at.x, at.y + arm), 1.5.dp.toPx())
+                drawCircle(Color.White, 1.8.dp.toPx(), at)
             }
         }
         // Down the right edge, out of the way of the picture, above the full-screen button in the corner.

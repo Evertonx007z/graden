@@ -30,6 +30,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -669,6 +671,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             retrying = emptyMap()
             clearDrop()
             fxTarget = null
+            transformClipId = null
             assets = if (black != null) withBlack(loaded.assets, black) else loaded.assets
             folders = loaded.folders
             stopSelecting()
@@ -4165,7 +4168,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             listOf(
                 if (c.keys.isEmpty()) c.copy(tf = tf)
                 else c.withKeyAt(playheadUs - c.startUs) { it.copy(x = tf.x, y = tf.y, scale = tf.scale, rot = tf.rot) }
-                    .copy(tf = c.tf.copy(cropL = tf.cropL, cropT = tf.cropT, cropR = tf.cropR, cropB = tf.cropB, flipH = tf.flipH, flipV = tf.flipV))
+                    .copy(tf = c.tf.copy(cropL = tf.cropL, cropT = tf.cropT, cropR = tf.cropR, cropB = tf.cropB, flipH = tf.flipH, flipV = tf.flipV, pivotX = tf.pivotX, pivotY = tf.pivotY))
             )
         }
     }
@@ -4303,6 +4306,91 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (c.keys.isEmpty()) c.copy(opacity = v.coerceIn(0f, 1f)) else c.withKeyAt(playheadUs - c.startUs) { it.copy(opacity = v.coerceIn(0f, 1f)) }
     }
 
+    // ---- transform (Move + fixed pivot) ---------------------------------------------------------------------------
+
+    /** The clip whose Transform sheet is open; null when shut. */
+    var transformClipId by mutableStateOf<Long?>(null)
+        private set
+
+    fun openTransform() {
+        val c = motionClip() ?: return
+        // Transform comes to the front: whatever dock was over it is kept and shut first.
+        if (fxTarget != null) closeFx()
+        if (curveKeySrc != null) closeCurve(keep = true)
+        if (blendClipId != null) closeBlend(keep = true)
+        if (transformClipId == c.id) return
+        canvasEditEnd()
+        pause()
+        if (playheadUs < c.startUs || playheadUs >= c.endUs) seek(c.startUs)
+        transformClipId = c.id
+    }
+
+    /** Shuts the sheet: [keep] makes the changes one undo step, else they are all taken back. */
+    fun closeTransform(keep: Boolean) {
+        if (keep) canvasEditEnd() else canvasBefore?.let { b -> canvasBefore = null; apply(b) }
+        transformClipId = null
+    }
+
+    /** The clip the sheet works on, as it is now. */
+    fun transformClip(): Clip? = transformClipId?.let(::locate)?.clip
+
+    /** A live change to the sheet's own clip, kept as one undo step when the sheet is closed with ✓. */
+    private fun editTransformClip(f: (Clip) -> Clip) {
+        val id = transformClipId ?: return
+        if (locate(id)?.trackId in lockedTracks) return
+        val ts = withClip(id) { listOf(f(it)) }
+        if (canvasBefore == null) canvasBefore = tracks
+        tracks = ts
+    }
+
+    /**
+     * Move from the Transform sheet: position, scale and rotation at the playhead, through the same [setTf]
+     * the preview gesture uses, so a clip with keyframes gets its keyframe there set (or added).
+     */
+    fun editTransform(f: (Tf) -> Tf) {
+        val c = transformClip() ?: return
+        if (locate(c.id)?.trackId in lockedTracks) return
+        if (playheadUs < c.startUs || playheadUs >= c.endUs) return
+        canvasEditStart()
+        setTf(c.id, f(shownTf(c)))
+    }
+
+    /**
+     * Moves the clip's fixed pivot (0..1 across the whole picture). Position is compensated everywhere it
+     * is stored — the fixed place and every keyframe, each by its own scale and rotation — so the picture
+     * does not jump; only the point it scales and turns about changes.
+     */
+    fun setPivot(px: Float, py: Float) {
+        val nx = px.coerceIn(0f, 1f)
+        val ny = py.coerceIn(0f, 1f)
+        editTransformClip { c ->
+            val a = assets[c.assetId] ?: return@editTransformClip c
+            val ca = meta.aspect.coerceAtLeast(0.1f)
+            val base = CanvasGeoMath.base(ca, 1f, a.width.toFloat() / a.height.coerceAtLeast(1), meta.scaling == "Fill")
+            val dx = (nx - c.tf.pivotX) * base.first
+            val dy = (ny - c.tf.pivotY) * base.second
+            val k = centreScaleOf(c)
+            val mx = if (c.tf.flipH) -1f else 1f
+            val my = if (c.tf.flipV) -1f else 1f
+            fun shifted(x: Float, y: Float, scale: Float, rot: Float): Pair<Float, Float> {
+                val r = Math.toRadians(rot.toDouble())
+                val sx = dx * k * scale * mx
+                val sy = dy * k * scale * my
+                val vx = (sx * cos(r) - sy * sin(r)).toFloat()
+                val vy = (sx * sin(r) + sy * cos(r)).toFloat()
+                return (x + vx / ca) to (y + vy)
+            }
+            val (tx, ty) = shifted(c.tf.x, c.tf.y, c.tf.scale, c.tf.rot)
+            c.copy(
+                tf = c.tf.copy(x = tx, y = ty, pivotX = nx, pivotY = ny),
+                keys = c.keys.map { key ->
+                    val (kx, ky) = shifted(key.x, key.y, key.scale, key.rot)
+                    key.copy(x = kx, y = ky)
+                },
+            )
+        }
+    }
+
     // ---- blend ----------------------------------------------------------------------------------------------------
 
     /** The clip whose Blend sheet is open; null when shut. */
@@ -4386,13 +4474,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (quarter % 2 == 1) cw = chh.also { chh = cw }
         val k = centreScaleOf(l.clip)
         val s = (if (cover) maxOf(ca / cw, 1f / chh) else minOf(ca / cw, 1f / chh)) / k
-        // The middle of the kept part, from the middle of the picture, then turned and scaled as shown.
-        val dx = (t.cropL - t.cropR) / 2f * base.first
-        val dy = (t.cropT - t.cropB) / 2f * base.second
+        // The middle of the kept part, from the pivot, then mirrored, turned and scaled as shown.
+        val dx = ((t.cropL - t.cropR) / 2f - (t.pivotX - 0.5f)) * base.first
+        val dy = ((t.cropT - t.cropB) / 2f - (t.pivotY - 0.5f)) * base.second
         val r = Math.toRadians(rot.toDouble())
         val ss = s * k
-        val ox = ((dx * kotlin.math.cos(r) - dy * kotlin.math.sin(r)) * ss).toFloat()
-        val oy = ((dx * kotlin.math.sin(r) + dy * kotlin.math.cos(r)) * ss).toFloat()
+        val mx = if (t.flipH) -1f else 1f
+        val my = if (t.flipV) -1f else 1f
+        val ox = ((dx * mx * cos(r) - dy * my * sin(r)) * ss).toFloat()
+        val oy = ((dx * mx * sin(r) + dy * my * cos(r)) * ss).toFloat()
         canvasEditStart()
         setTf(l.clip.id, t.copy(scale = s, rot = rot, x = -ox / ca, y = -oy))
         canvasEditEnd()

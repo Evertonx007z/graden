@@ -394,7 +394,7 @@ fun CinemaOverlay(vm: EditorViewModel) {
     val tf = c.tf
     val pending = vm.cinemaPending
     val fitted = vm.centreScaleOf(c) * tf.scale
-    val place: (Float, Float) -> FloatArray = { w, h -> placed(w, h, canvasAspect, aspect, fill, fitted, tf.x, tf.y) }
+    val place: (Float, Float) -> FloatArray = { w, h -> placed(w, h, canvasAspect, aspect, fill, fitted, tf.x, tf.y, tf.pivotX, tf.pivotY) }
     val pic: (Offset, Float, Float) -> Offset? = { o, w, h ->
         val b = place(w, h)
         val x = (o.x - b[0]) / b[2]; val y = (o.y - b[1]) / b[3]
@@ -529,11 +529,11 @@ private fun PeekButton(vm: EditorViewModel, icon: ImageVector, label: String, vi
 private fun kindName(k: Int) = when (k) { 0 -> "Person"; in 14..23 -> "Animal"; in 1..8 -> "Vehicle"; -1 -> "Subject"; else -> "Object" }
 
 /** Where a clip lands in the preview area: the canvas fits the area, the clip fits (or fills) the canvas, then its own placing. */
-private fun placed(w: Float, h: Float, canvasAspect: Float, aspect: Float, fill: Boolean, scale: Float, tx: Float, ty: Float): FloatArray {
+private fun placed(w: Float, h: Float, canvasAspect: Float, aspect: Float, fill: Boolean, scale: Float, tx: Float, ty: Float, pivotX: Float, pivotY: Float): FloatArray {
     val cv = fit(w, h, canvasAspect)
     val inner = if (fill) { val a = cv[2] / cv[3]; if (aspect > a) floatArrayOf(0f, 0f, cv[3] * aspect, cv[3]) else floatArrayOf(0f, 0f, cv[2], cv[2] / aspect) } else fit(cv[2], cv[3], aspect)
     val pw = inner[2] * scale; val ph = inner[3] * scale
-    return floatArrayOf(cv[0] + cv[2] / 2 - pw / 2 + tx * cv[2], cv[1] + cv[3] / 2 - ph / 2 + ty * cv[3], pw, ph)
+    return floatArrayOf(cv[0] + cv[2] / 2 - pw * pivotX + tx * cv[2], cv[1] + cv[3] / 2 - ph * pivotY + ty * cv[3], pw, ph)
 }
 
 /** Where a picture of [aspect] sits in a [w] × [h] area: left, top, width, height. */

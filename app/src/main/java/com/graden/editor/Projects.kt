@@ -359,6 +359,12 @@ object CanvasGeoMath {
         val bw = if (wide != fill) w else h * pictureAspect
         return bw to bw / pictureAspect
     }
+
+    /** Where [tf]'s pivot sits from the picture's centre, in the same units as the [w] × [h] canvas. */
+    fun pivotOffset(w: Float, h: Float, pictureAspect: Float, fill: Boolean, tf: Tf): Pair<Float, Float> {
+        val (bw, bh) = base(w, h, pictureAspect, fill)
+        return (tf.pivotX - 0.5f) * bw to (tf.pivotY - 0.5f) * bh
+    }
 }
 
 /** Arquivo escolhido pelo usuário para religar: nome, tamanho e duração lidos do próprio arquivo. */
