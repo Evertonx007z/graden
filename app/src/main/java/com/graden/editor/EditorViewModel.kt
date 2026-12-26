@@ -4223,7 +4223,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * The two keyframes the playhead sits between on the selected clip (on a keyframe: the stretch after it, or before
-     * it on the last one), or null when there is no such stretch: what the Curve button works on.
+     * it on the last one; before the first keyframe or after the last, the nearest stretch), or null when the clip has
+     * no stretch at all: what the Curve button works on.
      */
     fun curveSegment(): Pair<Key, Key>? {
         val c = motionClip() ?: return null
@@ -4233,11 +4234,43 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val tol = 20_000L
         val i = ks.indexOfLast { c.localOf(it) <= local + tol }
         return when {
-            i < 0 -> null
+            i < 0 -> ks[0] to ks[1]
             i < ks.size - 1 -> ks[i] to ks[i + 1]
-            abs(c.localOf(ks[i]) - local) <= tol -> ks[i - 1] to ks[i]
-            else -> null
+            else -> ks[i - 1] to ks[i]
         }
+    }
+
+    /** Every stretch between keyframes on the selected clip, in order. */
+    fun curveSegments(): List<Pair<Key, Key>> {
+        val c = motionClip() ?: return emptyList()
+        return c.keys.zipWithNext()
+    }
+
+    /** Which stretch the Curve sheet is editing, 0-based, or -1 when it is shut or its stretch has gone. */
+    fun curveSegmentIndex(): Int {
+        val src = curveKeySrc ?: return -1
+        return curveSegments().indexOfFirst { it.first.srcUs == src }
+    }
+
+    /** The stretches on the timeline, as (start, end) times, in order. */
+    fun curveSegmentSpans(): List<Pair<Long, Long>> {
+        val c = motionClip() ?: return emptyList()
+        return curveSegments().map { (a, b) -> (c.startUs + c.localOf(a)) to (c.startUs + c.localOf(b)) }
+    }
+
+    /**
+     * Moves the Curve sheet to the stretch [direction] steps away, playhead to its middle, so each stretch of a
+     * many-keyframe clip can take its own preset without shutting the sheet and hunting the timeline.
+     */
+    fun gotoCurveSegment(direction: Int) {
+        val segs = curveSegments()
+        val i = curveSegmentIndex()
+        if (i < 0) return
+        val j = i + direction
+        if (j !in segs.indices) return
+        if (isPlaying) pause()
+        curveKeySrc = segs[j].first.srcUs
+        curveSpan()?.let { (from, to) -> seek((from + to) / 2) }
     }
 
     /** The keyframe (by its source time) whose curve the Curve sheet is editing; null when the sheet is shut. */

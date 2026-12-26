@@ -23,7 +23,8 @@ data class Key(
     val curve: KCurve? = null,
 ) {
     fun toJson(): JSONArray = JSONArray().put(srcUs).put(x.toDouble()).put(y.toDouble()).put(scale.toDouble()).put(rot.toDouble()).put(opacity.toDouble()).put(ease).apply {
-        curve?.let { put(it.toJson()) }
+        // A bezier keeps its four handles here (the form a 2026-11-28 build already read); points go as an array.
+        curve?.let { c -> if (c.bezier?.size == 4) c.bezier.forEach { put(it.toDouble()) } else put(c.toJson()) }
     }
     companion object {
         fun fromJson(a: JSONArray) = Key(
@@ -44,7 +45,8 @@ data class Key(
  * smooth curve that turns exactly at the points (a monotone cubic), so a point dragged up is the peak and nothing
  * overshoots between points by itself. Values may leave 0..1 to overshoot and settle.
  */
-data class KCurve(val pts: List<Pair<Float, Float>>) {
+data class KCurve(val pts: List<Pair<Float, Float>>, /** Cubic bezier handles (x1, y1, x2, y2) when shaped that way; [pts] is then its sampled shape. */
+                  val bezier: List<Float>? = null) {
     private val m: FloatArray by lazy { tangents() }
 
     private fun tangents(): FloatArray {
@@ -73,6 +75,15 @@ data class KCurve(val pts: List<Pair<Float, Float>>) {
     /** How far along at time [t0] (0..1). */
     fun at(t0: Float): Float {
         val t = t0.coerceIn(0f, 1f)
+        bezier?.takeIf { it.size == 4 }?.let { b ->
+            fun axis(p1: Float, p2: Float, s: Float): Float {
+                val u = 1f - s
+                return 3f * u * u * s * p1 + 3f * u * s * s * p2 + s * s * s
+            }
+            var lo = 0f; var hi = 1f
+            repeat(30) { val s = (lo + hi) / 2; if (axis(b[0], b[2], s) < t) lo = s else hi = s }
+            return axis(b[1], b[3], (lo + hi) / 2).coerceIn(0f, 1f)
+        }
         if (pts.size < 2) return t
         var i = pts.indexOfLast { it.first <= t }.coerceIn(0, pts.size - 2)
         if (i == pts.size - 1) i--
@@ -175,8 +186,8 @@ object KeyCurves {
         else -> fromFn(f = inOut(sine))
     }
 
-    /** The preset's name, or null for a curve shaped by hand. */
-    fun nameOf(c: KCurve): String? = PRESETS.firstOrNull { it.second.near(c) }?.first
+    /** The preset's name, "Bezier" for a handle-shaped curve, or null for points shaped by hand. */
+    fun nameOf(c: KCurve): String? = if (c.bezier?.size == 4) "Bezier" else PRESETS.firstOrNull { it.second.near(c) }?.first
 
     fun fromBezier(x1: Float, y1: Float, x2: Float, y2: Float): KCurve {
         fun b(p1: Float, p2: Float, s: Float): Float { val u = 1f - s; return 3f * u * u * s * p1 + 3f * u * s * s * p2 + s * s * s }
@@ -185,7 +196,18 @@ object KeyCurves {
             repeat(30) { val s = (lo + hi) / 2; if (b(x1, x2, s) < t) lo = s else hi = s }
             b(y1, y2, (lo + hi) / 2)
         }
-        return fromFn(f = f)
+        return fromFn(f = f).copy(bezier = listOf(x1, y1, x2, y2))
+    }
+
+    /** Handles that roughly reproduce [c] as a cubic bezier, for switching the Custom editor to handles. */
+    fun bezierOf(c: KCurve): List<Float> {
+        c.bezier?.takeIf { it.size == 4 }?.let { return it }
+        // With x handles at 1/3 and 2/3 the bezier's x is the time itself; solve y1/y2 from the curve at those times.
+        val a = c.at(1f / 3f)
+        val b = c.at(2f / 3f)
+        val y1 = 3f * (a - 1f / 27f) - 1.5f * (b - 8f / 27f)
+        val y2 = -1.5f * (a - 1f / 27f) + 3f * (b - 8f / 27f)
+        return listOf(1f / 3f, y1.coerceIn(0f, 1f), 2f / 3f, y2.coerceIn(0f, 1f))
     }
 }
 

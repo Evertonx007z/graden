@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,8 +85,10 @@ internal fun ColumnScope.CurveDock(vm: EditorViewModel) {
     // What the curve was as the point editor opened, for its ✕ and reset.
     var editStart by remember { mutableStateOf<KCurve?>(null) }
     val edit = { editStart = a.curve; if (a.curve == null) vm.setCurve(KeyCurves.of(a)); editing = true }
-    if (!editing) Presets(vm, a, onEdit = edit)
-    else PointEditor(vm, a, editStart, onBack = { editing = false })
+    // Another stretch of the same clip, without shutting the sheet: its own preset, its own custom shape.
+    val switch = { direction: Int -> vm.gotoCurveSegment(direction); editStart = vm.curveEditing()?.first?.curve }
+    if (!editing) Presets(vm, a, onEdit = edit, onSwitch = switch)
+    else key(vm.curveKeySrc) { PointEditor(vm, a, editStart, onBack = { editing = false }, onSwitch = switch) }
 }
 
 @Composable
@@ -95,21 +98,45 @@ private fun BottomBar(vararg items: @Composable () -> Unit) {
     }
 }
 
+/** Which stretch of the clip the sheet is on, with a step to the one before or after it. */
+@Composable
+private fun SegmentBar(vm: EditorViewModel, onSwitch: (Int) -> Unit) {
+    val spans = vm.curveSegmentSpans()
+    val i = vm.curveSegmentIndex()
+    if (spans.size < 2 || i !in spans.indices) return
+    fun fmt(us: Long): String {
+        val tenths = (us / 100_000L).coerceAtLeast(0L)
+        return "%d:%02d.%d".format(tenths / 600, (tenths / 10) % 60, tenths % 10)
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BarKey(Lucide.ChevronLeft, "Previous segment", 36.dp, enabled = i > 0) { onSwitch(-1) }
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Segment ${i + 1} of ${spans.size}", color = Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("${fmt(spans[i].first)} – ${fmt(spans[i].second)}", color = Palette.TextDim, fontSize = 11.sp)
+        }
+        BarKey(Lucide.ChevronRight, "Next segment", 36.dp, enabled = i < spans.lastIndex) { onSwitch(1) }
+    }
+}
+
 // ---- the grid -------------------------------------------------------------------------------------------------------
 
 @Composable
-private fun ColumnScope.Presets(vm: EditorViewModel, a: com.graden.editor.Key, onEdit: () -> Unit) {
+private fun ColumnScope.Presets(vm: EditorViewModel, a: com.graden.editor.Key, onEdit: () -> Unit, onSwitch: (Int) -> Unit) {
     val cur = a.curve
     val name = cur?.let(KeyCurves::nameOf)
     val tiles = buildList<@Composable () -> Unit> {
         add { Tile("Original", KeyCurves.of(a.copy(curve = null)), on = cur == null) { if (cur != null) { vm.setCurve(null); vm.previewCurve(fromStart = true) } } }
-        add { Tile("Custom", null, on = cur != null && name == null) { onEdit() } }
+        add { Tile("Custom", null, on = cur != null && (name == null || name == "Bezier")) { onEdit() } }
         KeyCurves.PRESETS.forEach { (n, c) ->
             add { Tile(n, c, on = name == n) { if (name == n) onEdit() else { vm.setCurve(c); vm.previewCurve(fromStart = true) } } }
         }
     }
     val half = (tiles.size + 1) / 2
     DockHeader("Curve", name ?: if (cur == null) "Original" else "Custom", onCancel = { vm.closeCurve(keep = false) }, onDone = { vm.closeCurve(keep = true) })
+    SegmentBar(vm, onSwitch)
     Column(
         Modifier.fillMaxWidth().weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
@@ -163,17 +190,30 @@ private fun Sliders(ink: Color) {
 // ---- the points -----------------------------------------------------------------------------------------------------
 
 @Composable
-private fun ColumnScope.PointEditor(vm: EditorViewModel, a: com.graden.editor.Key, editStart: KCurve?, onBack: () -> Unit) {
+private fun ColumnScope.PointEditor(vm: EditorViewModel, a: com.graden.editor.Key, editStart: KCurve?, onBack: () -> Unit, onSwitch: (Int) -> Unit) {
     val curve = a.curve ?: KeyCurves.of(a)
+    var bezierMode by remember { mutableStateOf(a.curve?.bezier?.size == 4) }
     var sel by remember { mutableIntStateOf(-1) }
     if (sel >= curve.pts.size - 1) sel = -1
     val span = vm.curveSpan()
     val at = span?.let { (f, t) -> if (vm.playheadUs in f..t && t > f) (vm.playheadUs - f).toFloat() / (t - f) else null }
-    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Segment %.2fs".format((span?.let { it.second - it.first } ?: 0L) / 1e6f), color = Palette.Text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+    SegmentBar(vm, onSwitch)
+    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        // The same stretch shaped by points, or by two cubic bezier handles as in AbsentMotion.
+        KSegmented(listOf("Points", "Bezier"), if (bezierMode) 1 else 0, Modifier.width(152.dp)) { pick ->
+            if (pick == 1 && !bezierMode) {
+                val b = KeyCurves.bezierOf(curve)
+                vm.setCurve(KeyCurves.fromBezier(b[0], b[1], b[2], b[3]))
+                bezierMode = true
+            } else if (pick == 0 && bezierMode) {
+                vm.setCurve(KCurve(curve.pts))
+                bezierMode = false
+            }
+        }
+        Spacer(Modifier.weight(1f))
         // Add a point at the playhead (or in the widest gap); with a point picked, take it away.
         val removing = sel > 0
-        Box(Modifier.size(44.dp).clip(CircleShape).clickable {
+        if (!bezierMode) Box(Modifier.size(44.dp).clip(CircleShape).clickable {
             val p = curve.pts
             if (removing) { vm.setCurve(KCurve(p.filterIndexed { i, _ -> i != sel })); sel = -1 }
             else {
@@ -193,7 +233,8 @@ private fun ColumnScope.PointEditor(vm: EditorViewModel, a: com.graden.editor.Ke
             Icon(Lucide.ChevronDown, "Curves", tint = Palette.TextDim, modifier = Modifier.padding(start = 4.dp).size(18.dp))
         }
     }
-    Graph(vm, curve, at, sel, { sel = it }, Modifier.fillMaxWidth().weight(1f).heightIn(min = 140.dp).padding(horizontal = 16.dp, vertical = 10.dp))
+    if (bezierMode) BezierGraph(vm, curve, at, Modifier.fillMaxWidth().weight(1f).heightIn(min = 140.dp).padding(horizontal = 16.dp, vertical = 10.dp))
+    else Graph(vm, curve, at, sel, { sel = it }, Modifier.fillMaxWidth().weight(1f).heightIn(min = 140.dp).padding(horizontal = 16.dp, vertical = 10.dp))
     val start = editStart ?: KeyCurves.of(a.copy(curve = null))
     BottomBar(
         { BarKey(Lucide.X, "Cancel", 40.dp) { vm.setCurve(editStart); onBack() } },
@@ -288,6 +329,77 @@ private fun Graph(vm: EditorViewModel, curve: KCurve, at: Float?, sel: Int, onSe
                 drawCircle(Color.Black.copy(alpha = 0.35f), 12.dp.toPx(), o + Offset(0f, 1.5.dp.toPx()))
                 drawCircle(Color.White, 11.dp.toPx(), o)
                 if (i == sel) drawCircle(Palette.Accent, 6.dp.toPx(), o)
+            }
+        }
+    }
+}
+
+/**
+ * The stretch as a cubic bezier: two handles, one out of each keyframe, dragged as in AbsentMotion. Drag or tap
+ * anywhere else to move the playhead through the stretch.
+ */
+@Composable
+private fun BezierGraph(vm: EditorViewModel, curve: KCurve, at: Float?, modifier: Modifier) {
+    val haptics = LocalHapticFeedback.current
+    val cur by rememberUpdatedState(curve)
+    Box(modifier) {
+        Canvas(
+            Modifier.fillMaxSize()
+                .pointerInput(Unit) {
+                    val pad = 14.dp.toPx(); val padY = 14.dp.toPx()
+                    val reach = 34.dp.toPx()
+                    fun toX(v: Float) = pad + v * (size.width - 2 * pad)
+                    fun toY(v: Float) = size.height - padY - (v - YLO) / (YHI - YLO) * (size.height - 2 * padY)
+                    fun fromX(px: Float) = ((px - pad) / (size.width - 2 * pad)).coerceIn(0f, 1f)
+                    fun fromY(py: Float) = (YLO + (size.height - padY - py) / (size.height - 2 * padY) * (YHI - YLO)).coerceIn(YLO, YHI)
+                    var held = -1
+                    var caught = false
+                    detectDragGestures(
+                        onDragStart = { o ->
+                            val b = KeyCurves.bezierOf(cur)
+                            val ends = listOf(Offset(toX(b[0]), toY(b[1])), Offset(toX(b[2]), toY(b[3])))
+                            val i = ends.indices.minByOrNull { hypot(o.x - ends[it].x, o.y - ends[it].y) }
+                            held = if (i != null && hypot(o.x - ends[i].x, o.y - ends[i].y) < reach) i else -1
+                            if (held < 0) vm.seekCurve(fromX(o.x))
+                        },
+                        onDragEnd = { held = -1 }, onDragCancel = { held = -1 },
+                    ) { ch, _ ->
+                        ch.consume()
+                        if (held < 0) { vm.seekCurve(fromX(ch.position.x)); return@detectDragGestures }
+                        var x = fromX(ch.position.x)
+                        var y = fromY(ch.position.y)
+                        val hitX = floatArrayOf(0f, 0.5f, 1f).firstOrNull { abs(x - it) < 0.035f }
+                        val hitY = floatArrayOf(0f, 0.5f, 1f).firstOrNull { abs(y - it) < 0.035f }
+                        if (hitX != null) x = hitX
+                        if (hitY != null) y = hitY
+                        val hit = hitX != null || hitY != null
+                        if (hit && !caught) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        caught = hit
+                        val b = KeyCurves.bezierOf(cur).toMutableList()
+                        b[held * 2] = x
+                        b[held * 2 + 1] = y
+                        vm.setCurve(KeyCurves.fromBezier(b[0], b[1], b[2], b[3]))
+                    }
+                }
+        ) {
+            val pad = 14.dp.toPx(); val padY = 14.dp.toPx()
+            fun toX(v: Float) = pad + v * (size.width - 2 * pad)
+            fun toY(v: Float) = size.height - padY - (v - YLO) / (YHI - YLO) * (size.height - 2 * padY)
+            drawRect(Color(0xFF0C0D11))
+            drawRect(Color.White.copy(alpha = 0.10f), style = Stroke(1.dp.toPx()))
+            val dash = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 5.dp.toPx()))
+            for (v in floatArrayOf(0f, 0.5f, 1f)) drawLine(Color.White.copy(alpha = 0.16f), Offset(0f, toY(v)), Offset(size.width, toY(v)), 1.dp.toPx(), pathEffect = dash)
+            curveLine(curve, ::toX, ::toY)
+            at?.let { t -> drawLine(Color.White, Offset(toX(t), 0f), Offset(toX(t), size.height), 1.5.dp.toPx()) }
+            val b = KeyCurves.bezierOf(curve)
+            val starts = listOf(Offset(toX(0f), toY(0f)), Offset(toX(1f), toY(1f)))
+            val ends = listOf(Offset(toX(b[0]), toY(b[1])), Offset(toX(b[2]), toY(b[3])))
+            for (i in 0..1) {
+                drawLine(Palette.Accent.copy(alpha = 0.55f), starts[i], ends[i], 1.5.dp.toPx())
+                drawCircle(Color.White, 5.dp.toPx(), starts[i])
+                drawCircle(Color.Black.copy(alpha = 0.35f), 12.dp.toPx(), ends[i] + Offset(0f, 1.5.dp.toPx()))
+                drawCircle(Color.White, 11.dp.toPx(), ends[i])
+                drawCircle(Palette.Accent, 6.dp.toPx(), ends[i])
             }
         }
     }
