@@ -109,6 +109,8 @@ data class MaskShape(
     val angle: Float = 0f,
     val points: List<Float> = emptyList(),
     val keys: List<ShapeKey> = emptyList(),
+    /** The keys were made by following the picture, one a frame: they are played at a steady pace. */
+    val tracked: Boolean = false,
 ) {
     val corners: Int get() = points.size / 2
     val usable: Boolean get() = kind != PATH || corners >= 3
@@ -119,6 +121,7 @@ data class MaskShape(
             .put("rx", rx.toDouble()).put("ry", ry.toDouble()).put("a", angle.toDouble())
         if (points.isNotEmpty()) o.put("p", JSONArray().apply { points.forEach { put(it.toDouble()) } })
         if (keys.isNotEmpty()) o.put("ks", JSONArray().apply { keys.forEach { put(it.toJson()) } })
+        if (tracked) o.put("tr", true)
         return o
     }
 
@@ -196,7 +199,7 @@ data class MaskShape(
                 while (i < ks.size - 2 && us >= ks[i + 1].us) i++
                 val a = ks[i]; val b = ks[i + 1]
                 val t = ((us - a.us).toFloat() / (b.us - a.us).coerceAtLeast(1L)).coerceIn(0f, 1f)
-                val e = t * t * (3f - 2f * t)
+                val e = if (tracked) t else t * t * (3f - 2f * t)
                 fun l(p: Float, q: Float) = p + (q - p) * e
                 ShapeKey(us, l(a.dx, b.dx), l(a.dy, b.dy), l(a.scale, b.scale), l(a.rot, b.rot), l(if (a.feather < 0f) feather else a.feather, if (b.feather < 0f) feather else b.feather))
             }
@@ -225,6 +228,7 @@ data class MaskShape(
             return MaskShape(
                 o.optInt("k", ELLIPSE).coerceIn(0, 2), o.optInt("m", ADD).coerceIn(0, 2), o.optBoolean("iv"), o.f("op", 1f), o.f("f", d.feather), o.f("e", 0f),
                 o.f("rd", d.round), o.f("x", 0.5f), o.f("y", 0.5f), o.f("rx", d.rx), o.f("ry", d.ry), o.f("a", 0f), if (pts.size % 2 == 0) pts else pts.dropLast(1), ks,
+                tracked = o.optBoolean("tr"),
             )
         }
     }
