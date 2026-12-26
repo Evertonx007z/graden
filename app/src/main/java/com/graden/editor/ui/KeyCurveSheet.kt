@@ -93,7 +93,7 @@ internal fun ColumnScope.CurveDock(vm: EditorViewModel, embedded: Boolean = fals
     }
     val edit = { arm(vm.curveProp, a); if (editStart == null) vm.setCurve(editReset); editing = true }
     // Another stretch of the same clip, without shutting the sheet: its own preset, its own custom shape.
-    val switch = { direction: Int ->
+    val switch: (Int) -> Unit = { direction ->
         vm.gotoCurveSegment(direction)
         vm.curveEditing()?.first?.let { arm(vm.curveProp, it) }
     }
