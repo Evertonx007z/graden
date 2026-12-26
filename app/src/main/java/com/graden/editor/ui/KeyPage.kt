@@ -263,10 +263,12 @@ private fun ShapesTab(vm: EditorViewModel, fx: KeyFx) {
             vm.setKeyOnce { k -> k.copy(shapes = k.shapes.mapIndexed { j, s -> if (j == i) s.copy(keys = s.keys.filter { abs(it.us - us) > 15_000L }) else s }) }
         }
     }
-    // Following: the shape is moved, sized and turned with what is under it, a key on every frame.
-    KeyPgAction(Lucide.Wand, if (vm.matteProgress != null) "Working..." else "Track from here", enabled = vm.matteProgress == null && vm.keyTarget?.clip?.let { vm.assets[it.assetId]?.isImage } != true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { vm.trackShape(i) }
-    vm.matteNote?.let { KeyPgNote(it, KeyPgGold) }
-    KeyPgNote(if (sh.tracked) "Followed on ${sh.keys.size} frames. Drag the shape at any frame to correct it there." else "To follow something: put the shape on it, then Track from here.")
+    // Tracking: the shape follows what is inside it, from the playhead to the end of the clip.
+    val tracking = vm.shapeTrackProgress
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (tracking == null) KeyPgAction(Lucide.SkipForward, "Track forward", modifier = Modifier.weight(1f)) { vm.trackShape(i) }
+        else KeyPgAction(Lucide.X, "Stop (${(tracking * 100).toInt()}%)", modifier = Modifier.weight(1f)) { vm.stopTracking() }
+    }
     // Rotoscoping: step through the frames and fix the outline; each change makes a key.
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         KeyPgAction(Lucide.ChevronLeft, "1 frame", modifier = Modifier.weight(1f)) { vm.stepFrames(-1) }
@@ -288,7 +290,7 @@ private fun ShapesTab(vm: EditorViewModel, fx: KeyFx) {
         else "${sh.keys.size} key(s). Step to another frame and drag the shape or its corners: a key is made there."
     )
     if (sh.keys.isNotEmpty()) KeyPgAction(Lucide.RotateCcw, "Clear keys", modifier = Modifier.fillMaxWidth()) {
-        vm.setKeyOnce { k -> k.copy(shapes = k.shapes.mapIndexed { j, s -> if (j == i) s.copy(keys = emptyList(), tracked = false) else s }) }
+        vm.setKeyOnce { k -> k.copy(shapes = k.shapes.mapIndexed { j, s -> if (j == i) s.copy(keys = emptyList()) else s }) }
     }
 }
 
@@ -349,9 +351,8 @@ private fun keyFit(w: Float, h: Float, aspect: Float): FloatArray {
 private enum class KeyPgGrab { NONE, BODY, RIGHT, DOWN, TURN, CORNER }
 
 /** A shape as edited at the playhead: a shape with no keys changes itself, a keyed one gets a key here. */
-private fun keyedEdit(base: MaskShape, e: MaskShape, us: Long, aspect: Float): MaskShape {
+private fun keyedEdit(base: MaskShape, e: MaskShape, us: Long): MaskShape {
     if (base.keys.isEmpty()) return e.copy(keys = emptyList())
-    if (base.tracked) eased(base, e, us, aspect)?.let { return it }
     val k: ShapeKey = if (base.kind != MaskShape.PATH) {
         ShapeKey(us, e.cx - base.cx, e.cy - base.cy, if (base.rx > 1e-4f) e.rx / base.rx else 1f, e.angle - base.angle, e.feather)
     } else {
@@ -388,39 +389,6 @@ private fun pinched(s: MaskShape, from: Offset, to: Offset, zoom: Float, turn: F
         rx = (s.rx * zoom).coerceIn(0.02f, 8f), ry = (s.ry * zoom).coerceIn(0.02f, 8f),
         angle = s.angle + (turn * 180.0 / PI).toFloat(),
     )
-}
-
-/**
- * A fix on a followed shape, shared out over the frames around it so it does not jump for one frame; null when the
- * change is not one this can share out (a single corner moved, a pen shape turned or sized).
- */
-private fun eased(base: MaskShape, e: MaskShape, us: Long, aspect: Float): MaskShape? {
-    val d = base.at(us, aspect)
-    val ddx: Float
-    val ddy: Float
-    var sc = 1f
-    var dr = 0f
-    if (base.kind == MaskShape.PATH) {
-        if (d.corners == 0 || e.points.size != d.points.size || base.keys.any { it.pts.isNotEmpty() }) return null
-        ddx = e.points[0] - d.points[0]
-        ddy = e.points[1] - d.points[1]
-        for (j in 0 until d.corners) {
-            if (abs(e.points[j * 2] - d.points[j * 2] - ddx) > 1e-4f || abs(e.points[j * 2 + 1] - d.points[j * 2 + 1] - ddy) > 1e-4f) return null
-        }
-    } else {
-        ddx = e.cx - d.cx
-        ddy = e.cy - d.cy
-        if (d.rx > 1e-4f) sc = e.rx / d.rx
-        dr = e.angle - d.angle
-    }
-    val span = 330_000L
-    return base.copy(keys = base.keys.map { k ->
-        val gap = abs(k.us - us)
-        if (gap >= span) k else {
-            val w = (0.5 * (1.0 + cos(PI * gap / span))).toFloat()
-            k.copy(dx = k.dx + ddx * w, dy = k.dy + ddy * w, scale = k.scale * (1f + (sc - 1f) * w), rot = k.rot + dr * w)
-        }
-    })
 }
 
 @Composable
@@ -522,7 +490,7 @@ fun KeyOverlay(vm: EditorViewModel) {
                                     is_.getDistance() / was.getDistance(), atan2(is_.y, is_.x) - atan2(was.y, was.x), b,
                                 )
                                 cur = e
-                                val out = keyedEdit(base, e, usNow, aspectNow)
+                                val out = keyedEdit(base, e, usNow)
                                 v.setShape(idx) { _ -> out }
                             }
                         }
@@ -614,7 +582,7 @@ fun KeyOverlay(vm: EditorViewModel) {
                             KeyPgGrab.NONE -> {}
                         }
                         cur = e
-                        val out = keyedEdit(base, e, usNow, aspectNow)
+                        val out = keyedEdit(base, e, usNow)
                         v.setShape(idx) { _ -> out }
                     }
                 }

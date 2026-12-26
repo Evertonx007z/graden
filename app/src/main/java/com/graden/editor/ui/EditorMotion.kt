@@ -117,13 +117,14 @@ import kotlinx.coroutines.launch
 
 // ---- pages -----------------------------------------------------------------------------------------------------------
 
-internal enum class Page { EDIT, COLOR, STAB, CINEMA, SOUND }
+internal enum class Page { EDIT, COLOR, STAB, CINEMA, KEY, SOUND }
 
 internal val EditorViewModel.page: Page
     get() = when {
         colorOpen -> Page.COLOR
         stabOpen -> Page.STAB
         cinemaOpen -> Page.CINEMA
+        keyOpen -> Page.KEY
         soundClipId != null -> Page.SOUND
         else -> Page.EDIT
     }

@@ -117,6 +117,10 @@ data class Clip(
     val group: Long = 0L,
     /** Where it sits in the 3D scene (see [Scene3D]); null: flat, not moved by the camera. */
     val p3: P3? = null,
+    /** Masks: shapes that decide which part of the picture is seen (none: all of it). See [Mask]. */
+    val masks: List<Mask> = emptyList(),
+    /** Chroma key and the magic mask on the picture (null: none). */
+    val key: KeyFx? = null,
     /** Camera and lens effects (see [Lens]): dolly zoom, fisheye, shake and the rest, made on the Lens panel; null: none. */
     val lens: Lens? = null,
 ) {
