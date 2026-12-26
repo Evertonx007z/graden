@@ -1,5 +1,5 @@
 
-name: Build Graden APK (Release)
+name: Build Graden Motion APK (Release)
 
 on:
   workflow_dispatch:
