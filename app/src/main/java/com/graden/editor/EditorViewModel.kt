@@ -4409,6 +4409,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun prepareTransformCurve() {
         val c = transformClip() ?: return
         selectedClipId = c.id
+        // Fora do clip não há trecho: volta ao início dele, como openTransform, senão a aba nasce em branco.
+        if (playheadUs < c.startUs || playheadUs >= c.endUs) seek(c.startUs)
         if (curveEditing() == null) curveKeySrc = curveSegment()?.first?.srcUs
     }
 

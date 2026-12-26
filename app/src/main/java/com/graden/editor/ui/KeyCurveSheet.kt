@@ -173,10 +173,13 @@ private fun ColumnScope.Presets(
 ) {
     val own = a.curveFor(vm.curveProp)
     val cur = a.effectiveCurve(vm.curveProp)
+    // Em All, curva própria de alguma propriedade também conta: Original só acende sem nenhuma, e limpa todas.
+    val anyCurve = a.curve != null || a.posCurve != null || a.scaleCurve != null || a.rotCurve != null || a.opacityCurve != null
+    val originalOn = if (vm.curveProp == CurveProp.ALL) !anyCurve else own == null
     val name = cur?.let(KeyCurves::nameOf)
     val tiles = buildList<@Composable () -> Unit> {
         // Original: the property back to the stretch's curve, the stretch back to the keyframe's own ease.
-        add { Tile("Original", KeyCurves.of(a.copy(curve = null)), on = own == null) { if (own != null) { vm.setCurve(null); vm.previewCurve(fromStart = true) } } }
+        add { Tile("Original", KeyCurves.of(a.copy(curve = null)), on = originalOn) { if (!originalOn) { vm.setCurve(null); vm.previewCurve(fromStart = true) } } }
         add { Tile("Custom", null, on = cur != null && (name == null || name == "Bezier")) { onEdit() } }
         KeyCurves.PRESETS.forEach { (n, c) ->
             add { Tile(n, c, on = name == n) { if (name == n) onEdit() else { vm.setCurve(c); vm.previewCurve(fromStart = true) } } }
