@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -147,8 +148,8 @@ private fun PivotTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: M
                         Box(
                             Modifier.weight(1f).height(30.dp).alpha(if (enabled) 1f else 0.38f)
                                 .clip(RoundedCornerShape(9.dp))
-                                .background(if (on) Palette.Accent.copy(alpha = 0.22f) else Kit.RaisedFill)
-                                .border(1.dp, if (on) Palette.Accent else Kit.Rim, RoundedCornerShape(9.dp))
+                                .background(if (on) SolidColor(Palette.Accent.copy(alpha = 0.22f)) else Kit.RaisedFill)
+                                .border(1.dp, if (on) SolidColor(Palette.Accent) else Kit.Rim, RoundedCornerShape(9.dp))
                                 .clickable(enabled = enabled) { vm.setPivot(px, py) },
                             contentAlignment = Alignment.Center,
                         ) {
