@@ -6,6 +6,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.pow
+import kotlin.math.sin
 
 /** What a stretch's curve can be picked for: everything together, or one property on its own. */
 enum class CurveProp(val label: String) {
@@ -297,6 +298,54 @@ object Ease {
             else -> (1f - cos(t * PI.toFloat())) / 2f
         }
     }
+}
+
+/**
+ * Motion Blur from the transform, as AbsentMotion's effect: the shutter stays open for [tune] frames and the
+ * picture smears along its keyframed movement. [position], [scale] and [rotation] say which parts of the
+ * movement smear. Tune 1 is a full frame of shutter; 0 is off.
+ */
+data class MotionBlur(
+    val tune: Float = 0f,
+    val position: Boolean = true,
+    val scale: Boolean = true,
+    val rotation: Boolean = true,
+) {
+    val on: Boolean get() = tune > 0f && (position || scale || rotation)
+}
+
+/**
+ * The grade shader's `uMB` for this clip at [localUs]: how far the picture travels during the shutter, as a
+ * displacement field in picture coordinates — uMB[0] = (slide x, slide y, zoom rate, turn rate in radians),
+ * uMB[1] = (pivot x, pivot y, samples, on). Null when the blur is off or nothing moves.
+ */
+fun Clip.motionBlurUniforms(
+    localUs: Long, frameUs: Long, canvasAspect: Float, pictureAspect: Float, fill: Boolean, centreScale: Float,
+): FloatArray? {
+    val mb = motionBlur
+    if (!mb.on || keys.isEmpty()) return null
+    val half = (frameUs * mb.tune / 2f).toLong().coerceAtLeast(1L)
+    val a = tfAt((localUs - half).coerceAtLeast(0L))
+    val b = tfAt((localUs + half).coerceAtMost((durationUs - 1).coerceAtLeast(0L)))
+    val now = tfAt(localUs.coerceIn(0L, (durationUs - 1).coerceAtLeast(0L)))
+    // Picture size on the canvas before scaling, in canvas-height units (x runs 0..canvasAspect).
+    val (bw, bh) = CanvasGeoMath.base(canvasAspect, 1f, pictureAspect, fill)
+    val s = (centreScale * now.scale).coerceAtLeast(0.01f)
+    val r = Math.toRadians(now.rot.toDouble())
+    // Slide on the canvas, turned back into picture coordinates and divided by the picture's shown size.
+    var tx = 0f
+    var ty = 0f
+    if (mb.position) {
+        val dx = (b.x - a.x) * canvasAspect
+        val dy = b.y - a.y
+        tx = ((dx * cos(r) + dy * sin(r)) / (s * bw)).toFloat() * if (now.flipH) -1f else 1f
+        ty = ((-dx * sin(r) + dy * cos(r)) / (s * bh)).toFloat() * if (now.flipV) -1f else 1f
+    }
+    val zoom = if (mb.scale && a.scale > 0f && b.scale > 0f) kotlin.math.ln(b.scale / a.scale) else 0f
+    val turn = if (mb.rotation) Math.toRadians((b.rot - a.rot).toDouble()).toFloat() else 0f
+    if (kotlin.math.abs(tx) < 0.0005f && kotlin.math.abs(ty) < 0.0005f && kotlin.math.abs(zoom) < 0.0005f && kotlin.math.abs(turn) < 0.0005f) return null
+    val samples = (8f * mb.tune).toInt().coerceIn(8, 16)
+    return floatArrayOf(tx, ty, zoom, turn, now.pivotX, now.pivotY, samples.toFloat(), 1f)
 }
 
 /** The motion of a clip at [localUs] on the timeline: its keyframes if it has any, else its fixed place. */

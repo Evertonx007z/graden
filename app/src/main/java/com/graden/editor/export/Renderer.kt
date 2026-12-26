@@ -30,6 +30,7 @@ import com.graden.editor.MediaAsset
 import com.graden.editor.ProjectMeta
 import com.graden.editor.Track
 import com.graden.editor.Transitions
+import com.graden.editor.motionBlurUniforms
 import com.graden.editor.opacityAt
 import com.graden.editor.tfAt
 import java.nio.ByteBuffer
@@ -1023,8 +1024,12 @@ class Compositor(private val context: Context, private val project: ExportProjec
             cx + tx - (cr * sx * pivotX - sr * sy * pivotY), cy + ty - (sr * sx * pivotX + cr * sy * pivotY), 1f,
         )
         GLES20.glViewport(canvas[0], outH - canvas[1] - canvas[3], canvas[2], canvas[3])
+        val mb = p.clip.motionBlurUniforms(
+            local, (1_000_000f / project.meta.fps.coerceAtLeast(1f)).toLong(),
+            project.meta.aspect, aspect, fillMode, project.centreScale(p.clip),
+        )
         // Atalho: clipe sem efeito nenhum é só desenhado, sem o shader de cor
-        val semEfeito = p.clip.grade.isIdentity && look == null &&
+        val semEfeito = mb == null && p.clip.grade.isIdentity && look == null &&
             project.cinema[p.clip.id] == null && project.stabs[p.clip.id] == null &&
             project.pipes[p.clip.id]?.let { com.graden.editor.ColorPipe.isOff(it) } != false &&
             tf.cropL == 0f && tf.cropT == 0f && tf.cropR == 0f && tf.cropB == 0f
@@ -1069,6 +1074,7 @@ void main() {
             GLES20.glUniform3f(u("uCircle"), 0f, 0f, -1f)
         }
         GLES20.glUniform1f(u("uAlpha"), alpha)
+        GLES20.glUniform4fv(u("uMB"), 2, mb ?: FloatArray(8), 0)
         val g = p.clip.grade
         GLES20.glUniform1f(u("uOn"), if (g.isIdentity) 0f else 1f)
         com.graden.editor.ColorPipe.set(gradeProg, project.pipes[p.clip.id] ?: noPipe)

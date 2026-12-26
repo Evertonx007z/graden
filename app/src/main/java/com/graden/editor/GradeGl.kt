@@ -135,6 +135,7 @@ private class GlCore(name: String) {
         val uSrc = GLES20.glGetUniformLocation(id, "uSrc")
         val uL = GLES20.glGetUniformLocation(id, "uL")
         val uTime = GLES20.glGetUniformLocation(id, "uTime")
+        val uMB = GLES20.glGetUniformLocation(id, "uMB")
     }
     // Null until the grade programs are made (see ShaderCache.warmUp); meanwhile pictures are drawn plain.
     private var video: Prog? = null
@@ -150,6 +151,8 @@ private class GlCore(name: String) {
     private var drawnLayers: FloatArray? = null
     private var glowReady = false
     private var keepFrames = 0
+    /** Transform motion blur for the picture being drawn (see MotionBlur), or null. */
+    private var motionBlur: FloatArray? = null
     private var fbo = 0
     private var fboTex = 0
     private var fboW = 0
@@ -333,6 +336,7 @@ private class GlCore(name: String) {
         stabGl.set(p.id, stabTrack, stabIndex, stabBuf)
         GLES20.glUniform4fv(p.uL, LayerPack.SIZE, layers ?: LayerPack.PREVIEW_NONE, 0)
         GLES20.glUniform1f(p.uTime, (SystemClock.uptimeMillis() % 100_000L) / 1000f)
+        GLES20.glUniform4fv(p.uMB, 2, motionBlur ?: MB_OFF, 0)
         extras.bindGlow(p.id, glowReady, fbW, fbH)
         extras.bindHistory(p.id, keepFrames)
         GLES20.glEnableVertexAttribArray(p.aPos)
@@ -394,6 +398,7 @@ private class GlCore(name: String) {
         GLES20.glViewport(0, 0, w, h)
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        motionBlur = v.motionBlurProvider?.invoke()
         val grade = v.gradeUniforms
         val still = v.shownStill
         // What this grade needs besides the frame: the blurred copy (halation, bloom, deflicker) and earlier frames.
@@ -560,6 +565,7 @@ private class GlCore(name: String) {
 
     private companion object {
         val FULL = floatArrayOf(-1f, -1f, 1f, 1f)
+        val MB_OFF = FloatArray(8)
         /** No change: a copied frame is already upright. */
         val IDENTITY_M = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
         val CM_OFF = GradeCore.CM_OFF
@@ -645,6 +651,9 @@ class GradedVideoView(context: Context, val key: String) : TextureView(context),
     /** Cinema on the clip shown, measured and resolved (null: none). Redraws when it changes. */
     @Volatile internal var cinema: CinemaRun? = null
         set(v) { if (field !== v) { field = v; redraw() } }
+    /** Transform motion blur uniforms for the clip shown, read afresh on every draw (null: off). */
+    @Volatile internal var motionBlurProvider: (() -> FloatArray?)? = null
+        set(v) { field = v; redraw() }
     internal val dofSettle = Runnable { redraw() }
 
     /** Sets the stabilisation; redraws when it changed. */

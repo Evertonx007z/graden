@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,14 +57,15 @@ import com.graden.editor.Tf
 import kotlin.math.abs
 
 /**
- * Transform: Move (a drag pad plus exact position, scale and rotation, with keyframe add/remove and jumps),
- * Pivot (the fixed anchor point the picture scales and turns about) and Curve (the stretch's timing, per
- * property if picked). Move goes through the same path as dragging on the preview, so on a clip with
- * keyframes it sets the keyframe at the playhead; the pivot is fixed for the whole clip and moving it
- * compensates position so the picture stays where it is. ✕ takes the visit back, ✓ keeps it as one undo step.
+ * Transform, on a page of its own like Trim: Move (a drag pad plus exact position, scale and rotation, with
+ * keyframe add/remove and jumps), Pivot (the fixed anchor point the picture scales and turns about), Curve
+ * (the stretch's timing, per property if picked) and Blur (Motion Blur from the keyframed movement). Move
+ * goes through the same path as dragging on the preview, so on a clip with keyframes it sets the keyframe at
+ * the playhead; the pivot is fixed for the whole clip and moving it compensates position so the picture stays
+ * where it is. ✕ takes the visit back, Done keeps it as one undo step.
  */
 @Composable
-internal fun ColumnScope.TransformDock(vm: EditorViewModel) {
+internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     val clip = vm.transformClip()
     LaunchedEffect(vm.transformClipId, clip == null) { if (vm.transformClipId != null && clip == null) vm.closeTransform(keep = true) }
     var last by remember { mutableStateOf(clip) }
@@ -76,33 +79,43 @@ internal fun ColumnScope.TransformDock(vm: EditorViewModel) {
         locked -> "Layer locked"
         tab == 1 -> "Fixed for the whole clip · the picture stays put"
         tab == 2 -> "Timing between keyframes, per property if picked"
+        tab == 3 -> "The shutter smears the keyframed movement"
         !inside -> "Playhead is outside this clip"
         c.keys.isNotEmpty() -> "◆ Sets the keyframe at the playhead"
         else -> "Drag the pad, or set exact values"
     }
-    DockHeader("Transform", note, onCancel = { vm.closeTransform(keep = false) }, onDone = { vm.closeTransform(keep = true) }) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(note, color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
         val changed = when (tab) {
             0 -> tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f
             1 -> c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
+            3 -> c.motionBlur.tune > 0f
             else -> false
         }
         if (changed && !locked) Text(
             "Reset", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
                 .clickable {
-                    if (tab == 0) vm.editTransform { it.copy(x = 0f, y = 0f, scale = 1f, rot = 0f) }
-                    else vm.setPivot(0.5f, 0.5f)
+                    when (tab) {
+                        0 -> vm.editTransform { it.copy(x = 0f, y = 0f, scale = 1f, rot = 0f) }
+                        1 -> vm.setPivot(0.5f, 0.5f)
+                        else -> vm.setMotionBlur(c.motionBlur.copy(tune = 0f))
+                    }
                 }.padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
-    KSegmented(listOf("Move", "Pivot", "Curve"), tab, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+    KSegmented(listOf("Move", "Pivot", "Curve", "Blur"), tab, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         tab = it
         if (it == 2) vm.prepareTransformCurve()
     }
     when (tab) {
         0 -> MoveTab(vm, c, tf, inside && !locked, locked, Modifier.weight(1f))
         1 -> PivotTab(vm, c, !locked, Modifier.weight(1f))
-        else -> CurveTab(vm, c, !locked)
+        2 -> CurveTab(vm, c, !locked)
+        else -> BlurTab(vm, c, !locked, Modifier.weight(1f))
     }
 }
 
@@ -190,6 +203,59 @@ private fun ColumnScope.CurveTab(vm: EditorViewModel, c: Clip, enabled: Boolean)
             )
         }
     } else CurveDock(vm, embedded = true)
+}
+
+/** Motion Blur from the transform: Tune is the shutter in frames, as AbsentMotion's effect. */
+@Composable
+private fun BlurTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Modifier) {
+    val mb = c.motionBlur
+    Column(
+        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Motion Blur", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (c.keys.isEmpty()) "Add keyframes first: the blur follows the movement between them."
+                    else "The picture smears along its keyframed movement, in the preview and the export.",
+                    color = Palette.TextDim, fontSize = 11.5.sp, lineHeight = 15.sp,
+                )
+            }
+            Switch(
+                checked = mb.tune > 0f,
+                onCheckedChange = { vm.setMotionBlur(mb.copy(tune = if (it) 1f else 0f)) },
+                enabled = enabled,
+                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Palette.Accent),
+            )
+        }
+        ValueSlider("Tune", mb.tune, 0f, 2f, "%.2f", enabled, 0f, 4f) { v ->
+            vm.setMotionBlur(mb.copy(tune = v.coerceIn(0f, 4f)))
+        }
+        Text(
+            "Tune 1.00 is a full frame of shutter. Higher smears further, past one frame.",
+            color = Palette.TextDim, fontSize = 11.sp, lineHeight = 14.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        BlurToggle("Position", mb.position, enabled) { vm.setMotionBlur(mb.copy(position = it)) }
+        BlurToggle("Scale", mb.scale, enabled) { vm.setMotionBlur(mb.copy(scale = it)) }
+        BlurToggle("Angle", mb.rotation, enabled) { vm.setMotionBlur(mb.copy(rotation = it)) }
+    }
+}
+
+@Composable
+private fun BlurToggle(label: String, on: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Kit.RaisedFill)
+            .border(1.dp, Kit.Rim, RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = Palette.Text, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
+        Switch(
+            checked = on, onCheckedChange = onChange, enabled = enabled,
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Palette.Accent),
+        )
+    }
 }
 
 @Composable

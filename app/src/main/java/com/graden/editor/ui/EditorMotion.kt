@@ -242,12 +242,11 @@ internal fun PreviewOnStage(stage: PreviewStage, page: Page, canvasAspect: Float
 
 // ---- the dock --------------------------------------------------------------------------------------------------------
 
-internal enum class Dock { FX, CURVE, TRANSFORM, BLEND, TEXT, BEATS }
+internal enum class Dock { FX, CURVE, BLEND, TEXT, BEATS }
 
 internal val EditorViewModel.dock: Dock?
     get() = when {
         fxTarget != null -> Dock.FX
-        transformClipId != null -> Dock.TRANSFORM
         curveKeySrc != null -> Dock.CURVE
         blendClipId != null -> Dock.BLEND
         textPanelFor != null -> Dock.TEXT
@@ -393,7 +392,6 @@ internal fun DockPanel(vm: EditorViewModel, dock: DockState, from: Edge, modifie
         when (kind) {
             Dock.FX -> FxDock(vm)
             Dock.CURVE -> CurveDock(vm)
-            Dock.TRANSFORM -> TransformDock(vm)
             Dock.BLEND -> BlendDock(vm)
             Dock.TEXT -> TextDock(vm)
             Dock.BEATS -> BeatsDock(vm)

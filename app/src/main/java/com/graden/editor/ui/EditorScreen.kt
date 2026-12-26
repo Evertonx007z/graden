@@ -384,7 +384,9 @@ fun EditorScreen(vm: EditorViewModel) {
             val modes = page != Page.EDIT
             // Stabilize and Cinema bring their own page; Color opens in the tablet layout's side panel instead.
             val pages = page == Page.STAB || page == Page.CINEMA
-            when (shape) {
+            // Transform has a page of its own, like Trim: picture, transport, timeline, controls.
+            if (vm.transformClipId != null) TransformPage(vm, w, h) { timelineBounds = it }
+            else when (shape) {
                 // Upright phones and tablets: rounded cards on a darker ground, so the picture, the timeline and the
                 // tools (or an open page) each read as their own part.
                 // Upright phone, editing: the picture and the timeline share the height, split by a grip that is dragged
@@ -840,6 +842,48 @@ private fun Modifier.resizeBar(hPx: Float, share: Float, lo: Float, hi: Float, o
 /** How the editor is arranged for the window it has (see EditorScreen). */
 private enum class EditorLayout { PHONE, TALL, SIDE, MINI, TABLETOP, STUDIO }
 
+/**
+ * Transform on a page of its own, as Trim has: the picture, the transport, the project's own timeline (so
+ * picture clips play and scrub like everything else) and the controls with room to breathe — Curve's graph
+ * most of all. On its side the controls sit beside the picture instead of under the timeline.
+ */
+@Composable
+private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h: androidx.compose.ui.unit.Dp, onTimelineBounds: (Rect) -> Unit) {
+    BackHandler { vm.closeTransform(keep = true) }
+    val timeline: @Composable (Modifier) -> Unit = { m ->
+        Box(m.pane().onGloballyPositioned { onTimelineBounds(it.boundsInRoot()) }) {
+            TimelineView(vm, Modifier.fillMaxSize())
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(Modifier.fillMaxWidth().height(48.dp).pane().padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { BarKey(Lucide.X, "Cancel Transform") { vm.closeTransform(keep = false) } }
+            Text("Transform", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { DoneKey { vm.closeTransform(keep = true) } }
+        }
+        if (w > h) Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(Modifier.fillMaxWidth().weight(1f).pane()) { PreviewSlot(Modifier.fillMaxSize()) }
+                Transport(vm)
+                timeline(Modifier.fillMaxWidth().height((h * 0.34f).coerceIn(110.dp, 190.dp)))
+            }
+            Column(Modifier.width((w * 0.42f).coerceIn(320.dp, 520.dp)).fillMaxHeight().pane().padding(vertical = 8.dp)) {
+                TransformControls(vm)
+            }
+        } else {
+            // Upright, the controls get the room: a smaller picture and timeline, Curve's graph the rest.
+            Box(Modifier.fillMaxWidth().height((h * 0.2f).coerceIn(130.dp, 200.dp)).pane()) {
+                PreviewSlot(Modifier.fillMaxSize())
+            }
+            Transport(vm)
+            timeline(Modifier.fillMaxWidth().height((h * 0.14f).coerceIn(96.dp, 132.dp)))
+            Column(Modifier.fillMaxWidth().weight(1f).pane().padding(vertical = 8.dp)) {
+                TransformControls(vm)
+            }
+        }
+    }
+}
+
 /** The edit page under the preview: transport, timeline, and the tools for what is selected. */
 @Composable
 private fun ColumnScope.EditBody(vm: EditorViewModel, soon: (String) -> Unit, tools: Boolean = true, transport: Boolean = true, onTimelineBounds: (Rect) -> Unit) {
@@ -1063,6 +1107,7 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
             factory = { ctx -> GradedVideoView(ctx, "still").apply { onInput = playerInput(vm.still); pictureOutput(vm.still, this) } },
             update = {
                 it.setLook(vm.gradeFor(top), topAspect, vm.meta.scaling == "Fill", vm.cmFor(top, native = true), vm.layersFor(top))
+                it.motionBlurProvider = { vm.motionBlurFor(top) }
                 it.setStab(vm.stabFor(top)) { _ -> vm.stabStillUs(top) }
                 it.cinema = vm.cinemaFor(top)
             },
@@ -1101,6 +1146,7 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
                 // Graded as the clip whose frame it is showing (set together with its shape when that frame arrives).
                 val sc = vm.scrubClip ?: top
                 it.setLook(vm.gradeFor(sc), aspect, vm.meta.scaling == "Fill", vm.cmFor(sc, native = false, scrub = true), vm.layersFor(sc))
+                it.motionBlurProvider = { vm.motionBlurFor(sc) }
                 // The scrub decoder stamps each frame with its own time.
                 it.setStab(vm.stabFor(sc)) { ns -> ns / 1000L }
                 it.cinema = vm.cinemaFor(sc)
@@ -1449,6 +1495,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                     },
                     update = {
                         it.setLook(vm.gradeFor(shownClip), pictureAspect, vm.meta.scaling == "Fill", vm.cmFor(shownClip, native = false), vm.layersFor(shownClip))
+                        it.motionBlurProvider = { vm.motionBlurFor(shownClip) }
                         // A photo is drawn from its own file, whatever the player is up to.
                         it.setPhoto(asset?.takeIf { a -> a.isImage }?.uri)
                         it.setBlend(shownClip?.blend ?: com.graden.editor.Blend.NORMAL)
@@ -1491,6 +1538,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                 factory = { ctx -> GradedVideoView(ctx, "R${t.id}") },
                 update = {
                     it.setLook(vm.gradeFor(here), restAspect, vm.meta.scaling == "Fill", vm.cmFor(here, native = true), vm.layersFor(here))
+                    it.motionBlurProvider = { vm.motionBlurFor(here) }
                     it.setBlend(here?.blend ?: com.graden.editor.Blend.NORMAL)
                     // At rest the original's own frame: its full resolution is there to show.
                     it.setDetail(zoomOf(here, centre), restAsset?.width ?: 0, shownFracOf(restAspect, (vm.meta.width.toFloat() / vm.meta.height.coerceAtLeast(1)), vm.meta.scaling == "Fill"))

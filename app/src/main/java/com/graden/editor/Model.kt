@@ -129,6 +129,8 @@ data class Clip(
     val beats: List<Long> = emptyList(),
     /** The group of linked clips this one belongs to: they move together; 0: not linked. */
     val link: Long = 0L,
+    /** Shutter blur from the keyframed transform (AbsentMotion's Motion Blur); tune 0 is off. */
+    val motionBlur: MotionBlur = MotionBlur(),
 ) {
     /** The beats it plays, as times on the timeline. */
     val beatTimes: List<Long> get() = if (beats.isEmpty()) beats else beats.filter { it in inUs until outUs }.map { startUs + localOfSrc(it) }

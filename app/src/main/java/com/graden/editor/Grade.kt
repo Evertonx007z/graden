@@ -307,6 +307,9 @@ uniform vec2 uTexel;
 CM_FUNCS
 uniform vec4 uL[72];
 uniform float uTime;
+// Transform motion blur: uMB[0] = (slide x, slide y, zoom rate, turn rate), uMB[1] = (pivot x, pivot y, samples, on).
+uniform vec4 uMB[2];
+float mbAlpha = 1.0;
 // Earlier frames (temporal noise reduction and motion blur), in picture coordinates, newest first; and how many.
 uniform sampler2D uH1;
 uniform sampler2D uH2;
@@ -489,11 +492,36 @@ vec3 motionBlur(vec2 q, vec3 c) {
     return mix(c, acc / n, uL[5].z * moved);
 }
 
+/** The picture smeared along its keyframed movement over the shutter (see uMB), averaged over the samples. */
+vec3 transformBlur(vec2 q) {
+    vec2 pc = pic(q);
+    vec2 rel = pc - uMB[1].xy;
+    // Displacement over the whole shutter, in picture coordinates (aspect-corrected for zoom and turn).
+    vec2 relA = rel * vec2(aspect(), 1.0);
+    vec2 dispA = uMB[0].xy * vec2(aspect(), 1.0) + relA * uMB[0].z + vec2(-relA.y, relA.x) * uMB[0].w;
+    vec2 disp = dispA / vec2(aspect(), 1.0);
+    float up = uL[71].y > 0.5 ? -1.0 : 1.0;
+    vec3 acc = vec3(0.0);
+    float inside = 0.0;
+    float n = clamp(uMB[1].z, 2.0, 16.0);
+    for (int i = 0; i < 16; i++) {
+        if (float(i) >= n) break;
+        float s = (float(i) + 0.5) / n - 0.5;
+        vec2 at = pc - disp * s;
+        vec2 e = step(vec2(0.0), at) * step(at, vec2(1.0));
+        inside += e.x * e.y;
+        acc += raw(q - vec2(disp.x, disp.y * up) * s);
+    }
+    mbAlpha = inside / n;
+    return acc / n;
+}
+
 vec3 inputAt(vec2 p0) {
     vec2 p = weave(p0);
     vec2 q = lensUv(p);
     vec3 c;
-    if (uL[4].x > 0.5 && uL[4].y != 0.0) {
+    if (uMB[1].w > 0.5) c = transformBlur(q);
+    else if (uL[4].x > 0.5 && uL[4].y != 0.0) {
         // Lateral chromatic aberration: red and blue scaled the opposite ways about the centre.
         vec2 d = q - 0.5;
         c = vec3(raw(0.5 + d * (1.0 + uL[4].y)).r, raw(q).g, raw(0.5 + d * (1.0 - uL[4].y)).b);
@@ -954,7 +982,7 @@ void main() {
     vec3 o = fin(c);
     // Highlight: what the secondary selects in its colours, the rest a flat grey, as in Resolve.
     if (uL[71].w > 0.5) o = mix(vec3(0.16 + luma(o) * 0.2), o, gSecMask);
-    gl_FragColor = vec4(o, 1.0);
+    gl_FragColor = vec4(o * mbAlpha, mbAlpha);
 }
 """
 }

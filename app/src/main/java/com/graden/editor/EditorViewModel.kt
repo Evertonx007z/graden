@@ -4414,6 +4414,22 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (curveEditing() == null) curveKeySrc = curveSegment()?.first?.srcUs
     }
 
+    /** Sets the Transform clip's Motion Blur, as part of the sheet's visit. */
+    fun setMotionBlur(mb: MotionBlur) {
+        editTransformClip { it.copy(motionBlur = mb) }
+    }
+
+    /** The shader's Motion Blur uniforms for [c] at the playhead, or null when off or still. */
+    fun motionBlurFor(c: Clip?): FloatArray? {
+        if (c == null || !c.motionBlur.on) return null
+        val a = assets[c.assetId] ?: return null
+        val aspect = if (a.width > 0 && a.height > 0) a.width.toFloat() / a.height else 16f / 9f
+        return c.motionBlurUniforms(
+            playheadUs - c.startUs, (1_000_000f / fps.coerceAtLeast(1f)).toLong(),
+            meta.aspect, aspect, meta.scaling == "Fill", centreScaleOf(c),
+        )
+    }
+
     /** The clip the sheet works on, as it is now. */
     fun transformClip(): Clip? = transformClipId?.let(::locate)?.clip
 
