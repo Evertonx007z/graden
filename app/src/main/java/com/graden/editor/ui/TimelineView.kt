@@ -257,16 +257,16 @@ private val FootprintEdge = Color(0xFF4A4D58)
  * closed as tracks come and go.
  */
 @Composable
-fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
+fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boolean = false) {
     com.graden.editor.RecomposeProbe.hit("TimelineView")
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val compact = vm.timelineCompact
-    val g = remember(density, compact) {
+    val g = remember(density, compact, lean) {
         with(density) {
             Geo(
-                dp = 1.dp.toPx(), rulerH = (if (compact) 26.dp else 34.dp).toPx(), headerW = HeaderW.toPx(), handleW = 18.dp.toPx(), corner = 6.dp.toPx(),
+                dp = 1.dp.toPx(), rulerH = (if (compact) 26.dp else 34.dp).toPx(), headerW = (if (lean) 34.dp else HeaderW).toPx(), handleW = 18.dp.toPx(), corner = 6.dp.toPx(),
                 minTick = 44.dp.toPx(), minPps = 0.02.dp.toPx(), maxPps = 320.dp.toPx(), basePps = 48.dp.toPx(),
             )
         }
@@ -1104,11 +1104,11 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
         // The headers run down the left edge of the screen, where the system's back gesture would
         // otherwise take touches away; this strip is kept for the app so a lane can be held and dragged.
         val rulerDp = with(density) { g.rulerH.toDp() }
-        Box(Modifier.padding(top = rulerDp).width(HeaderW).fillMaxHeight().systemGestureExclusion())
+        Box(Modifier.padding(top = rulerDp).width(with(density) { g.headerW.toDp() }).fillMaxHeight().systemGestureExclusion())
         // One dark strip behind every header (clips slide under it), drawn once, so no header's shadow is cut off by
         // the next one; its right edge fades into the lanes instead of ending in a hard line.
         Box(
-            Modifier.padding(top = rulerDp).width(HeaderW + 24.dp).fillMaxHeight().background(
+            Modifier.padding(top = rulerDp).width(with(density) { g.headerW.toDp() } + 24.dp).fillMaxHeight().background(
                 Brush.horizontalGradient(
                     0f to Color(0xFF07080A), 0.67f to Color(0xFF07080A), 0.76f to Color(0xD907080A), 0.85f to Color(0x8007080A),
                     0.93f to Color(0x3007080A), 1f to Color.Transparent,
@@ -1125,7 +1125,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
             val tag = RoundedCornerShape(if (low) (lowH * 0.22f).coerceIn(4.dp, 9.dp) else 10.dp)
             val edge = if (la.lane.video) Palette.VideoLabel else Palette.AudioLabel
             if (h >= 2f) Column(
-                Modifier.offset { IntOffset(0, (la.top.value - vm.laneScroll - g.rulerH).roundToInt()) }.width(HeaderW).height(lowH)
+                Modifier.offset { IntOffset(0, (la.top.value - vm.laneScroll - g.rulerH).roundToInt()) }.width(with(density) { g.headerW.toDp() }).height(lowH)
                     .padding(horizontal = 3.dp, vertical = if (low) (lowH * 0.07f).coerceIn(1.dp, 3.dp) else 3.dp)
                     .then(if (id == vm.reorderingTrack) Modifier.raised(tag, on = true) else Modifier.raised(tag, elevation = if (low) 2.dp else 3.dp))
                     .alpha(if (id < 0) 0.5f else 1f)
@@ -1147,7 +1147,9 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 val sound = if (la.lane.video) vm.laneHasSound(id) else true
                 // A tall lane: the name over its lock / hide / mute button. A short one (landscape): side by side, so the
                 // button is always there and always inside the card.
-                if (!low) Column(
+                if (lean) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(label, color = ink, fontSize = 11.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
+                } else if (!low) Column(
                     Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
                 ) {
@@ -1169,7 +1171,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
         }
         // The clip's action bar, after a second tap on it; hidden while it is dragged or trimmed. It stays inside the
         // lanes' area: over its clip, or under it when the clip is at the top, never over the playback buttons.
-        val bar = vm.actionBar && vm.dock == null && vm.movingClipId == null && vm.trimSide == 0 && vm.drop == null
+        val bar = !lean && vm.actionBar && vm.dock == null && vm.movingClipId == null && vm.trimSide == 0 && vm.drop == null
         val barClip = remember { mutableStateOf<Long?>(null) }
         if (bar) barClip.value = vm.selectedClipId
         barClip.value?.let(vm::locate)?.let { l ->
@@ -1183,12 +1185,11 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier) {
         gapShown.value?.let { gp ->
             anims.firstOrNull { it.lane.key == gp.trackId }?.let { la ->
                 val pseudo = EditorViewModel.Located(gp.trackId, Clip(-1L, 0, 0L, gp.endUs - gp.startUs, gp.startUs), gp.startUs)
-                val show = gapNow != null && vm.dock == null && vm.movingClipId == null && vm.trimSide == 0 && vm.drop == null
+                val show = !lean && gapNow != null && vm.dock == null && vm.movingClipId == null && vm.trimSide == 0 && vm.drop == null
                 ClipActionBar(vm, pseudo, show, g.rulerH, g.headerW, { la.top.value - vm.laneScroll }, { la.height.value }, gap = true)
             }
         }
-        MultiSelUi(vm, marqueeA)
-        RangeOverlay(vm)
+        if (!lean) { MultiSelUi(vm, marqueeA); RangeOverlay(vm) }
     }
 }
 

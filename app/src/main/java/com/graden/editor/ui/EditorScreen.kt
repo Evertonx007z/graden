@@ -843,17 +843,38 @@ private fun Modifier.resizeBar(hPx: Float, share: Float, lo: Float, hi: Float, o
 private enum class EditorLayout { PHONE, TALL, SIDE, MINI, TABLETOP, STUDIO }
 
 /**
- * Transform on a page of its own, as Trim has: the picture, the transport, the project's own timeline (so
- * picture clips play and scrub like everything else) and the controls with room to breathe — Curve's graph
- * most of all. On its side the controls sit beside the picture instead of under the timeline.
+ * Transform on a page of its own, as Trim has: the picture, a lean deck and timeline, and the controls, with
+ * the white grip between picture and panel to share the height by hand. The timeline is the project's own
+ * (lean: lane names only, no Scenes, no action bars), so picture clips play and scrub like everything else.
+ * On its side the controls sit beside the picture instead of under the timeline.
  */
 @Composable
 private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h: androidx.compose.ui.unit.Dp, onTimelineBounds: (Rect) -> Unit) {
     BackHandler { vm.closeTransform(keep = true) }
-    val timeline: @Composable (Modifier) -> Unit = { m ->
-        Box(m.pane().onGloballyPositioned { onTimelineBounds(it.boundsInRoot()) }) {
-            TimelineView(vm, Modifier.fillMaxSize())
+    val deck: @Composable () -> Unit = {
+        PageDeck(
+            left = { k ->
+                Column {
+                    DeckTime(Palette.Accent, 12.5f, k) { vm.tc(vm.playheadUs) }
+                    Text(vm.tc(vm.totalUs), color = Palette.TextDim, fontSize = k.sp(10f), lineHeight = k.sp(12f), fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
+                }
+            },
+            right = { k -> UndoRedo(vm, k) },
+        ) { k ->
+            DeckButton(Lucide.PrevCut, "Previous cut", k, side = 33f) { vm.jumpClip(-1) }
+            DeckButton(Lucide.FrameBack, "Back one frame", k, side = 33f) { vm.stepFrames(-1) }
+            PlayKey(vm.isPlaying, k.dp(44f)) { vm.togglePlay() }
+            DeckButton(Lucide.FrameForward, "Forward one frame", k, side = 33f) { vm.stepFrames(1) }
+            DeckButton(Lucide.NextCut, "Next cut", k, side = 33f) { vm.jumpClip(1) }
         }
+    }
+    val timeline: @Composable (Modifier) -> Unit = { m ->
+        Box(m.padding(horizontal = 10.dp).onGloballyPositioned { onTimelineBounds(it.boundsInRoot()) }) {
+            TimelineView(vm, Modifier.fillMaxSize(), lean = true)
+        }
+    }
+    val picture: @Composable (Modifier) -> Unit = { m ->
+        Box(m.background(Color.Black).pane()) { PreviewSlot(Modifier.fillMaxSize()) }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth().height(48.dp).pane().padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -861,23 +882,20 @@ private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h
             Text("Transform", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { DoneKey { vm.closeTransform(keep = true) } }
         }
-        if (w > h) Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Box(Modifier.fillMaxWidth().weight(1f).pane()) { PreviewSlot(Modifier.fillMaxSize()) }
-                Transport(vm)
-                timeline(Modifier.fillMaxWidth().height((h * 0.34f).coerceIn(110.dp, 190.dp)))
+        if (w > h) ResizableSplit(true, 0.dp, Modifier.fillMaxWidth().weight(1f)) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                picture(Modifier.fillMaxWidth().weight(1f))
+                Column(Modifier.fillMaxWidth().pane().padding(bottom = 6.dp)) {
+                    deck()
+                    timeline(Modifier.fillMaxWidth().height((h * 0.34f).coerceIn(96.dp, 170.dp)))
+                }
             }
-            Column(Modifier.width((w * 0.42f).coerceIn(320.dp, 520.dp)).fillMaxHeight().pane().padding(vertical = 8.dp)) {
-                TransformControls(vm)
-            }
-        } else {
-            // Upright, the controls get the room: a smaller picture and timeline, Curve's graph the rest.
-            Box(Modifier.fillMaxWidth().height((h * 0.2f).coerceIn(130.dp, 200.dp)).pane()) {
-                PreviewSlot(Modifier.fillMaxSize())
-            }
-            Transport(vm)
-            timeline(Modifier.fillMaxWidth().height((h * 0.14f).coerceIn(96.dp, 132.dp)))
-            Column(Modifier.fillMaxWidth().weight(1f).pane().padding(vertical = 8.dp)) {
+            Column(Modifier.fillMaxSize().pane().padding(vertical = 8.dp)) { TransformControls(vm) }
+        } else ResizableSplit(false, 560.dp, Modifier.fillMaxWidth().weight(1f)) {
+            picture(Modifier.fillMaxSize().padding(bottom = 5.dp))
+            Column(Modifier.fillMaxSize().pane().padding(top = 10.dp, bottom = 8.dp)) {
+                deck()
+                timeline(Modifier.fillMaxWidth().height(118.dp))
                 TransformControls(vm)
             }
         }
@@ -1093,6 +1111,10 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
         }
         // At rest, the original file's frame covers the proxy the lanes are showing.
         val top by remember { derivedStateOf { vm.shownTopClip } }
+        val topMb by remember { derivedStateOf { vm.motionBlurFor(vm.shownTopClip) } }
+        val scrubMb by remember { derivedStateOf { vm.motionBlurFor(vm.scrubClip ?: vm.shownTopClip) } }
+        val topMbNow = topMb
+        val scrubMbNow = scrubMb
         val topAsset = top?.let { vm.assets[it.assetId] }
         val topAspect = topAsset?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: (16f / 9f)
         AndroidView(
@@ -1107,7 +1129,7 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
             factory = { ctx -> GradedVideoView(ctx, "still").apply { onInput = playerInput(vm.still); pictureOutput(vm.still, this) } },
             update = {
                 it.setLook(vm.gradeFor(top), topAspect, vm.meta.scaling == "Fill", vm.cmFor(top, native = true), vm.layersFor(top))
-                it.motionBlurProvider = { vm.motionBlurFor(top) }
+                it.motionBlur = topMbNow
                 it.setStab(vm.stabFor(top)) { _ -> vm.stabStillUs(top) }
                 it.cinema = vm.cinemaFor(top)
             },
@@ -1146,7 +1168,7 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
                 // Graded as the clip whose frame it is showing (set together with its shape when that frame arrives).
                 val sc = vm.scrubClip ?: top
                 it.setLook(vm.gradeFor(sc), aspect, vm.meta.scaling == "Fill", vm.cmFor(sc, native = false, scrub = true), vm.layersFor(sc))
-                it.motionBlurProvider = { vm.motionBlurFor(sc) }
+                it.motionBlur = scrubMbNow
                 // The scrub decoder stamps each frame with its own time.
                 it.setStab(vm.stabFor(sc)) { ns -> ns / 1000L }
                 it.cinema = vm.cinemaFor(sc)
@@ -1434,6 +1456,8 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                 val heldId = lp.heldClipId(k)
                 val shownClip = fx?.clips?.get(k) ?: heldId?.let { id -> t.clips.firstOrNull { it.id == id } } ?: here
                 val centreK = shownClip?.let(vm::centreScaleOf) ?: centre
+                val mb by remember(shownClip?.id, shownClip?.motionBlur) { derivedStateOf { vm.motionBlurFor(shownClip) } }
+                val mbNow = mb
                 val tf = shownClip?.tf ?: com.graden.editor.Tf()
                 val asset = shownClip?.let { vm.assets[it.assetId] }
                 val pictureAspect = asset?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: (16f / 9f)
@@ -1495,7 +1519,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                     },
                     update = {
                         it.setLook(vm.gradeFor(shownClip), pictureAspect, vm.meta.scaling == "Fill", vm.cmFor(shownClip, native = false), vm.layersFor(shownClip))
-                        it.motionBlurProvider = { vm.motionBlurFor(shownClip) }
+                        it.motionBlur = mbNow
                         // A photo is drawn from its own file, whatever the player is up to.
                         it.setPhoto(asset?.takeIf { a -> a.isImage }?.uri)
                         it.setBlend(shownClip?.blend ?: com.graden.editor.Blend.NORMAL)
@@ -1514,6 +1538,8 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
             val restTf = here?.tf ?: com.graden.editor.Tf()
             val restAsset = here?.let { vm.assets[it.assetId] }
             val restAspect = restAsset?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: (16f / 9f)
+            val restMb by remember(here?.id, here?.motionBlur) { derivedStateOf { vm.motionBlurFor(here) } }
+            val restMbNow = restMb
             AndroidView(
                 modifier = Modifier.fillMaxSize().zIndex(2f).graphicsLayer {
                     if ((here?.blend ?: 0) != com.graden.editor.Blend.NORMAL) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
@@ -1538,7 +1564,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                 factory = { ctx -> GradedVideoView(ctx, "R${t.id}") },
                 update = {
                     it.setLook(vm.gradeFor(here), restAspect, vm.meta.scaling == "Fill", vm.cmFor(here, native = true), vm.layersFor(here))
-                    it.motionBlurProvider = { vm.motionBlurFor(here) }
+                    it.motionBlur = restMbNow
                     it.setBlend(here?.blend ?: com.graden.editor.Blend.NORMAL)
                     // At rest the original's own frame: its full resolution is there to show.
                     it.setDetail(zoomOf(here, centre), restAsset?.width ?: 0, shownFracOf(restAspect, (vm.meta.width.toFloat() / vm.meta.height.coerceAtLeast(1)), vm.meta.scaling == "Fill"))

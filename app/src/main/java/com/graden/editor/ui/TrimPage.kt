@@ -611,7 +611,7 @@ internal fun sidewaysPhone(): Boolean {
  * scroll inside whatever room they are given, so a big picture never pushes them off the screen.
  */
 @Composable
-private fun ResizableSplit(side: Boolean, panelNeed: androidx.compose.ui.unit.Dp, modifier: Modifier, content: @Composable () -> Unit) {
+internal fun ResizableSplit(side: Boolean, panelNeed: androidx.compose.ui.unit.Dp, modifier: Modifier, content: @Composable () -> Unit) {
     // Null: the default, the controls exactly as tall as they need (upright) or 55% of the width (sideways); a drag
     // of the grip sets the picture's share by hand until the page is left.
     var frac by androidx.compose.runtime.saveable.rememberSaveable(side) { mutableStateOf<Float?>(null) }

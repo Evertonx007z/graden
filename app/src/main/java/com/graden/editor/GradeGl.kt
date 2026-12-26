@@ -398,7 +398,7 @@ private class GlCore(name: String) {
         GLES20.glViewport(0, 0, w, h)
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-        motionBlur = v.motionBlurProvider?.invoke()
+        motionBlur = v.motionBlur
         val grade = v.gradeUniforms
         val still = v.shownStill
         // What this grade needs besides the frame: the blurred copy (halation, bloom, deflicker) and earlier frames.
@@ -651,9 +651,13 @@ class GradedVideoView(context: Context, val key: String) : TextureView(context),
     /** Cinema on the clip shown, measured and resolved (null: none). Redraws when it changes. */
     @Volatile internal var cinema: CinemaRun? = null
         set(v) { if (field !== v) { field = v; redraw() } }
-    /** Transform motion blur uniforms for the clip shown, read afresh on every draw (null: off). */
-    @Volatile internal var motionBlurProvider: (() -> FloatArray?)? = null
-        set(v) { field = v; redraw() }
+    /** Transform motion blur uniforms for the clip shown at the playhead (null: off). Set from composition. */
+    @Volatile internal var motionBlur: FloatArray? = null
+        set(v) {
+            if (v?.contentEquals(field ?: FloatArray(0)) == true || (v == null && field == null)) return
+            field = v
+            redraw()
+        }
     internal val dofSettle = Runnable { redraw() }
 
     /** Sets the stabilisation; redraws when it changed. */
