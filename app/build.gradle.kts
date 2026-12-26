@@ -17,7 +17,7 @@ val signing = Properties().apply {
 }
 
 android {
-    namespace = "com.graden.editor"
+    namespace = "com.graden.editor.dev"
     compileSdk = 35
     defaultConfig {
         applicationId = "com.graden.editor"
