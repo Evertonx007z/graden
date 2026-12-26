@@ -20,7 +20,7 @@ android {
     namespace = "com.graden.editor"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.graden.editor"
+        applicationId = "com.graden.editor.motion"
         minSdk = 29
         targetSdk = 35
         versionCode = providers.environmentVariable("VERSION_CODE")
