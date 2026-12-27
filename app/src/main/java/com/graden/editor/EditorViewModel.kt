@@ -4514,7 +4514,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (locate(c.id)?.trackId in lockedTracks) { tell("Layer locked"); return }
         canvasEditStart()
         editTransformClip { p.applyTo(it) }
-        curveKeySrc = curveSegment()?.first?.srcUs
+        // Os keyframes mudaram: aponta a aba Curve para o trecho novo, com o playhead de volta no clip.
+        curveKeySrc = null
+        prepareTransformCurve()
         tell("Preset applied")
     }
 

@@ -14,7 +14,10 @@ data class TransformPreset(val name: String, val tf: Tf, val keys: List<Key>, va
         val len = (c.outUs - c.inUs).toDouble()
         return c.copy(
             tf = c.tf.copy(x = tf.x, y = tf.y, scale = tf.scale, rot = tf.rot, pivotX = tf.pivotX, pivotY = tf.pivotY),
-            keys = keys.map { it.copy(srcUs = c.inUs + Math.round(it.srcUs / SPAN * len)) },
+            // Num clip bem mais curto, dois keyframes próximos podem arredondar para o mesmo tempo:
+            // fica só o último de cada tempo, senão viram um ponto só para curva e remoção.
+            keys = keys.map { it.copy(srcUs = c.inUs + Math.round(it.srcUs / SPAN * len)) }
+                .associateBy { it.srcUs }.values.sortedBy { it.srcUs },
             motionBlur = blur,
         )
     }
