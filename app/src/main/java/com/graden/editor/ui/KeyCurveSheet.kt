@@ -80,7 +80,11 @@ private val Warm = Brush.verticalGradient(listOf(Color(0xFF3A2918), Color(0xFF26
 @Composable
 internal fun ColumnScope.CurveDock(vm: EditorViewModel, embedded: Boolean = false) {
     val seg = vm.curveEditing()
-    LaunchedEffect(vm.curveKeySrc, seg == null) { if (!embedded && vm.curveKeySrc != null && seg == null) vm.closeCurve() }
+    LaunchedEffect(vm.curveKeySrc, seg == null) {
+        if (seg == null && !embedded && vm.curveKeySrc != null) vm.closeCurve()
+        // Embutida, o trecho pode sumir debaixo dela (desfazer um preset troca os tempos): reprepara sozinha.
+        else if (seg == null && embedded) vm.prepareTransformCurve()
+    }
     var last by remember { mutableStateOf(seg) }
     if (seg != null) last = seg
     val (a, _) = last ?: return
