@@ -119,6 +119,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var canRedo by mutableStateOf(false)
         private set
+    // Steps inside a sheet's visit (Transform, Curve, Blend), so undo takes them back one by one instead of
+    // the whole visit at once. A drag or slider is one step: edits closer than a breath apart belong to it.
+    // Declared here, above the init that applies the first tracks and reads them for canUndo/canRedo.
+    private val visitUndo = ArrayDeque<List<Track>>()
+    private val visitRedo = ArrayDeque<List<Track>>()
+    private var visitMarkAt = 0L
 
     var mediaBoxOpen by mutableStateOf(false)
     /** O arquivo aberto na pré-visualização rápida da caixa de mídia (null: fechada). */
@@ -4002,11 +4008,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     // ---- placing pictures on the canvas ----------------------------------------------
 
     private var canvasBefore: List<Track>? = null
-    // Steps inside a sheet's visit (Transform, Curve, Blend), so undo takes them back one by one instead of
-    // the whole visit at once. A drag or slider is one step: edits closer than a breath apart belong to it.
-    private val visitUndo = ArrayDeque<List<Track>>()
-    private val visitRedo = ArrayDeque<List<Track>>()
-    private var visitMarkAt = 0L
 
     /** A live change inside a visit: remembered as its own undo step, coalesced while a drag runs on. */
     private fun liveTracks(ts: List<Track>) {

@@ -916,6 +916,7 @@ class GradedVideoView(context: Context, val key: String) : TextureView(context),
     }
 
     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+        if (width == viewW && height == viewH) return
         viewW = width; viewH = height
         // The detail buffer was sized for the old view (the Transform page's smaller picture, say): work it
         // out again for this size, or the picture comes back zoomed by the old buffer's ratio.
