@@ -1,5 +1,9 @@
 package com.graden.editor.ui
 
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -95,6 +99,13 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
             3 -> c.motionBlur.tune > 0f
             else -> false
         }
+        var presets by remember { mutableStateOf(false) }
+        Text(
+            "Presets", color = Palette.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(end = 8.dp).clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
+                .clickable { presets = true }.padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+        if (presets) PresetDialog(vm) { presets = false }
         if (changed && !locked) Text(
             "Reset", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
@@ -117,6 +128,36 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
         2 -> CurveTab(vm, c, !locked)
         else -> BlurTab(vm, c, !locked, Modifier.weight(1f))
     }
+}
+
+/** Saves the clip's Transform under a name, and puts a saved one on this clip. */
+@Composable
+private fun PresetDialog(vm: EditorViewModel, onClose: () -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Transform presets") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    name, { name = it }, label = { Text("Name (optional)") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(onClick = { vm.saveTransformPreset(name.trim()); name = "" }) { Text("Save current", color = Palette.Accent) }
+                Column(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                    if (vm.transformPresets.isEmpty()) Text("No presets yet.", color = Palette.TextDim, fontSize = 12.sp)
+                    for (p in vm.transformPresets) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            p.name, color = Palette.Text, fontSize = 14.sp,
+                            modifier = Modifier.weight(1f).clickable { vm.applyTransformPreset(p); onClose() }.padding(vertical = 12.dp),
+                        )
+                        TextButton(onClick = { vm.deleteTransformPreset(p.name) }) { Text("Delete", color = Palette.TextDim) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close", color = Palette.Accent) } },
+    )
 }
 
 @Composable

@@ -4479,6 +4479,45 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    // ---- Transform presets (kept across projects and restarts) ---------------------------
+
+    private val transformPrefs get() = getApplication<Application>().getSharedPreferences("transforms", 0)
+
+    /** Saved Transform presets, newest first. */
+    var transformPresets by mutableStateOf(loadTransformPresets())
+        private set
+
+    private fun loadTransformPresets(): List<TransformPreset> = runCatching {
+        val a = org.json.JSONArray(getApplication<Application>().getSharedPreferences("transforms", 0).getString("presets", "[]"))
+        (0 until a.length()).map { TransformPreset.fromJson(a.getJSONObject(it)) }
+    }.getOrDefault(emptyList())
+
+    private fun storeTransformPresets(list: List<TransformPreset>) {
+        transformPresets = list
+        transformPrefs.edit().putString("presets", org.json.JSONArray().apply { list.forEach { put(it.toJson()) } }.toString()).apply()
+    }
+
+    fun saveTransformPreset(name: String) {
+        val c = transformClip() ?: return
+        val n = name.ifBlank {
+            generateSequence(1) { it + 1 }.map { "Preset $it" }.first { free -> transformPresets.none { it.name == free } }
+        }
+        storeTransformPresets(listOf(TransformPreset.of(n, c)) + transformPresets.filter { it.name != n })
+        tell("Preset saved")
+    }
+
+    fun deleteTransformPreset(name: String) = storeTransformPresets(transformPresets.filter { it.name != name })
+
+    /** Puts [p] on the Transform sheet's clip, as part of the sheet's visit, so undo and ✕ take it back. */
+    fun applyTransformPreset(p: TransformPreset) {
+        val c = transformClip() ?: return
+        if (locate(c.id)?.trackId in lockedTracks) { tell("Layer locked"); return }
+        canvasEditStart()
+        editTransformClip { p.applyTo(it) }
+        curveKeySrc = curveSegment()?.first?.srcUs
+        tell("Preset applied")
+    }
+
     /** The clip the sheet works on, as it is now. */
     fun transformClip(): Clip? = transformClipId?.let(::locate)?.clip
 
