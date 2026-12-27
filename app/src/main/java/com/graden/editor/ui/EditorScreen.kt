@@ -895,7 +895,7 @@ private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h
             picture(Modifier.fillMaxSize().padding(bottom = 5.dp))
             Column(Modifier.fillMaxSize().pane().padding(top = 10.dp, bottom = 8.dp)) {
                 deck()
-                timeline(Modifier.fillMaxWidth().height(118.dp))
+                if (!vm.curveGraphOpen) timeline(Modifier.fillMaxWidth().height(118.dp))
                 TransformControls(vm)
             }
         }

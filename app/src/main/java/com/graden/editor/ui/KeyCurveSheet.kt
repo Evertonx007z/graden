@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -255,6 +256,11 @@ private fun ColumnScope.PointEditor(
     if (sel >= curve.pts.size - 1) sel = -1
     val span = vm.curveSpan()
     val at = span?.let { (f, t) -> if (vm.playheadUs in f..t && t > f) (vm.playheadUs - f).toFloat() / (t - f) else null }
+    // While the graph is open, Transform hides its timeline so the graph gets the height.
+    DisposableEffect(Unit) {
+        vm.curveGraphOpen = true
+        onDispose { vm.curveGraphOpen = false }
+    }
     SegmentBar(vm, onSwitch)
     PropertyBar(vm, a, onProp)
     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {

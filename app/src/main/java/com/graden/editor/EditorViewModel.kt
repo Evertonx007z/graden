@@ -4325,6 +4325,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** What the Curve sheet is picking a curve for: the whole stretch, or one property of it. */
     var curveProp by mutableStateOf(CurveProp.ALL)
 
+    /** True while the curve graph is open, so the Transform page can give it more height. */
+    var curveGraphOpen by mutableStateOf(false)
+
     fun openCurve() { canvasEditEnd(); curveProp = CurveProp.ALL; curveKeySrc = curveSegment()?.first?.srcUs }
 
     /** Shuts the Curve sheet: [keep] makes what was picked one undo step, else the curve goes back to how it was. */

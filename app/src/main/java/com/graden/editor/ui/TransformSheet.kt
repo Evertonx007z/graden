@@ -84,7 +84,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
         c.keys.isNotEmpty() -> "◆ Sets the keyframe at the playhead"
         else -> "Drag the pad, or set exact values"
     }
-    Row(
+    if (!(tab == 2 && vm.curveGraphOpen)) Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
