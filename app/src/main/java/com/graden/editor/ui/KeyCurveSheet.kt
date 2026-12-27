@@ -107,6 +107,9 @@ internal fun ColumnScope.CurveDock(vm: EditorViewModel, embedded: Boolean = fals
         arm(prop, a)
         if (editing && editStart == null) vm.setCurve(editReset)
     }
+    // O trecho pode trocar por baixo do gráfico aberto (preset aplicado/desfeito): rearma cancelar/reset
+    // a partir do trecho novo, senão o ✕ escreveria a curva do trecho antigo no keyframe novo.
+    LaunchedEffect(vm.curveKeySrc) { if (editing) vm.curveEditing()?.first?.let { arm(vm.curveProp, it) } }
     if (!editing) Presets(vm, a, embedded, onEdit = edit, onSwitch = switch, onProp = pickProp)
     else key(vm.curveKeySrc, vm.curveProp) {
         PointEditor(vm, a, editStart, editReset, onBack = { editing = false }, onSwitch = switch, onProp = pickProp)
