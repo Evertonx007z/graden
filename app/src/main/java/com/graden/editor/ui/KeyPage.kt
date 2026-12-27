@@ -43,9 +43,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
-import com.graden.editor.ShapeLib
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -171,7 +169,7 @@ fun KeyBody(vm: EditorViewModel, modifier: Modifier) {
         Box(Modifier.padding(horizontal = 8.dp).padding(top = 6.dp)) { ColorTimeline(vm, 78.dp) }
         ColorTransport(vm)
         vm.matteProgress?.let { KeyPgWorking(vm, it) }
-        Box(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) { KeyPgSeg(listOf("Key", "Magic mask"), if (vm.keyTool == 2) 1 else 0) { vm.keyTool = if (it == 1) 2 else 0; vm.keyPickArmed = false } }
+        Box(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) { KeyPgSeg(listOf("Key", "Shapes", "Magic mask"), vm.keyTool) { vm.keyTool = it; vm.keyPickArmed = false } }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).padding(bottom = 16.dp)) {
             when (vm.keyTool) {
                 0 -> KeyTab(vm, fx.chroma)
@@ -219,18 +217,15 @@ private fun ShapesTab(vm: EditorViewModel, fx: KeyFx) {
         KeyPgAction(Lucide.Crop, "Box", modifier = Modifier.weight(1f)) { vm.addShape(MaskShape.RECT) }
         KeyPgAction(Lucide.Pencil, "Pen", modifier = Modifier.weight(1f)) { vm.addShape(MaskShape.PATH); vm.keyAddPoints = false }
     }
-    // A split on a button of its own, and the other ready-made shapes behind a second one.
+    // A space of its own for the ready-made shapes: splits, triangle, star, heart and more.
     var library by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KeyPgAction(Lucide.Scissors, "Split", modifier = Modifier.weight(1f)) { vm.addShapePoints(ShapeLib.splits.first().points(vm.keyAspect())) }
-        KeyPgAction(Lucide.Plus, if (library) "Hide shapes" else "More shapes", on = library, modifier = Modifier.weight(1f)) { library = !library }
-    }
+    KeyPgAction(Lucide.Plus, if (library) "Hide shape library" else "Shape library: split, star, heart...", on = library, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { library = !library }
     if (library) ShapeLibraryPanel(onPick = { e -> vm.addShapePoints(e.points(vm.keyAspect())) })
     if (fx.shapes.isEmpty()) { KeyPgNote("Add a shape, then drag it on the picture. Shapes add to each other, cut out of each other, or overlap."); return }
     val i = vm.keyShape.coerceIn(0, fx.shapes.size - 1)
     val sh = fx.shapes[i]
     KeyPgHead("Shape")
-    KeyPgSeg(fx.shapes.mapIndexed { j, s -> "${j + 1} " + when (s.kind) { MaskShape.ELLIPSE -> "Ellipse"; MaskShape.RECT -> "Box"; else -> "Pen" } }, i) { vm.keyShape = it }
+    KeyPgSeg(fx.shapes.mapIndexed { j, s -> "${j + 1} " + when (s.kind) { MaskShape.ELLIPSE -> "Ellipse"; MaskShape.RECT -> "Box"; else -> "Shape" } }, i) { vm.keyShape = it }
     Box(Modifier.padding(top = 8.dp)) { KeyPgSeg(listOf("Add", "Subtract", "Overlap"), sh.mode) { m -> vm.setKeyOnce { k -> k.copy(shapes = k.shapes.mapIndexed { j, s -> if (j == i) s.copy(mode = m) else s }) } } }
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         KeyPgAction(Lucide.Eye, "Invert", on = sh.invert, modifier = Modifier.weight(1f)) { vm.gradeStart(); vm.setShape(i) { it.copy(invert = !it.invert) }; vm.gradeEnd() }
@@ -263,12 +258,10 @@ private fun ShapesTab(vm: EditorViewModel, fx: KeyFx) {
             vm.setKeyOnce { k -> k.copy(shapes = k.shapes.mapIndexed { j, s -> if (j == i) s.copy(keys = s.keys.filter { abs(it.us - us) > 15_000L }) else s }) }
         }
     }
-    // Tracking: the shape follows what is inside it, from the playhead to the end of the clip.
-    val tracking = vm.shapeTrackProgress
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (tracking == null) KeyPgAction(Lucide.SkipForward, "Track forward", modifier = Modifier.weight(1f)) { vm.trackShape(i) }
-        else KeyPgAction(Lucide.X, "Stop (${(tracking * 100).toInt()}%)", modifier = Modifier.weight(1f)) { vm.stopTracking() }
-    }
+    KeyPgAction(Lucide.Wand, if (vm.matteProgress != null) "Working..." else "Track from here", enabled = vm.matteProgress == null && vm.keyTarget?.clip?.let { vm.assets[it.assetId]?.isImage } != true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { vm.trackShape(i) }
+    KeyPgNote("Put the shape on the thing to follow, then Track: it follows forwards and backwards from here.")
+    vm.matteNote?.let { KeyPgNote(it, KeyPgGold) }
+    KeyPgNote(if (sh.keys.isEmpty()) "Or add a key by hand, move the playhead and drag the shape." else if (sh.tracked) "Followed on ${sh.keys.size} frames. Drag the shape at any frame to correct it there." else "${sh.keys.size} key(s). Drag the shape at another time to add a key there.")
     // Rotoscoping: step through the frames and fix the outline; each change makes a key.
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         KeyPgAction(Lucide.ChevronLeft, "1 frame", modifier = Modifier.weight(1f)) { vm.stepFrames(-1) }
@@ -285,10 +278,7 @@ private fun ShapesTab(vm: EditorViewModel, fx: KeyFx) {
             if (c != null && after != null) vm.seek(c.startUs + c.localOfSrc(after.us))
         }
     }
-    KeyPgNote(
-        if (sh.keys.isEmpty()) "To rotoscope: trace the outline with Pen, tap Add key here, step forward a few frames and drag the corners to match. Each change makes a new key."
-        else "${sh.keys.size} key(s). Step to another frame and drag the shape or its corners: a key is made there."
-    )
+    if (sh.kind == MaskShape.PATH) KeyPgNote("Rotoscoping: with a key made (or after Track), step a few frames and drag the corners to match. Turn on Add corners and tap the outline for more; hold a corner to remove it.")
     if (sh.keys.isNotEmpty()) KeyPgAction(Lucide.RotateCcw, "Clear keys", modifier = Modifier.fillMaxWidth()) {
         vm.setKeyOnce { k -> k.copy(shapes = k.shapes.mapIndexed { j, s -> if (j == i) s.copy(keys = emptyList()) else s }) }
     }
@@ -351,44 +341,45 @@ private fun keyFit(w: Float, h: Float, aspect: Float): FloatArray {
 private enum class KeyPgGrab { NONE, BODY, RIGHT, DOWN, TURN, CORNER }
 
 /** A shape as edited at the playhead: a shape with no keys changes itself, a keyed one gets a key here. */
-private fun keyedEdit(base: MaskShape, e: MaskShape, us: Long): MaskShape {
+private fun keyedEdit(base: MaskShape, e: MaskShape, us: Long, aspect: Float): MaskShape {
     if (base.keys.isEmpty()) return e.copy(keys = emptyList())
-    val k: ShapeKey = if (base.kind != MaskShape.PATH) {
-        ShapeKey(us, e.cx - base.cx, e.cy - base.cy, if (base.rx > 1e-4f) e.rx / base.rx else 1f, e.angle - base.angle, e.feather)
-    } else {
-        // A pen path keeps its whole outline at this moment, so each corner can move on its own (rotoscoping).
-        ShapeKey(us, feather = e.feather, pts = e.points)
+    // A pen path keeps its whole outline at a key, so each corner can move on its own (rotoscoping).
+    if (base.kind == MaskShape.PATH) {
+        val mine = ShapeKey(us, feather = e.feather, pts = e.points)
+        if (!base.tracked) return base.copy(keys = (base.keys.filter { abs(it.us - us) > 15_000L } + mine).sortedBy { it.us })
+        // A fix on a followed outline is eased into the frames around it, corner by corner.
+        val d = base.at(us, aspect)
+        val own = base.baked(aspect)
+        val span = 330_000L
+        val moved = own.keys.map { k ->
+            val gap = abs(k.us - us)
+            if (gap >= span) k else {
+                val w = (0.5 * (1.0 + cos(PI * gap / span))).toFloat()
+                k.copy(pts = k.pts.mapIndexed { j, v -> v + (e.points[j] - d.points[j]) * w })
+            }
+        }.filter { abs(it.us - us) > 12_000L }
+        return own.copy(keys = (moved + mine).sortedBy { it.us })
     }
+    if (base.tracked) {
+        // A fix on a followed shape is eased into the frames around it, so it does not jump for one frame.
+        val d = base.at(us, aspect)
+        val ddx = e.cx - d.cx; val ddy = e.cy - d.cy
+        val sc = if (d.rx > 1e-4f) e.rx / d.rx else 1f
+        val dr = e.angle - d.angle
+        val span = 330_000L
+        val here = base.keyAt(us)
+        val moved = base.keys.map { k ->
+            val gap = abs(k.us - us)
+            if (gap >= span) k else {
+                val w = (0.5 * (1.0 + cos(PI * gap / span))).toFloat()
+                k.copy(dx = k.dx + ddx * w, dy = k.dy + ddy * w, scale = k.scale * (1f + (sc - 1f) * w), rot = k.rot + dr * w)
+            }
+        }.filter { abs(it.us - us) > 12_000L }
+        val mine = here.copy(us = us, dx = here.dx + ddx, dy = here.dy + ddy, scale = here.scale * sc, rot = here.rot + dr)
+        return base.copy(keys = (moved + mine).sortedBy { it.us })
+    }
+    val k = ShapeKey(us, e.cx - base.cx, e.cy - base.cy, if (base.rx > 1e-4f) e.rx / base.rx else 1f, e.angle - base.angle, e.feather)
     return base.copy(keys = (base.keys.filter { abs(it.us - us) > 15_000L } + k).sortedBy { it.us })
-}
-
-/**
- * [s] as two fingers leave it: what was midway between them at [from] is now at [to], turned by [turn] radians and
- * sized by [zoom]. [b] is where the picture sits on the screen (left, top, width, height).
- */
-private fun pinched(s: MaskShape, from: Offset, to: Offset, zoom: Float, turn: Float, b: FloatArray): MaskShape {
-    val c = cos(turn)
-    val sn = sin(turn)
-    fun moved(nx: Float, ny: Float): Offset {
-        val dx = (b[0] + nx * b[2] - from.x) * zoom
-        val dy = (b[1] + ny * b[3] - from.y) * zoom
-        return Offset((to.x + dx * c - dy * sn - b[0]) / b[2], (to.y + dx * sn + dy * c - b[1]) / b[3])
-    }
-    if (s.kind == MaskShape.PATH) {
-        val out = ArrayList<Float>(s.points.size)
-        for (j in 0 until s.corners) {
-            val q = moved(s.points[j * 2], s.points[j * 2 + 1])
-            out += q.x
-            out += q.y
-        }
-        return s.copy(points = out)
-    }
-    val q = moved(s.cx, s.cy)
-    return s.copy(
-        cx = q.x, cy = q.y,
-        rx = (s.rx * zoom).coerceIn(0.02f, 8f), ry = (s.ry * zoom).coerceIn(0.02f, 8f),
-        angle = s.angle + (turn * 180.0 / PI).toFloat(),
-    )
 }
 
 @Composable
@@ -453,59 +444,33 @@ fun KeyOverlay(vm: EditorViewModel) {
                             else -> KeyPgGrab.NONE
                         }
                     }
-                    // A drag that starts anywhere else moves the chosen shape, so it need not be under the finger.
-                    if (grab == KeyPgGrab.NONE) grab = KeyPgGrab.BODY
+                    if (grab == KeyPgGrab.NONE) {
+                        // Anywhere inside the shape moves it.
+                        val p = t0
+                        val hit = if (s.kind == MaskShape.PATH) {
+                            var inPoly = false
+                            var j = s.corners - 1
+                            for (k in 0 until s.corners) {
+                                val xi = b[0] + s.points[k * 2] * bw; val yi = b[1] + s.points[k * 2 + 1] * bh
+                                val xj = b[0] + s.points[j * 2] * bw; val yj = b[1] + s.points[j * 2 + 1] * bh
+                                if ((yi > p.y) != (yj > p.y) && p.x < (xj - xi) * (p.y - yi) / (yj - yi + 1e-9f) + xi) inPoly = !inPoly
+                                j = k
+                            }
+                            inPoly
+                        } else {
+                            val th = (s.angle * PI / 180.0).toFloat()
+                            val d = p - Offset(b[0] + s.cx * bw, b[1] + s.cy * bh)
+                            val u = d.x * cos(th) + d.y * sin(th); val w2 = -d.x * sin(th) + d.y * cos(th)
+                            val ru = max(s.rx * bh, 1f); val rv = max(s.ry * bh, 1f)
+                            (u / ru) * (u / ru) + (w2 / rv) * (w2 / rv) <= 1.2f
+                        }
+                        if (hit) grab = KeyPgGrab.BODY
+                    }
                     if (grab != KeyPgGrab.NONE) v.gradeStart()
                 }
                 var last = t0
-                var two = false
-                var pair: Pair<PointerId, PointerId>? = null
-                var from1 = t0
-                var from2 = t0
-                var held: MaskShape? = null
                 while (true) {
                     val ev = awaitPointerEvent()
-                    val down2 = ev.changes.filter { it.pressed }
-                    if (down2.size >= 2 && v.keyTool == 1 && base != null && cur != null) {
-                        // Two fingers move, turn and size the chosen shape together.
-                        if (grab == KeyPgGrab.NONE) v.gradeStart()
-                        grab = KeyPgGrab.BODY
-                        two = true
-                        moved = true
-                        val a1 = down2[0]
-                        val a2 = down2[1]
-                        val now = Pair(a1.id, a2.id)
-                        if (pair != now) {
-                            pair = now
-                            from1 = a1.position
-                            from2 = a2.position
-                            held = cur
-                        } else {
-                            val was = from2 - from1
-                            val is_ = a2.position - a1.position
-                            val start = held
-                            if (start != null && was.getDistance() > 1f) {
-                                val e = pinched(
-                                    start, (from1 + from2) / 2f, (a1.position + a2.position) / 2f,
-                                    is_.getDistance() / was.getDistance(), atan2(is_.y, is_.x) - atan2(was.y, was.x), b,
-                                )
-                                cur = e
-                                val out = keyedEdit(base, e, usNow)
-                                v.setShape(idx) { _ -> out }
-                            }
-                        }
-                        ev.changes.forEach { it.consume() }
-                        continue
-                    }
-                    if (two) {
-                        // Once two fingers were used, nothing else happens until all are lifted.
-                        ev.changes.forEach { it.consume() }
-                        if (down2.isEmpty()) {
-                            if (grab != KeyPgGrab.NONE) v.gradeEnd()
-                            break
-                        }
-                        continue
-                    }
                     val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                     if (!ch.pressed) {
                         val dt = android.os.SystemClock.uptimeMillis() - started
@@ -582,7 +547,7 @@ fun KeyOverlay(vm: EditorViewModel) {
                             KeyPgGrab.NONE -> {}
                         }
                         cur = e
-                        val out = keyedEdit(base, e, usNow)
+                        val out = keyedEdit(base, e, usNow, aspectNow)
                         v.setShape(idx) { _ -> out }
                     }
                 }
@@ -637,7 +602,6 @@ fun KeyOverlay(vm: EditorViewModel) {
             tool == 0 && vm.keyPickArmed -> "Tap the screen colour"
             tool == 2 && vm.matteReady && vm.matteProgress == null -> if (vm.keyTapAdd) "Tap a person to keep" else "Tap a person to take out"
             tool == 1 && fx.shapes.getOrNull(sel)?.kind == MaskShape.PATH && vm.keyAddPoints -> "Tap to add a corner"
-            tool == 1 && fx.shapes.isNotEmpty() -> "Drag to move · two fingers turn and resize"
             else -> null
         }
         if (hint != null) Text(hint, color = Color.White, fontSize = 12.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xAA000000)).padding(horizontal = 10.dp, vertical = 5.dp))

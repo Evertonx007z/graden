@@ -109,7 +109,7 @@ data class MaskShape(
     val angle: Float = 0f,
     val points: List<Float> = emptyList(),
     val keys: List<ShapeKey> = emptyList(),
-    /** The keys were made by following the picture, one a frame: they are played at a steady pace. */
+    /** The keys come from following the picture: one for nearly every frame, joined by straight lines, not eased. */
     val tracked: Boolean = false,
 ) {
     val corners: Int get() = points.size / 2
@@ -147,7 +147,7 @@ data class MaskShape(
     }
 
     /** Every key carrying its own outline, so corners can be added and removed in all of them alike. */
-    private fun baked(aspect: Float): MaskShape =
+    fun baked(aspect: Float): MaskShape =
         copy(keys = keys.map { if (it.pts.size == points.size) it else ShapeKey(it.us, feather = it.feather, pts = posed(it, aspect)) })
 
     /** A new corner on the edge after corner [after], [t] of the way along it, in the outline and in every key. */
@@ -175,23 +175,10 @@ data class MaskShape(
         return b.copy(points = removed(b.points), keys = b.keys.map { it.copy(pts = removed(it.pts)) })
     }
 
-    /** The shape as it is at source time [us]: moved, scaled and turned by its keys. [aspect] is the picture's width over its height. */
-    fun at(us: Long, aspect: Float): MaskShape {
-        if (keys.isEmpty()) return this
+    /** The move, size and turn the keys give at source time [us] (the shape must have keys). */
+    fun keyAt(us: Long): ShapeKey {
         val ks = keys.sortedBy { it.us }
-        // Rotoscoped: the corners themselves go from key to key, at a steady pace so many close keys do not stutter.
-        if (kind == PATH && corners > 0 && ks.any { it.pts.size == points.size }) {
-            var i = 0
-            while (i < ks.size - 2 && us >= ks[i + 1].us) i++
-            val a = ks[i]; val b = ks[if (ks.size == 1) 0 else i + 1]
-            val t = ((us - a.us).toFloat() / (b.us - a.us).coerceAtLeast(1L)).coerceIn(0f, 1f)
-            val from = posed(a, aspect); val to = posed(b, aspect)
-            val out = from.mapIndexed { j, v -> v + (to[j] - v) * t }
-            val fa = if (a.feather < 0f) feather else a.feather
-            val fb = if (b.feather < 0f) feather else b.feather
-            return copy(points = out, feather = fa + (fb - fa) * t, keys = emptyList())
-        }
-        val k: ShapeKey = when {
+        return when {
             us <= ks.first().us -> ks.first()
             us >= ks.last().us -> ks.last()
             else -> {
@@ -204,6 +191,25 @@ data class MaskShape(
                 ShapeKey(us, l(a.dx, b.dx), l(a.dy, b.dy), l(a.scale, b.scale), l(a.rot, b.rot), l(if (a.feather < 0f) feather else a.feather, if (b.feather < 0f) feather else b.feather))
             }
         }
+    }
+
+    /** The shape as it is at source time [us]: moved, scaled and turned by its keys. [aspect] is the picture's width over its height. */
+    fun at(us: Long, aspect: Float): MaskShape {
+        if (keys.isEmpty()) return this
+        // Rotoscoped: the corners themselves go from key to key, at a steady pace so many close keys do not stutter.
+        if (kind == PATH && corners > 0 && keys.any { it.pts.size == points.size }) {
+            val ks = keys.sortedBy { it.us }
+            var i = 0
+            while (i < ks.size - 2 && us >= ks[i + 1].us) i++
+            val a = ks[i]; val b = ks[if (ks.size == 1) 0 else i + 1]
+            val t = ((us - a.us).toFloat() / (b.us - a.us).coerceAtLeast(1L)).coerceIn(0f, 1f)
+            val from = posed(a, aspect); val to = posed(b, aspect)
+            val out = from.mapIndexed { j, v -> v + (to[j] - v) * t }
+            val fa = if (a.feather < 0f) feather else a.feather
+            val fb = if (b.feather < 0f) feather else b.feather
+            return copy(points = out, feather = fa + (fb - fa) * t, keys = emptyList())
+        }
+        val k = keyAt(us)
         val fe = if (k.feather >= 0f) k.feather else feather
         if (kind != PATH) return copy(cx = cx + k.dx, cy = cy + k.dy, rx = rx * k.scale, ry = ry * k.scale, angle = angle + k.rot, feather = fe, keys = emptyList())
         return copy(points = posed(k, aspect), feather = fe, keys = emptyList())
@@ -227,8 +233,7 @@ data class MaskShape(
             val ks = o.optJSONArray("ks")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(ShapeKey::fromJson) } } ?: emptyList()
             return MaskShape(
                 o.optInt("k", ELLIPSE).coerceIn(0, 2), o.optInt("m", ADD).coerceIn(0, 2), o.optBoolean("iv"), o.f("op", 1f), o.f("f", d.feather), o.f("e", 0f),
-                o.f("rd", d.round), o.f("x", 0.5f), o.f("y", 0.5f), o.f("rx", d.rx), o.f("ry", d.ry), o.f("a", 0f), if (pts.size % 2 == 0) pts else pts.dropLast(1), ks,
-                tracked = o.optBoolean("tr"),
+                o.f("rd", d.round), o.f("x", 0.5f), o.f("y", 0.5f), o.f("rx", d.rx), o.f("ry", d.ry), o.f("a", 0f), if (pts.size % 2 == 0) pts else pts.dropLast(1), ks, o.optBoolean("tr"),
             )
         }
     }

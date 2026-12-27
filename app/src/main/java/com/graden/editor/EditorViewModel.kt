@@ -3871,48 +3871,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         saveSoon()
     }
 
-    // ---- lens and camera effects ----------------------------------------------------------------------------------
-
-    /** True while the Lens panel is open. */
-    var lensOpen by mutableStateOf(false)
-        private set
-
-    /** The clip the panel works on: the selected picture or video. */
-    fun lensClip(): Clip? = selectedClipId?.let(::locate)?.clip?.takeIf { !it.isCaption && assets[it.assetId]?.isAudio == false }
-
-    fun openLens(): Boolean {
-        if (lensClip() == null) { say("Pick a picture or video clip first"); return false }
-        canvasEditEnd()
-        pause()
-        lensOpen = true
-        return true
-    }
-
-    /** Shuts the panel: [keep] makes the changes one undo step; else they go back as they were. */
-    fun closeLens(keep: Boolean) {
-        if (keep) canvasEditEnd() else canvasBefore?.let { b -> canvasBefore = null; apply(b) }
-        lensOpen = false
-        saveSoon()
-    }
-
-    /** Changes the selected clip's camera and lens effects, shown at once; [f] gets the current ones (null: none) and gives the new. */
-    fun lensEdit(f: (Lens?) -> Lens?) {
-        val c = lensClip() ?: return
-        if (locate(c.id)?.trackId in lockedTracks) return
-        val ts = withClip(c.id) { listOf(it.copy(lens = f(it.lens))) }
-        if (canvasBefore == null) canvasBefore = tracks
-        tracks = ts
-    }
-
-    /** The effects to draw for [c] (null: none, or all switched off). */
-    fun lensFor(c: Clip?): Lens? = c?.lens?.takeIf { it.active }
-
-    /** The source time shown at the playhead, which is what keyframes and the effects run on. */
-    fun lensSrcNow(c: Clip): Long = srcShown(c)
-
-    /** True when the clip has a depth map from Cinema DOF, so a dolly zoom can be depth-aware. */
-    fun lensHasDepth(c: Clip): Boolean = cinemaFor(c) != null
-
     // ---- blend ----------------------------------------------------------------------------------------------------
 
     /** The clip whose Blend sheet is open; null when shut. */
@@ -4906,135 +4864,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         setKey { k -> if (i !in k.shapes.indices) k else k.copy(shapes = k.shapes.mapIndexed { j, s -> if (j == i) update(s) else s }) }
     }
 
-    // ---- tracking a mask shape ----------------------------------------------------------------------------------------
-
-    /** How far the tracking of a shape is, 0..1; null when nothing is being tracked. */
-    var shapeTrackProgress by mutableStateOf<Float?>(null)
-        private set
-    private var shapeTrackStop = java.util.concurrent.atomic.AtomicBoolean(false)
-
-    fun stopTracking() { shapeTrackStop.set(true) }
-
-    /**
-     * Follows shape [i] of the open clip from the playhead to the clip's end (see [PathTracker]) and writes a key every
-     * third frame. Keys already in that stretch are replaced; one undo takes the new ones away.
-     */
-    fun trackShape(i: Int) {
-        if (shapeTrackProgress != null) return
-        val l = keyTarget ?: return
-        val c = l.clip
-        val base = c.key?.shapes?.getOrNull(i) ?: return
-        val a = assets[c.assetId] ?: return
-        if (a.isImage || a.width <= 0 || a.height <= 0) { tell("Tracking needs a video"); return }
-        if (base.kind == MaskShape.PATH && base.corners < 3) { tell("Draw the outline first: at least 3 corners"); return }
-        pause()
-        val from = stabStillUs(c) ?: c.inUs
-        val to = c.outUs
-        val frameUs = (1_000_000f / (if (a.fps > 1f) a.fps else 30f)).toLong()
-        if (to - from < frameUs * 2) { tell("Move the playhead to where the tracking should start"); return }
-        val aspect = keyAspect()
-        val w = if (a.width >= a.height) 480 else (480 * a.width / a.height).coerceAtLeast(64)
-        val h = if (a.width >= a.height) (480 * a.height / a.width).coerceAtLeast(64) else 480
-        val start = base.at(from, aspect)
-        // The shape as a polygon in the small picture's pixels (an ellipse's and a box's sizes are fractions of the height).
-        val poly: FloatArray = if (base.kind == MaskShape.PATH) {
-            FloatArray(start.points.size) { j -> start.points[j] * if (j % 2 == 0) w else h }
-        } else {
-            val th = start.angle * kotlin.math.PI / 180.0
-            val cs = kotlin.math.cos(th).toFloat()
-            val sn = kotlin.math.sin(th).toFloat()
-            val ru = start.rx * h
-            val rv = start.ry * h
-            val unit = if (base.kind == MaskShape.RECT) listOf(-1f to -1f, 1f to -1f, 1f to 1f, -1f to 1f)
-            else (0 until 20).map { kotlin.math.cos(it * kotlin.math.PI / 10).toFloat() to kotlin.math.sin(it * kotlin.math.PI / 10).toFloat() }
-            val out = FloatArray(unit.size * 2)
-            for ((j, p) in unit.withIndex()) {
-                out[j * 2] = start.cx * w + p.first * ru * cs - p.second * rv * sn
-                out[j * 2 + 1] = start.cy * h + p.first * ru * sn + p.second * rv * cs
-            }
-            out
-        }
-        val id = c.id
-        val app = getApplication<Application>()
-        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
-        shapeTrackStop = stop
-        shapeTrackProgress = 0f
-        viewModelScope.launch(Dispatchers.Default) {
-            val keys = ArrayList<ShapeKey>()
-            var last = from
-            var lost = false
-            var failed: String? = null
-            val grabber = ExactFrameGrabber(app)
-            try {
-                val tracker = PathTracker()
-                val pixels = IntArray(w * h)
-                var cx = start.cx * w
-                var cy = start.cy * h
-                var grow = 1f
-                var turn = 0f
-                var t = from
-                var n = 0
-                while (t < to && !stop.get()) {
-                    val bmp = grabber.grab(a.uri, t, w, h) { stop.get() } ?: break
-                    bmp.getPixels(pixels, 0, w, 0, 0, w, h)
-                    bmp.recycle()
-                    val gray = PathTracker.Gray(w, h, FloatArray(w * h) { j ->
-                        val p = pixels[j]
-                        (((p shr 16) and 255) * 77 + ((p shr 8) and 255) * 150 + (p and 255) * 29) / 65280f
-                    })
-                    if (n == 0) {
-                        if (!tracker.start(gray, poly)) { failed = "Nothing to hold on to inside the shape: it needs some detail"; break }
-                    } else {
-                        val m = tracker.next(gray)
-                        if (m == null) { lost = true; break }
-                        val x = m.x(cx, cy)
-                        cy = m.y(cx, cy)
-                        cx = x
-                        grow *= kotlin.math.hypot(m.a, m.b)
-                        turn += (kotlin.math.atan2(m.b, m.a) * 180.0 / kotlin.math.PI).toFloat()
-                    }
-                    last = t
-                    if (n % 3 == 0 || t + frameUs >= to) keys.add(trackKey(base, start, t, tracker.outline, w, h, cx, cy, grow, turn))
-                    n++
-                    t += frameUs
-                    val done = ((t - from).toFloat() / (to - from)).coerceIn(0f, 1f)
-                    withContext(Dispatchers.Main) { shapeTrackProgress = done }
-                }
-                // The frame reached last always gets its key, so the shape ends where the subject was.
-                if (n > 0 && keys.lastOrNull()?.us != last) keys.add(trackKey(base, start, last, tracker.outline, w, h, cx, cy, grow, turn))
-            } catch (e: Exception) {
-                android.util.Log.w("Track", "failed", e)
-                failed = "Couldn't read this video's frames"
-            } finally {
-                runCatching { grabber.close() }
-            }
-            withContext(Dispatchers.Main) {
-                shapeTrackProgress = null
-                val why = failed
-                if (why != null) { tell(why); return@withContext }
-                if (keys.size < 2) { tell("Couldn't follow it from here"); return@withContext }
-                val now = locate(id)?.clip
-                val fx = now?.key
-                if (now == null || fx == null || fx.shapes.getOrNull(i) != base) { tell("The shape changed while tracking, try again"); return@withContext }
-                val span = (keys.first().us - frameUs / 2)..(keys.last().us + frameUs / 2)
-                val tracked = base.copy(keys = (base.keys.filter { it.us !in span } + keys).sortedBy { it.us })
-                gradeStart()
-                tracks = withClip(id) { listOf(it.copy(key = fx.copy(shapes = fx.shapes.mapIndexed { j, s -> if (j == i) tracked else s }))) }
-                gradeEnd()
-                saveSoon()
-                tell(if (lost) "Lost it part way: tracked up to there" else "Tracked ${keys.size} keys")
-            }
-        }
-    }
-
-    private fun trackKey(base: MaskShape, start: MaskShape, us: Long, outline: FloatArray, w: Int, h: Int, cx: Float, cy: Float, grow: Float, turn: Float): ShapeKey =
-        if (base.kind == MaskShape.PATH) ShapeKey(us, feather = start.feather, pts = outline.mapIndexed { j, v -> v / if (j % 2 == 0) w else h })
-        else ShapeKey(
-            us, cx / w - base.cx, cy / h - base.cy,
-            (if (base.rx > 1e-4f) start.rx / base.rx else 1f) * grow,
-            start.angle - base.angle + turn, start.feather,
-        )
-
     /** Eyedropper: the colour at ([x], [y]) of the picture becomes the colour screen. */
     fun pickKey(x: Float, y: Float) {
         keyPickArmed = false
@@ -5167,6 +4996,112 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelMatte() { matteStop?.set(true); matteProgress = null }
 
+    /** Follows shape [i] of the open clip through the clip, forwards and backwards from the playhead, and keys it to match. */
+    fun trackShape(i: Int) {
+        val l = keyTarget ?: return
+        val c = l.clip
+        val a = assets[c.assetId] ?: return
+        if (a.isImage) { tell("Tracking needs a video clip"); return }
+        if (matteProgress != null) return
+        val shape = c.key?.shapes?.getOrNull(i) ?: return
+        val clipId = c.id
+        val aspect = keyAspect()
+        val us0 = stabStillUs(c) ?: c.inUs
+        val start = shape.at(us0, aspect)
+        val from = c.inUs; val to = c.outUs
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false); matteStop = stop
+        matteNote = null; matteProgress = 0f; matteBusy = "Reading frames"
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.Default) {
+            var lostCount = 0
+            var made: List<ShapeKey>? = null
+            val failure = runCatching {
+                // Small pictures kept in memory: the longer the clip, the smaller.
+                val frames = ((to - from) / 1_000_000.0 * 30.0).coerceAtLeast(1.0)
+                val edge = intArrayOf(480, 384, 320, 256, 192).firstOrNull { frames * it * it * 0.5625 <= 6.0e7 } ?: 160
+                val grays = ArrayList<ByteArray>()
+                val times = ArrayList<Long>()
+                var fw = 0; var fh = 0
+                com.graden.editor.cinema.FrameRun.run(app, android.net.Uri.parse(a.uri), from, to, edge, stop,
+                    { us, bmp ->
+                        if (fw == 0) { fw = bmp.width; fh = bmp.height }
+                        if (bmp.width == fw && bmp.height == fh) {
+                            val px = IntArray(fw * fh)
+                            bmp.getPixels(px, 0, fw, 0, 0, fw, fh)
+                            val g = ByteArray(fw * fh)
+                            for (k in px.indices) { val p = px[k]; g[k] = ((((p shr 16) and 255) * 77 + ((p shr 8) and 255) * 150 + (p and 255) * 29) shr 8).toByte() }
+                            grays += g; times += us
+                        }
+                    }, { p -> main.post { matteProgress = p * 0.5f } })
+                if (stop.get()) return@runCatching
+                main.post { matteBusy = "Following the shape" }
+                // The frame nearest the playhead.
+                var s0 = 0
+                for (k in times.indices) if (abs(times[k] - us0) < abs(times[s0] - us0)) s0 = k
+                val asp = fw.toFloat() / fh
+                val isPath = start.kind == MaskShape.PATH
+                var ccx = start.cx; var ccy = start.cy
+                if (isPath && start.corners > 0) {
+                    ccx = 0f; ccy = 0f
+                    for (k in 0 until start.corners) { ccx += start.points[k * 2]; ccy += start.points[k * 2 + 1] }
+                    ccx /= start.corners; ccy /= start.corners
+                }
+                val rad = (start.angle * Math.PI / 180.0).toFloat()
+                val co = kotlin.math.cos(rad); val si = kotlin.math.sin(rad)
+                val inside = { px: Float, py: Float ->
+                    val nx = px / fw; val ny = py / fh
+                    if (isPath) {
+                        var inP = false
+                        var j = start.corners - 1
+                        for (k in 0 until start.corners) {
+                            val xi = start.points[k * 2]; val yi = start.points[k * 2 + 1]
+                            val xj = start.points[j * 2]; val yj = start.points[j * 2 + 1]
+                            if ((yi > ny) != (yj > ny) && nx < (xj - xi) * (ny - yi) / (yj - yi + 1e-9f) + xi) inP = !inP
+                            j = k
+                        }
+                        inP
+                    } else {
+                        val dx = (nx - start.cx) * asp; val dy = ny - start.cy
+                        val u = dx * co + dy * si; val v = -dx * si + dy * co
+                        if (start.kind == MaskShape.ELLIPSE) (u / (start.rx * 0.95f)).let { it * it } + (v / (start.ry * 0.95f)).let { it * it } <= 1f
+                        else abs(u) <= start.rx * 0.95f && abs(v) <= start.ry * 0.95f
+                    }
+                }
+                fun key(us: Long, p: ShapeTracker.P) = ShapeKey(us, p.tx / fw, p.ty / fh, p.scale, p.turnDeg)
+                val out = arrayOfNulls<ShapeKey>(times.size)
+                out[s0] = ShapeKey(times[s0])
+                fun walk(range: IntProgression, base: Float) {
+                    val tr = ShapeTracker(fw, fh)
+                    if (!tr.start(grays[s0], ccx * fw, ccy * fh, inside)) throw java.io.IOException("Nothing to hold on to in that shape: pick a part of the picture with detail")
+                    var done = 0
+                    for (k in range) {
+                        if (k == s0) continue
+                        if (stop.get()) return
+                        val st = tr.next(grays[k])
+                        if (st.lost) lostCount++
+                        out[k] = key(times[k], st.pose)
+                        done++
+                        if (done % 8 == 0) main.post { matteProgress = base + 0.25f * done / times.size }
+                    }
+                }
+                walk(s0 + 1 until times.size, 0.5f)
+                walk(s0 - 1 downTo 0, 0.75f)
+                if (stop.get()) return@runCatching
+                var ks = out.filterNotNull().sortedBy { it.us }
+                if (ks.size > 1500) ks = ks.filterIndexed { k, _ -> k % 2 == 0 || k == ks.size - 1 }
+                made = ks
+            }.exceptionOrNull()
+            withContext(Dispatchers.Main) {
+                matteProgress = null
+                if (stop.get()) return@withContext
+                if (failure != null) { matteNote = failure.message ?: "Couldn't follow the shape"; android.util.Log.w("ShapeTrack", "failed", failure); return@withContext }
+                val ks = made ?: return@withContext
+                if (locate(clipId) == null) return@withContext
+                setKeyOnce { k -> k.copy(shapes = k.shapes.mapIndexed { j, s -> if (j == i) start.copy(keys = ks, tracked = true) else s }) }
+                matteNote = if (lostCount > 0) "Followed ${ks.size} frames. Lost it on $lostCount: drag the shape to put it back there." else "Followed ${ks.size} frames."
+            }
+        }
+    }
 
 
     // ---- cinema ----------------------------------------------------------------------
