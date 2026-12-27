@@ -2025,7 +2025,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 })
             }
         }
-        if (live) { if (canvasBefore == null) canvasBefore = tracks; tracks = ts } else commit(ts)
+        if (live) liveTracks(ts) else commit(ts)
     }
 
     /** The speed curve sheet is open. */
@@ -2036,11 +2036,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         pause(); rampOpen = true
     }
 
-    fun rampEditEnd() {
-        val before = canvasBefore ?: return
-        canvasBefore = null
-        if (before != tracks) { pushUndo(before); apply(tracks) }
-    }
+    fun rampEditEnd() = canvasEditEnd()
 
     // ---- beats ------------------------------------------------------------------------------------------------------
 
@@ -2612,6 +2608,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun undo() {
+        if (canvasBefore != null && visitUndo.isNotEmpty()) {
+            visitRedo.addLast(tracks)
+            visitMarkAt = 0L
+            apply(visitUndo.removeLast())
+            canUndo = visitUndo.isNotEmpty() || undo.isNotEmpty()
+            canRedo = true
+            return
+        }
         val prev = undo.removeLastOrNull() ?: return
         redo.addLast(tracks)
         apply(prev)
@@ -2619,6 +2623,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun redo() {
+        if (canvasBefore != null && visitRedo.isNotEmpty()) {
+            visitUndo.addLast(tracks)
+            visitMarkAt = 0L
+            apply(visitRedo.removeLast())
+            canUndo = true
+            canRedo = visitRedo.isNotEmpty() || redo.isNotEmpty()
+            return
+        }
         val next = redo.removeLastOrNull() ?: return
         undo.addLast(tracks)
         apply(next)
@@ -2716,8 +2728,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             layers[id] = LayerPlayer(getApplication(), audioOnly = !video, probeName = "T$id") { active -> layerActive[id] = active }
         }
         syncLayers(true)
-        canUndo = undo.isNotEmpty()
-        canRedo = redo.isNotEmpty()
+        canUndo = undo.isNotEmpty() || visitUndo.isNotEmpty()
+        canRedo = redo.isNotEmpty() || visitRedo.isNotEmpty()
         if (save) save()
     }
 
@@ -3990,6 +4002,39 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     // ---- placing pictures on the canvas ----------------------------------------------
 
     private var canvasBefore: List<Track>? = null
+    // Steps inside a sheet's visit (Transform, Curve, Blend), so undo takes them back one by one instead of
+    // the whole visit at once. A drag or slider is one step: edits closer than a breath apart belong to it.
+    private val visitUndo = ArrayDeque<List<Track>>()
+    private val visitRedo = ArrayDeque<List<Track>>()
+    private var visitMarkAt = 0L
+
+    /** A live change inside a visit: remembered as its own undo step, coalesced while a drag runs on. */
+    private fun liveTracks(ts: List<Track>) {
+        if (ts == tracks) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (canvasBefore == null) {
+            canvasBefore = tracks
+            visitUndo.clear(); visitRedo.clear()
+            visitUndo.addLast(tracks)
+            visitMarkAt = now
+        } else if (visitUndo.isEmpty() || now - visitMarkAt > 700L) {
+            visitUndo.addLast(tracks)
+            if (visitUndo.size > 200) visitUndo.removeFirst()
+            visitMarkAt = now
+        }
+        visitRedo.clear()
+        tracks = ts
+        canUndo = true
+        canRedo = false
+    }
+
+    /** Takes a visit back whole (the sheet's ✕) and forgets its steps. */
+    private fun cancelVisit() {
+        val b = canvasBefore ?: return
+        canvasBefore = null
+        visitUndo.clear(); visitRedo.clear()
+        apply(b)
+    }
 
     /** The selected clip if it is a picture under the playhead, which the canvas can place. */
     fun canvasClip(): Located? {
@@ -4164,13 +4209,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
      * keyframe at the playhead (adding one there if there is none), as in every editor with keyframes.
      */
     fun setTf(clipId: Long, tf: Tf) {
-        tracks = withClip(clipId) { c ->
+        liveTracks(withClip(clipId) { c ->
             listOf(
                 if (c.keys.isEmpty()) c.copy(tf = tf)
                 else c.withKeyAt(playheadUs - c.startUs) { it.copy(x = tf.x, y = tf.y, scale = tf.scale, rot = tf.rot) }
                     .copy(tf = c.tf.copy(cropL = tf.cropL, cropT = tf.cropT, cropR = tf.cropR, cropB = tf.cropB, flipH = tf.flipH, flipV = tf.flipV, pivotX = tf.pivotX, pivotY = tf.pivotY))
             )
-        }
+        })
     }
 
     // ---- keyframes and opacity ---------------------------------------
@@ -4183,7 +4228,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val l = locate(c.id) ?: return
         if (l.trackId in lockedTracks) return
         val ts = withClip(c.id) { listOf(f(it)) }
-        if (live) { if (canvasBefore == null) canvasBefore = tracks; tracks = ts } else commit(ts)
+        if (live) liveTracks(ts) else commit(ts)
     }
 
     /** One undo step for a slider's whole drag. */
@@ -4285,7 +4330,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** Shuts the Curve sheet: [keep] makes what was picked one undo step, else the curve goes back to how it was. */
     fun closeCurve(keep: Boolean = true) {
         if (isPlaying) pause()
-        if (keep) canvasEditEnd() else canvasBefore?.let { b -> canvasBefore = null; apply(b) }
+        if (keep) canvasEditEnd() else cancelVisit()
         curveKeySrc = null
     }
 
@@ -4366,7 +4411,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Shuts the sheet: [keep] makes the changes one undo step, else they are all taken back. */
     fun closeTransform(keep: Boolean) {
-        if (keep) canvasEditEnd() else canvasBefore?.let { b -> canvasBefore = null; apply(b) }
+        if (keep) canvasEditEnd() else cancelVisit()
         transformClipId = null
         curveKeySrc = null
         curveProp = CurveProp.ALL
@@ -4438,8 +4483,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val id = transformClipId ?: return
         if (locate(id)?.trackId in lockedTracks) return
         val ts = withClip(id) { listOf(f(it)) }
-        if (canvasBefore == null) canvasBefore = tracks
-        tracks = ts
+        liveTracks(ts)
     }
 
     /**
@@ -4506,7 +4550,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Shuts the sheet: [keep] makes the changes one undo step, else they are all taken back. */
     fun closeBlend(keep: Boolean) {
-        if (keep) canvasEditEnd() else canvasBefore?.let { b -> canvasBefore = null; apply(b) }
+        if (keep) canvasEditEnd() else cancelVisit()
         blendClipId = null
     }
 
@@ -4518,8 +4562,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val id = blendClipId ?: return
         if (locate(id)?.trackId in lockedTracks) return
         val ts = withClip(id) { listOf(it.copy(blend = mode.coerceIn(0, Blend.COUNT - 1))) }
-        if (canvasBefore == null) canvasBefore = tracks
-        tracks = ts
+        liveTracks(ts)
     }
 
     /**
@@ -4548,8 +4591,19 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun canvasEditEnd() {
         val before = canvasBefore ?: return
         canvasBefore = null
+        val steps = visitUndo.toList()
+        visitUndo.clear(); visitRedo.clear()
         if (before != tracks) {
-            pushUndo(before)
+            // Each action of the visit is its own undo step, not the whole visit at once.
+            if (steps.isEmpty()) pushUndo(before)
+            else {
+                redo.clear()
+                for (step in steps) {
+                    undo.addLast(step)
+                    if (undo.size > 200) undo.removeFirst()
+                }
+                saveHistorySoon()
+            }
             apply(tracks)
         }
     }

@@ -848,7 +848,10 @@ class GradedVideoView(context: Context, val key: String) : TextureView(context),
      * [zoom] is the most the clip is scaled up on screen (its keyframes included), [sourceW] the picture's own width in
      * pixels and [shownFrac] how much of the view's width the picture fills before scaling.
      */
-    fun setDetail(zoom: Float, sourceW: Int, shownFrac: Float) {
+    fun setDetail(zoom: Float, sourceW: Int, shownFrac: Float) = applyDetail(zoom, sourceW, shownFrac, force = false)
+
+    private fun applyDetail(zoom: Float, sourceW: Int, shownFrac: Float, force: Boolean) {
+        lastDetail = Triple(zoom, sourceW, shownFrac)
         val vw = viewW; val vh = viewH
         if (vw <= 0 || vh <= 0) { pendingDetail = Triple(zoom, sourceW, shownFrac); return }
         val bySource = if (sourceW > 0 && shownFrac > 0f) sourceW / (vw * shownFrac) else zoom
@@ -856,7 +859,7 @@ class GradedVideoView(context: Context, val key: String) : TextureView(context),
         // In steps, so a pinch does not reallocate the buffer every frame; never below the view's own size.
         val want = minOf(zoom, bySource, byMemory, 4096f / maxOf(vw, vh)).coerceAtLeast(1f)
         val z = if (want < 1.15f) 1f else (kotlin.math.round(want * 4f) / 4f)
-        if (abs(z - detail) < 0.01f) return
+        if (!force && abs(z - detail) < 0.01f) return
         detail = z
         val st = surfaceTexture ?: return
         val (bw, bh) = bufferFor(vw, vh)
@@ -864,6 +867,7 @@ class GradedVideoView(context: Context, val key: String) : TextureView(context),
         resized(bw, bh)
     }
     private var pendingDetail: Triple<Float, Int, Float>? = null
+    private var lastDetail: Triple<Float, Int, Float>? = null
 
     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
         viewW = width; viewH = height
@@ -913,9 +917,15 @@ class GradedVideoView(context: Context, val key: String) : TextureView(context),
 
     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
         viewW = width; viewH = height
-        val (bw, bh) = bufferFor(width, height)
-        if (detail > 1f) st.setDefaultBufferSize(bw, bh)
-        resized(bw, bh)
+        // The detail buffer was sized for the old view (the Transform page's smaller picture, say): work it
+        // out again for this size, or the picture comes back zoomed by the old buffer's ratio.
+        val last = lastDetail
+        if (last != null) applyDetail(last.first, last.second, last.third, force = true)
+        else {
+            val (bw, bh) = bufferFor(width, height)
+            if (detail > 1f) st.setDefaultBufferSize(bw, bh)
+            resized(bw, bh)
+        }
     }
 
     /**

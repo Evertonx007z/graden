@@ -891,7 +891,7 @@ private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h
                 }
             }
             Column(Modifier.fillMaxSize().pane().padding(vertical = 8.dp)) { TransformControls(vm) }
-        } else ResizableSplit(false, 560.dp, Modifier.fillMaxWidth().weight(1f)) {
+        } else ResizableSplit(false, 470.dp, Modifier.fillMaxWidth().weight(1f)) {
             picture(Modifier.fillMaxSize().padding(bottom = 5.dp))
             Column(Modifier.fillMaxSize().pane().padding(top = 10.dp, bottom = 8.dp)) {
                 deck()
