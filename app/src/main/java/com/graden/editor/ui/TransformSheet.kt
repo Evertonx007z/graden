@@ -84,11 +84,12 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     val tf = vm.shownTf(c)
     val inside = vm.playheadUs >= c.startUs && vm.playheadUs < c.endUs
     val locked = vm.locate(c.id)?.trackId in vm.lockedTracks
+    // No standing explanation for adjustment layers or presets: the row only appears when
+    // there is something to say, or a Reset to offer at the top right.
     val note = when {
         locked -> "Layer locked"
-        tab == 5 && c.isAdjustment -> "Adjustment layer · ${vm.framesOf(c)}f · applying keeps its length"
-        tab == 5 -> "Tap a preset to apply it to this clip"
-        c.isAdjustment -> "Adjustment layer · transforms everything below it"
+        tab == 5 -> null
+        c.isAdjustment && tab == 0 -> null
         tab == 1 -> "Fixed for the whole clip · the picture stays put"
         tab == 2 -> "Cut the picture's edges, in percent"
         tab == 3 -> "Timing between keyframes, per property if picked"
@@ -97,18 +98,19 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
         c.keys.isNotEmpty() -> "◆ Sets the keyframe at the playhead"
         else -> "Drag the pad, or set exact values"
     }
-    if (!(tab == 3 && vm.curveGraphOpen)) Row(
+    val changed = when (tab) {
+        0 -> tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f || vm.shownOpacity(c) != 1f
+        1 -> c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
+        2 -> c.tf.cropped
+        4 -> c.motionBlur.tune > 0f
+        else -> false
+    }
+    if (!(tab == 3 && vm.curveGraphOpen) && (note != null || (changed && !locked && tab != 5))) Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(note, color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
-        val changed = when (tab) {
-            0 -> tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f || vm.shownOpacity(c) != 1f
-            1 -> c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
-            2 -> c.tf.cropped
-            4 -> c.motionBlur.tune > 0f
-            else -> false
-        }
+        if (note != null) Text(note, color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        else Spacer(Modifier.weight(1f))
         if (changed && !locked && tab != 5) Text(
             "Reset", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
@@ -125,31 +127,12 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
                 }.padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
-    if (c.isAdjustment && tab != 5) Row(
+    // On Move the length controls share the keyframe row; on Presets they stay out of the list's way.
+    if (c.isAdjustment && tab in 1..4) Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text("Length", color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
-        for (n in listOf(8, 16)) Text(
-            "${n}f", color = if (vm.framesOf(c) == n.toLong()) Color.White else Palette.Text,
-            fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.clip(CircleShape)
-                .background(if (vm.framesOf(c) == n.toLong()) SolidColor(Palette.Accent) else Kit.RaisedFill)
-                .border(1.dp, Kit.Rim, CircleShape)
-                .clickable(enabled = !locked) { vm.setAdjustmentFrames(n) }
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-        )
-        Text("−", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
-                .clickable(enabled = !locked) { vm.setAdjustmentFrames((vm.framesOf(c) - 1).toInt().coerceAtLeast(1)) }
-                .padding(horizontal = 12.dp, vertical = 5.dp))
-        Text("${vm.framesOf(c)}f", color = Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Text("+", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
-                .clickable(enabled = !locked) { vm.setAdjustmentFrames((vm.framesOf(c) + 1).toInt()) }
-                .padding(horizontal = 12.dp, vertical = 5.dp))
-    }
+        horizontalArrangement = Arrangement.End,
+    ) { LengthControls(vm, c, locked) }
     when (tab) {
         0 -> MoveTab(vm, c, tf, inside && !locked, locked, Modifier.weight(1f))
         1 -> PivotTab(vm, c, !locked, Modifier.weight(1f))
@@ -161,6 +144,31 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     TransformTabBar(tab) {
         tab = it
         if (it == 3) vm.prepareTransformCurve()
+    }
+}
+
+/** An adjustment layer's length in exact frames: quick 8/16 and a stepper, no label needed. */
+@Composable
+private fun LengthControls(vm: EditorViewModel, c: Clip, locked: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (n in listOf(8, 16)) Text(
+            "${n}f", color = if (vm.framesOf(c) == n.toLong()) Color.White else Palette.Text,
+            fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clip(CircleShape)
+                .background(if (vm.framesOf(c) == n.toLong()) SolidColor(Palette.Accent) else Kit.RaisedFill)
+                .border(1.dp, Kit.Rim, CircleShape)
+                .clickable(enabled = !locked) { vm.setAdjustmentFrames(n) }
+                .padding(horizontal = 11.dp, vertical = 7.dp),
+        )
+        Text("−", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
+                .clickable(enabled = !locked) { vm.setAdjustmentFrames((vm.framesOf(c) - 1).toInt().coerceAtLeast(1)) }
+                .padding(horizontal = 11.dp, vertical = 5.dp))
+        Text("${vm.framesOf(c)}f", color = Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text("+", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
+                .clickable(enabled = !locked) { vm.setAdjustmentFrames((vm.framesOf(c) + 1).toInt()) }
+                .padding(horizontal = 11.dp, vertical = 5.dp))
     }
 }
 
@@ -427,7 +435,7 @@ private fun CropTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Mo
 @Composable
 private fun MoveTab(vm: EditorViewModel, c: Clip, tf: Tf, enabled: Boolean, locked: Boolean, modifier: Modifier) {
     Column(modifier.fillMaxWidth()) {
-        KeyBar(vm, c, !locked)
+        KeyBar(vm, c, !locked, locked)
         Row(
             Modifier.fillMaxWidth().weight(1f).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -468,24 +476,28 @@ private fun MoveTab(vm: EditorViewModel, c: Clip, tf: Tf, enabled: Boolean, lock
 
 /** Keyframes from inside Transform: jump to the one before/after, add or remove the one at the playhead. */
 @Composable
-private fun KeyBar(vm: EditorViewModel, c: Clip, enabled: Boolean) {
+private fun KeyBar(vm: EditorViewModel, c: Clip, enabled: Boolean, locked: Boolean) {
     val here = vm.transformKeyHere()
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        BarKey(Lucide.ChevronLeft, "Previous keyframe", 36.dp, enabled = c.keys.isNotEmpty()) { vm.jumpTransformKey(false) }
+        BarKey(Lucide.ChevronLeft, "Previous keyframe", 32.dp, enabled = c.keys.isNotEmpty()) { vm.jumpTransformKey(false) }
         Text(
             if (here) "◆ Remove keyframe" else "◇ Add keyframe",
             color = if (here) Palette.Accent else Palette.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f).alpha(if (enabled) 1f else 0.45f).clip(CircleShape)
+            modifier = Modifier.alpha(if (enabled) 1f else 0.45f).clip(CircleShape)
                 .background(if (here) SolidColor(Palette.Accent.copy(alpha = 0.22f)) else Kit.RaisedFill)
                 .border(1.dp, if (here) SolidColor(Palette.Accent) else Kit.Rim, CircleShape)
                 .clickable(enabled = enabled) { vm.toggleTransformKey() }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
         )
-        BarKey(Lucide.ChevronRight, "Next keyframe", 36.dp, enabled = c.keys.isNotEmpty()) { vm.jumpTransformKey(true) }
+        BarKey(Lucide.ChevronRight, "Next keyframe", 32.dp, enabled = c.keys.isNotEmpty()) { vm.jumpTransformKey(true) }
+        if (c.isAdjustment) {
+            Spacer(Modifier.weight(1f))
+            LengthControls(vm, c, locked)
+        }
     }
 }
 
