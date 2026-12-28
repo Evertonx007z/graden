@@ -4458,8 +4458,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         liveTracks(withClip(clipId) { c ->
             listOf(
                 if (c.keys.isEmpty()) c.copy(tf = tf)
-                else c.withKeyAt(playheadUs - c.startUs) { it.copy(x = tf.x, y = tf.y, scale = tf.scale, rot = tf.rot) }
-                    .copy(tf = c.tf.copy(cropL = tf.cropL, cropT = tf.cropT, cropR = tf.cropR, cropB = tf.cropB, flipH = tf.flipH, flipV = tf.flipV, pivotX = tf.pivotX, pivotY = tf.pivotY))
+                else c.withKeyAt(playheadUs - c.startUs) { it.copy(x = tf.x, y = tf.y, scale = tf.scale, rot = tf.rot, skew = tf.skew, skewAxis = tf.skewAxis) }
+                    .copy(tf = c.tf.copy(cropL = tf.cropL, cropT = tf.cropT, cropR = tf.cropR, cropB = tf.cropB, flipH = tf.flipH, flipV = tf.flipV, pivotX = tf.pivotX, pivotY = tf.pivotY, skew = tf.skew, skewAxis = tf.skewAxis))
             )
         })
     }
@@ -4495,7 +4495,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             else {
                 val rest = cl.keys.filter { it.srcUs != here.srcUs }
                 // The last keyframe gone: the clip keeps the place and opacity it had there.
-                if (rest.isEmpty()) cl.copy(keys = rest, tf = cl.tf.copy(x = here.x, y = here.y, scale = here.scale, rot = here.rot), opacity = here.opacity * cl.opacity)
+                if (rest.isEmpty()) cl.copy(keys = rest, tf = cl.tf.copy(x = here.x, y = here.y, scale = here.scale, rot = here.rot, skew = here.skew, skewAxis = here.skewAxis), opacity = here.opacity * cl.opacity)
                 else cl.copy(keys = rest)
             }
         }
@@ -4687,7 +4687,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             if (here == null) cl.withKeyAt(playheadUs - cl.startUs) { it }
             else {
                 val rest = cl.keys.filter { it.srcUs != here.srcUs }
-                if (rest.isEmpty()) cl.copy(keys = rest, tf = cl.tf.copy(x = here.x, y = here.y, scale = here.scale, rot = here.rot), opacity = here.opacity * cl.opacity)
+                if (rest.isEmpty()) cl.copy(keys = rest, tf = cl.tf.copy(x = here.x, y = here.y, scale = here.scale, rot = here.rot, skew = here.skew, skewAxis = here.skewAxis), opacity = here.opacity * cl.opacity)
                 else cl.copy(keys = rest)
             }
         }
@@ -4931,19 +4931,28 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val k = centreScaleOf(c)
             val mx = if (c.tf.flipH) -1f else 1f
             val my = if (c.tf.flipV) -1f else 1f
-            fun shifted(x: Float, y: Float, scale: Float, rot: Float): Pair<Float, Float> {
+            fun shifted(x: Float, y: Float, scale: Float, rot: Float, skew: Float, skewAxis: Float): Pair<Float, Float> {
                 val r = Math.toRadians(rot.toDouble())
-                val sx = dx * k * scale * mx
-                val sy = dy * k * scale * my
+                var sx = dx * k * scale * mx
+                var sy = dy * k * scale * my
+                // The pivot move is sheared like the picture, before it is turned.
+                if (skew != 0f) {
+                    val a = Math.toRadians(skewAxis.toDouble())
+                    val u = sx * cos(a) + sy * sin(a)
+                    val v = -sx * sin(a) + sy * cos(a)
+                    val su = u + skewFactor(skew) * v
+                    sx = (su * cos(a) - v * sin(a)).toFloat()
+                    sy = (su * sin(a) + v * cos(a)).toFloat()
+                }
                 val vx = (sx * cos(r) - sy * sin(r)).toFloat()
                 val vy = (sx * sin(r) + sy * cos(r)).toFloat()
                 return (x + vx / ca) to (y + vy)
             }
-            val (tx, ty) = shifted(c.tf.x, c.tf.y, c.tf.scale, c.tf.rot)
+            val (tx, ty) = shifted(c.tf.x, c.tf.y, c.tf.scale, c.tf.rot, c.tf.skew, c.tf.skewAxis)
             c.copy(
                 tf = c.tf.copy(x = tx, y = ty, pivotX = nx, pivotY = ny),
                 keys = c.keys.map { key ->
-                    val (kx, ky) = shifted(key.x, key.y, key.scale, key.rot)
+                    val (kx, ky) = shifted(key.x, key.y, key.scale, key.rot, key.skew, key.skewAxis)
                     key.copy(x = kx, y = ky)
                 },
             )

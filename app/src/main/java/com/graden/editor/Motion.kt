@@ -33,6 +33,11 @@ data class Key(
     val scaleCurve: KCurve? = null,
     val rotCurve: KCurve? = null,
     val opacityCurve: KCurve? = null,
+    /** Skew and Skew Axis in degrees, with their own curves (else [curve] or [ease]). */
+    val skew: Float = 0f,
+    val skewAxis: Float = 0f,
+    val skewCurve: KCurve? = null,
+    val axisCurve: KCurve? = null,
 ) {
     /** The curve picked for [prop] itself; null means it follows [curve] (or [ease]). */
     fun curveFor(prop: CurveProp): KCurve? = when (prop) {
@@ -48,7 +53,7 @@ data class Key(
 
     /** This keyframe with [prop]'s curve set; ALL sets the stretch's and clears the properties' own. */
     fun withCurve(prop: CurveProp, k: KCurve?): Key = when (prop) {
-        CurveProp.ALL -> copy(curve = k, posCurve = null, scaleCurve = null, rotCurve = null, opacityCurve = null)
+        CurveProp.ALL -> copy(curve = k, posCurve = null, scaleCurve = null, rotCurve = null, opacityCurve = null, skewCurve = null, axisCurve = null)
         CurveProp.POSITION -> copy(posCurve = k)
         CurveProp.SCALE -> copy(scaleCurve = k)
         CurveProp.ROTATION -> copy(rotCurve = k)
@@ -60,15 +65,22 @@ data class Key(
         when {
             curve?.bezier?.size == 4 -> curve.bezier.forEach { put(it.toDouble()) }
             curve != null -> put(curve.toJson())
-            posCurve != null || scaleCurve != null || rotCurve != null || opacityCurve != null -> put(JSONObject.NULL)
+            hasExtras() -> put(JSONObject.NULL)
         }
-        if (posCurve != null || scaleCurve != null || rotCurve != null || opacityCurve != null) put(JSONObject().apply {
+        if (hasExtras()) put(JSONObject().apply {
+            if (skew != 0f) put("k", skew.toDouble())
+            if (skewAxis != 0f) put("x", skewAxis.toDouble())
+            skewCurve?.let { put("kc", it.toJsonValue()) }
+            axisCurve?.let { put("xc", it.toJsonValue()) }
             posCurve?.let { put("p", it.toJsonValue()) }
             scaleCurve?.let { put("s", it.toJsonValue()) }
             rotCurve?.let { put("r", it.toJsonValue()) }
             opacityCurve?.let { put("o", it.toJsonValue()) }
         })
     }
+    private fun hasExtras(): Boolean = posCurve != null || scaleCurve != null || rotCurve != null ||
+        opacityCurve != null || skew != 0f || skewAxis != 0f || skewCurve != null || axisCurve != null
+
     companion object {
         fun fromJson(a: JSONArray): Key {
             val props = (0 until a.length()).firstNotNullOfOrNull { a.optJSONObject(it) }
@@ -85,6 +97,10 @@ data class Key(
                 KCurve.fromJsonValue(props?.opt("s")),
                 KCurve.fromJsonValue(props?.opt("r")),
                 KCurve.fromJsonValue(props?.opt("o")),
+                props?.optDouble("k", 0.0)?.toFloat() ?: 0f,
+                props?.optDouble("x", 0.0)?.toFloat() ?: 0f,
+                KCurve.fromJsonValue(props?.opt("kc")),
+                KCurve.fromJsonValue(props?.opt("xc")),
             )
         }
     }
@@ -350,7 +366,7 @@ fun Clip.motionBlurUniforms(
 
 /**
  * Motion Blur for an adjustment clip, as the transform at each shutter sub-time: packed
- * (x, y, scale, rotation in radians) per tap, count = size / 4. Null when the blur is off or
+ * (x, y, scale, rotation in radians, skew factor, skew axis in radians) per tap, count = size / 6. Null when the blur is off or
  * nothing moves. Sampling the transform itself, as Premiere's shutter does, keeps a position
  * jump between keyframes (a transition preset teleporting at the cut) from smearing across
  * the whole frame: the taps cluster on either side of the jump instead of sweeping through it,
@@ -363,7 +379,7 @@ fun Clip.shutterTaps(localUs: Long, frameUs: Long): FloatArray? {
     val half = frameUs * mb.tune / 2f
     val last = (durationUs - 1).coerceAtLeast(0L)
     val now = tfAt(localUs.coerceIn(0L, last))
-    val out = FloatArray(n * 4)
+    val out = FloatArray(n * 6)
     var moving = false
     for (i in 0 until n) {
         val t = (localUs - half + (i + 0.5f) / n * 2f * half).toLong().coerceIn(0L, last)
@@ -373,11 +389,14 @@ fun Clip.shutterTaps(localUs: Long, frameUs: Long): FloatArray? {
         val scale = if (mb.scale) at.scale else now.scale
         val rot = if (mb.rotation) at.rot else now.rot
         if (kotlin.math.abs(x - now.x) > 0.0005f || kotlin.math.abs(y - now.y) > 0.0005f ||
-            kotlin.math.abs(scale - now.scale) > 0.0005f || kotlin.math.abs(rot - now.rot) > 0.01f) moving = true
-        out[i * 4] = x
-        out[i * 4 + 1] = y
-        out[i * 4 + 2] = scale
-        out[i * 4 + 3] = Math.toRadians(rot.toDouble()).toFloat()
+            kotlin.math.abs(scale - now.scale) > 0.0005f || kotlin.math.abs(rot - now.rot) > 0.01f ||
+            kotlin.math.abs(at.skew - now.skew) > 0.01f) moving = true
+        out[i * 6] = x
+        out[i * 6 + 1] = y
+        out[i * 6 + 2] = scale
+        out[i * 6 + 3] = Math.toRadians(rot.toDouble()).toFloat()
+        out[i * 6 + 4] = skewFactor(at.skew)
+        out[i * 6 + 5] = Math.toRadians(at.skewAxis.toDouble()).toFloat()
     }
     return if (moving) out else null
 }
@@ -386,7 +405,7 @@ fun Clip.shutterTaps(localUs: Long, frameUs: Long): FloatArray? {
 fun Clip.tfAt(localUs: Long): Tf {
     if (keys.isEmpty()) return tf
     val k = keyAt(srcAt(localUs))
-    return tf.copy(x = k.x, y = k.y, scale = k.scale, rot = k.rot)
+    return tf.copy(x = k.x, y = k.y, scale = k.scale, rot = k.rot, skew = k.skew, skewAxis = k.skewAxis)
 }
 
 /** The opacity at [localUs], keyframes included. */
@@ -408,6 +427,9 @@ fun Clip.keyAt(src: Long): Key {
         src, l(a.x, b.x, tp), l(a.y, b.y, tp), l(a.scale, b.scale, tFor(CurveProp.SCALE)),
         l(a.rot, b.rot, tFor(CurveProp.ROTATION)), l(a.opacity, b.opacity, tFor(CurveProp.OPACITY)).coerceIn(0f, 1f),
         a.ease, a.curve, a.posCurve, a.scaleCurve, a.rotCurve, a.opacityCurve,
+        l(a.skew, b.skew, (a.skewCurve ?: a.curve)?.at(p)?.coerceIn(0f, 1f) ?: Ease.apply(a.ease, p)),
+        l(a.skewAxis, b.skewAxis, (a.axisCurve ?: a.curve)?.at(p)?.coerceIn(0f, 1f) ?: Ease.apply(a.ease, p)),
+        a.skewCurve, a.axisCurve,
     )
 }
 
@@ -422,10 +444,17 @@ fun keysFrom(a: JSONArray?): List<Key> = if (a == null) emptyList() else (0 unti
 fun Clip.withKeyAt(localUs: Long, f: (Key) -> Key): Clip {
     val src = srcAt(localUs.coerceIn(0L, (durationUs - 1).coerceAtLeast(0L)))
     val near = keyNear(src)
-    val base = near ?: if (keys.isEmpty()) Key(src, tf.x, tf.y, tf.scale, tf.rot, 1f) else keyAt(src).copy(srcUs = src)
+    val base = near ?: if (keys.isEmpty()) Key(src, tf.x, tf.y, tf.scale, tf.rot, 1f, skew = tf.skew, skewAxis = tf.skewAxis) else keyAt(src).copy(srcUs = src)
     val nk = f(base).copy(srcUs = near?.srcUs ?: src)
     return copy(keys = (keys.filter { it !== near } + nk).sortedBy { it.srcUs })
 }
 
 /** The timeline position (within the clip) of keyframe [k]. */
 fun Clip.localOf(k: Key): Long = localOfSrc(k.srcUs)
+
+/**
+ * The shear factor the adjustment shaders use for [Tf.skew] (x' = x + k*y along the skew axis).
+ * If a skew leans the opposite way from Premiere, change the sign here: it is the only place.
+ */
+fun skewFactor(degrees: Float): Float =
+    kotlin.math.tan(Math.toRadians(-degrees.coerceIn(-80f, 80f).toDouble())).toFloat()

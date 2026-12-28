@@ -78,7 +78,8 @@ class ProjectStore(private val dir: File) {
                 .putOpt("tf", if (c.tf.isIdentity) null else JSONObject().put("x", c.tf.x.toDouble()).put("y", c.tf.y.toDouble())
                     .put("s", c.tf.scale.toDouble()).put("r", c.tf.rot.toDouble()).put("cl", c.tf.cropL.toDouble()).put("ct", c.tf.cropT.toDouble())
                     .put("cr", c.tf.cropR.toDouble()).put("cb", c.tf.cropB.toDouble()).put("fh", c.tf.flipH).put("fv", c.tf.flipV)
-                    .put("px", c.tf.pivotX.toDouble()).put("py", c.tf.pivotY.toDouble()))
+                    .put("px", c.tf.pivotX.toDouble()).put("py", c.tf.pivotY.toDouble())
+                    .put("sk", c.tf.skew.toDouble()).put("sa", c.tf.skewAxis.toDouble()))
                 .put("sp", c.speed.toDouble())
                 .putOpt("gr", if (c.grade.isIdentity) null else c.grade.toJson())
                 .putOpt("cs", c.cs)
@@ -113,7 +114,7 @@ class ProjectStore(private val dir: File) {
             fun f(k: String, d: Double = 0.0) = (t?.optDouble(k, d) ?: d).toFloat()
             Clip(
                 o.getLong("id"), o.getInt("assetId"), o.getLong("inUs"), o.getLong("outUs"), o.optLong("startUs", 0L),
-                fx("transition"), fx("animIn"), fx("animOut"), Tf(f("x"), f("y"), f("s", 1.0), f("r"), f("cl"), f("ct"), f("cr"), f("cb"), t?.optBoolean("fh") == true, t?.optBoolean("fv") == true, f("px", 0.5).coerceIn(0f, 1f), f("py", 0.5).coerceIn(0f, 1f)),
+                fx("transition"), fx("animIn"), fx("animOut"), Tf(f("x"), f("y"), f("s", 1.0), f("r"), f("cl"), f("ct"), f("cr"), f("cb"), t?.optBoolean("fh") == true, t?.optBoolean("fv") == true, f("px", 0.5).coerceIn(0f, 1f), f("py", 0.5).coerceIn(0f, 1f), skew = f("sk"), skewAxis = f("sa")),
                 o.optJSONObject("snd")?.let { j ->
                     Snd(
                         j.optDouble("v", 1.0).toFloat(), j.optBoolean("m"), j.optBoolean("n"), j.optLong("fi"), j.optLong("fo"),

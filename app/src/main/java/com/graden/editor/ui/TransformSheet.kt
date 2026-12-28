@@ -99,7 +99,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
         else -> "Drag the pad, or set exact values"
     }
     val changed = when (tab) {
-        0 -> tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f || vm.shownOpacity(c) != 1f
+        0 -> tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f || tf.skew != 0f || vm.shownOpacity(c) != 1f
         1 -> c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
         2 -> c.tf.cropped
         4 -> c.motionBlur.tune > 0f
@@ -117,7 +117,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
                 .clickable {
                     when (tab) {
                         0 -> {
-                            vm.editTransform { it.copy(x = 0f, y = 0f, scale = 1f, rot = 0f) }
+                            vm.editTransform { it.copy(x = 0f, y = 0f, scale = 1f, rot = 0f, skew = 0f, skewAxis = 0f) }
                             vm.setTransformOpacity(1f)
                         }
                         1 -> vm.setPivot(0.5f, 0.5f)

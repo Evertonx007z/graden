@@ -1534,14 +1534,19 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
                 shader.setFloatUniform("uAspect", vm.meta.aspect)
                 shader.setFloatUniform("uTf", tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
                 shader.setFloatUniform("uPivot", tf.pivotX, tf.pivotY)
+                shader.setFloatUniform("uSkew", com.graden.editor.skewFactor(tf.skew), Math.toRadians(tf.skewAxis.toDouble()).toFloat())
                 shader.setFloatUniform("uFlip", if (tf.flipH) -1f else 1f, if (tf.flipV) -1f else 1f)
                 shader.setFloatUniform("uCrop", tf.cropL, tf.cropT, tf.cropR, tf.cropB)
                 shader.setFloatUniform("uOpacity", opacity)
-                shader.setIntUniform("uTapCount", (taps?.size ?: 0) / 4)
+                shader.setIntUniform("uTapCount", (taps?.size ?: 0) / 6)
                 for (i in 0 until 16) {
-                    if (taps != null && i * 4 + 3 < taps.size)
-                        shader.setFloatUniform("uTap$i", taps[i * 4], taps[i * 4 + 1], taps[i * 4 + 2], taps[i * 4 + 3])
-                    else shader.setFloatUniform("uTap$i", tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
+                    if (taps != null && i * 6 + 5 < taps.size) {
+                        shader.setFloatUniform("uTap$i", taps[i * 6], taps[i * 6 + 1], taps[i * 6 + 2], taps[i * 6 + 3])
+                        shader.setFloatUniform("uTapSkew$i", taps[i * 6 + 4], taps[i * 6 + 5])
+                    } else {
+                        shader.setFloatUniform("uTap$i", tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
+                        shader.setFloatUniform("uTapSkew$i", com.graden.editor.skewFactor(tf.skew), Math.toRadians(tf.skewAxis.toDouble()).toFloat())
+                    }
                 }
                 for (i in 0 until 8) {
                     val m = c.mirrors.getOrNull(i)
@@ -1584,6 +1589,7 @@ uniform float2 uSize;
 uniform float uAspect;
 uniform float4 uTf;
 uniform float2 uPivot;
+uniform float2 uSkew;
 uniform float2 uFlip;
 uniform float4 uCrop;
 uniform float uOpacity;
@@ -1604,6 +1610,22 @@ uniform float4 uTap12;
 uniform float4 uTap13;
 uniform float4 uTap14;
 uniform float4 uTap15;
+uniform float2 uTapSkew0;
+uniform float2 uTapSkew1;
+uniform float2 uTapSkew2;
+uniform float2 uTapSkew3;
+uniform float2 uTapSkew4;
+uniform float2 uTapSkew5;
+uniform float2 uTapSkew6;
+uniform float2 uTapSkew7;
+uniform float2 uTapSkew8;
+uniform float2 uTapSkew9;
+uniform float2 uTapSkew10;
+uniform float2 uTapSkew11;
+uniform float2 uTapSkew12;
+uniform float2 uTapSkew13;
+uniform float2 uTapSkew14;
+uniform float2 uTapSkew15;
 uniform float4 uMirror0;
 uniform float4 uMirror1;
 uniform float4 uMirror2;
@@ -1653,10 +1675,24 @@ half4 main(float2 coord) {
             else if (i == 10) tap = uTap10; else if (i == 11) tap = uTap11; else if (i == 12) tap = uTap12;
             else if (i == 13) tap = uTap13; else if (i == 14) tap = uTap14; else if (i == 15) tap = uTap15;
         }
+        float2 tapSkew = uSkew;
+        if (uTapCount > 0) {
+            tapSkew = uTapSkew0;
+            if (i == 1) tapSkew = uTapSkew1; else if (i == 2) tapSkew = uTapSkew2; else if (i == 3) tapSkew = uTapSkew3;
+            else if (i == 4) tapSkew = uTapSkew4; else if (i == 5) tapSkew = uTapSkew5; else if (i == 6) tapSkew = uTapSkew6;
+            else if (i == 7) tapSkew = uTapSkew7; else if (i == 8) tapSkew = uTapSkew8; else if (i == 9) tapSkew = uTapSkew9;
+            else if (i == 10) tapSkew = uTapSkew10; else if (i == 11) tapSkew = uTapSkew11; else if (i == 12) tapSkew = uTapSkew12;
+            else if (i == 13) tapSkew = uTapSkew13; else if (i == 14) tapSkew = uTapSkew14; else if (i == 15) tapSkew = uTapSkew15;
+        }
         float2 q = p - float2(uAspect * 0.5, 0.5) - float2(tap.x * uAspect, tap.y);
         float cr = cos(tap.w);
         float sr = sin(tap.w);
         float2 r = float2(cr * q.x + sr * q.y, -sr * q.x + cr * q.y);
+        float ca = cos(tapSkew.y);
+        float sa = sin(tapSkew.y);
+        float2 k = float2(ca * r.x + sa * r.y, -sa * r.x + ca * r.y);
+        k.x -= tapSkew.x * k.y;
+        r = float2(ca * k.x - sa * k.y, sa * k.x + ca * k.y);
         float2 s = float2(uPivot.x * uAspect, uPivot.y) + r / (tap.z * uFlip);
         float2 at = float2(s.x / uAspect, s.y);
         float cov = coverOf(at);

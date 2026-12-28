@@ -63,6 +63,10 @@ data class TransformPreset(
                         x = t.x, y = t.y, scale = t.scale, rot = t.rot,
                         opacity = clipKey.opacity,
                         ease = t.ease,
+                        skew = t.skew,
+                        skewAxis = t.skewAxis,
+                        skewCurve = curveBetween(presetLocal.map { it.first to it.second.copy(posCurve = it.second.skewCurve) }, local, next, CurveProp.POSITION),
+                        axisCurve = curveBetween(presetLocal.map { it.first to it.second.copy(posCurve = it.second.axisCurve) }, local, next, CurveProp.POSITION),
                         posCurve = curveBetween(presetLocal, local, next, CurveProp.POSITION),
                         scaleCurve = curveBetween(presetLocal, local, next, CurveProp.SCALE),
                         rotCurve = curveBetween(presetLocal, local, next, CurveProp.ROTATION),
@@ -87,6 +91,10 @@ data class TransformPreset(
                         x = shown.x, y = shown.y, scale = shown.scale, rot = shown.rot,
                         opacity = o.opacity,
                         ease = Ease.LINEAR,
+                        skew = shown.skew,
+                        skewAxis = shown.skewAxis,
+                        skewCurve = curveBetween(clipLocal.map { it.first to it.second.copy(posCurve = it.second.skewCurve) }, local, next, CurveProp.POSITION),
+                        axisCurve = curveBetween(clipLocal.map { it.first to it.second.copy(posCurve = it.second.axisCurve) }, local, next, CurveProp.POSITION),
                         posCurve = curveBetween(clipLocal, local, next, CurveProp.POSITION),
                         scaleCurve = curveBetween(clipLocal, local, next, CurveProp.SCALE),
                         rotCurve = curveBetween(clipLocal, local, next, CurveProp.ROTATION),
@@ -110,6 +118,8 @@ data class TransformPreset(
             y = if (hasTransform) tf.y else c.tf.y,
             scale = if (hasTransform) tf.scale else c.tf.scale,
             rot = if (hasTransform) tf.rot else c.tf.rot,
+            skew = if (hasTransform) tf.skew else c.tf.skew,
+            skewAxis = if (hasTransform) tf.skewAxis else c.tf.skewAxis,
             cropL = if (hasCrop) tf.cropL else c.tf.cropL,
             cropT = if (hasCrop) tf.cropT else c.tf.cropT,
             cropR = if (hasCrop) tf.cropR else c.tf.cropR,
@@ -155,6 +165,7 @@ data class TransformPreset(
     fun toJson(): JSONObject = JSONObject().put("n", name)
         .put("x", tf.x.toDouble()).put("y", tf.y.toDouble()).put("s", tf.scale.toDouble()).put("r", tf.rot.toDouble())
         .put("px", tf.pivotX.toDouble()).put("py", tf.pivotY.toDouble())
+        .put("sk", tf.skew.toDouble()).put("sa", tf.skewAxis.toDouble())
         .put("k", JSONArray().apply { keys.forEach { put(it.toJson()) } })
         .put("bt", blur.tune.toDouble()).put("bp", blur.position).put("bs", blur.scale).put("br", blur.rotation)
         .apply {
@@ -218,6 +229,7 @@ data class TransformPreset(
                     x = f("x", 0.0), y = f("y", 0.0), scale = f("s", 1.0), rot = f("r", 0.0),
                     cropL = f("cl", 0.0), cropT = f("ct", 0.0), cropR = f("cr", 0.0), cropB = f("cb", 0.0),
                     pivotX = f("px", 0.5), pivotY = f("py", 0.5),
+                    skew = f("sk", 0.0), skewAxis = f("sa", 0.0),
                 ),
                 keys = (0 until k.length()).map { Key.fromJson(k.getJSONArray(it)) },
                 blur = MotionBlur(f("bt", 0.0), o.optBoolean("bp", true), o.optBoolean("bs", true), o.optBoolean("br", true)),
@@ -246,7 +258,7 @@ data class TransformPreset(
 
 /** The values of a local keyframe list at [local], holding the ends. */
 private fun sampleKeys(keys: List<Pair<Long, Key>>, local: Long, fallback: Tf): Key {
-    if (keys.isEmpty()) return Key(local, fallback.x, fallback.y, fallback.scale, fallback.rot, 1f)
+    if (keys.isEmpty()) return Key(local, fallback.x, fallback.y, fallback.scale, fallback.rot, 1f, skew = fallback.skew, skewAxis = fallback.skewAxis)
     if (local <= keys.first().first) return keys.first().second.copy(srcUs = local)
     if (local >= keys.last().first) return keys.last().second.copy(srcUs = local)
     val i = keys.indexOfLast { it.first <= local }.coerceIn(0, keys.size - 2)
@@ -263,6 +275,9 @@ private fun sampleKeys(keys: List<Pair<Long, Key>>, local: Long, fallback: Tf): 
         l(a.rot, b.rot, tFor(CurveProp.ROTATION)),
         l(a.opacity, b.opacity, tFor(CurveProp.OPACITY)).coerceIn(0f, 1f),
         a.ease, a.curve, a.posCurve, a.scaleCurve, a.rotCurve, a.opacityCurve,
+        l(a.skew, b.skew, (a.skewCurve ?: a.curve)?.at(p)?.coerceIn(0f, 1f) ?: Ease.apply(a.ease, p)),
+        l(a.skewAxis, b.skewAxis, (a.axisCurve ?: a.curve)?.at(p)?.coerceIn(0f, 1f) ?: Ease.apply(a.ease, p)),
+        a.skewCurve, a.axisCurve,
     )
 }
 

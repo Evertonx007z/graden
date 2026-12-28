@@ -1040,14 +1040,21 @@ class Compositor(private val context: Context, private val project: ExportProjec
         GLES20.glUniform1f(u("uAspect"), project.meta.aspect)
         GLES20.glUniform4f(u("uTf"), tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
         GLES20.glUniform2f(u("uPivot"), tf.pivotX, tf.pivotY)
+        GLES20.glUniform2f(u("uSkew"), com.graden.editor.skewFactor(tf.skew), Math.toRadians(tf.skewAxis.toDouble()).toFloat())
         GLES20.glUniform2f(u("uFlip"), if (tf.flipH) -1f else 1f, if (tf.flipV) -1f else 1f)
         GLES20.glUniform4f(u("uCrop"), tf.cropL, tf.cropT, tf.cropR, tf.cropB)
         GLES20.glUniform1f(u("uOpacity"), opacity)
         val taps = c.shutterTaps(local, (1_000_000f / project.meta.fps.coerceAtLeast(1f)).toLong())
-        GLES20.glUniform1i(u("uTapCount"), (taps?.size ?: 0) / 4)
+        GLES20.glUniform1i(u("uTapCount"), (taps?.size ?: 0) / 6)
         val packedTaps = FloatArray(64)
-        if (taps != null) taps.copyInto(packedTaps)
+        val packedSkews = FloatArray(32)
+        if (taps != null) for (i in 0 until taps.size / 6) {
+            for (j in 0 until 4) packedTaps[i * 4 + j] = taps[i * 6 + j]
+            packedSkews[i * 2] = taps[i * 6 + 4]
+            packedSkews[i * 2 + 1] = taps[i * 6 + 5]
+        }
         GLES20.glUniform4fv(u("uTaps"), 16, packedTaps, 0)
+        GLES20.glUniform2fv(u("uTapSkews"), 16, packedSkews, 0)
         val mirrors = c.mirrors.take(8)
         val packed = FloatArray(32)
         mirrors.forEachIndexed { i, m ->
@@ -1424,10 +1431,12 @@ uniform vec4 uRect;
 uniform float uAspect;
 uniform vec4 uTf;
 uniform vec2 uPivot;
+uniform vec2 uSkew;
 uniform vec2 uFlip;
 uniform vec4 uCrop;
 uniform float uOpacity;
 uniform vec4 uTaps[16];
+uniform vec2 uTapSkews[16];
 uniform int uTapCount;
 uniform vec4 uMirrors[8];
 uniform int uMirrorCount;
@@ -1460,10 +1469,16 @@ void main() {
     for (int i = 0; i < 16; i++) {
         if (i >= int(n)) break;
         vec4 tap = uTapCount > 0 ? uTaps[i] : uTf;
+        vec2 tapSkew = uTapCount > 0 ? uTapSkews[i] : uSkew;
         vec2 q = p - vec2(uAspect * 0.5, 0.5) - vec2(tap.x * uAspect, tap.y);
         float cr = cos(tap.w);
         float sr = sin(tap.w);
         vec2 r = vec2(cr * q.x + sr * q.y, -sr * q.x + cr * q.y);
+        float ca = cos(tapSkew.y);
+        float sa = sin(tapSkew.y);
+        vec2 k = vec2(ca * r.x + sa * r.y, -sa * r.x + ca * r.y);
+        k.x -= tapSkew.x * k.y;
+        r = vec2(ca * k.x - sa * k.y, sa * k.x + ca * k.y);
         vec2 s = vec2(uPivot.x * uAspect, uPivot.y) + r / (tap.z * uFlip);
         vec2 at = vec2(s.x / uAspect, s.y);
         float cov = coverOf(at);

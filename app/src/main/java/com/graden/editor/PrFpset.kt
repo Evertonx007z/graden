@@ -37,6 +37,7 @@ object PrFpset {
     private const val MAX_KEYS_PER_PARAM = 10_000
     private const val MAX_TOTAL_KEYS = 100_000
     private const val ASPECT = 16.0 / 9.0
+    private const val BAKE_STEPS = 4
 
     fun parse(bytes: ByteArray): PrFpsetImportResult {
         require(bytes.isNotEmpty()) { "empty file" }
@@ -178,7 +179,9 @@ object PrFpset {
         val position: Track<Pair<Double, Double>>,
         val scale: Track<Double>,
         val rotation: Track<Double>,
-        val anchor: Pair<Double, Double>,
+        val anchor: Track<Pair<Double, Double>>,
+        val skew: Track<Double>,
+        val skewAxis: Track<Double>,
         val opacity: Track<Double>?,
         val shutterTune: Double?,
     )
@@ -412,58 +415,114 @@ object PrFpset {
                 td.position.keys.forEach { times += it.timeUs }
                 td.scale.keys.forEach { times += it.timeUs }
                 td.rotation.keys.forEach { times += it.timeUs }
+                td.skew.keys.forEach { times += it.timeUs }
+                td.skewAxis.keys.forEach { times += it.timeUs }
             }
             for (track in opacityTracks) track.keys.forEach { times += it.timeUs }
+            val anchorEndUs = orderedTransforms.maxOfOrNull { it.anchor.keys.lastOrNull()?.timeUs ?: 0L } ?: 0L
 
             val anchorDurationUs = anchorOut?.let { ticksToUs(it - anchorIn) } ?: 0L
-            val durationUs = maxOf(anchorDurationUs, times.maxOrNull() ?: 0L)
+            val durationUs = maxOf(anchorDurationUs, times.maxOrNull() ?: 0L, anchorEndUs)
 
-            var sampledAnchor = 0.5 to 0.5
+            // An animated Anchor Point moves the picture as much as Position does (Finzar's shakes
+            // are made of it). Graden's pivot is fixed, so the movement is baked into x/y.
+            val anchorAnimated = orderedTransforms.any { td ->
+                td.anchor.keys.map { it.value }.distinct().size > 1
+            }
+            fun staticAnchor(td: TransformData) = td.anchor.keys.firstOrNull()?.value ?: td.anchor.staticValue
+            // A single fixed anchor stays as the clip's pivot; anything else uses the centre.
+            val pivot = orderedTransforms.singleOrNull()?.takeIf { !anchorAnimated }
+                ?.let { staticAnchor(it) }
+                ?.let { it.first.coerceIn(0.0, 1.0) to it.second.coerceIn(0.0, 1.0) }
+                ?: (0.5 to 0.5)
+
             fun sample(timeUs: Long): Key {
+                // Where the picture's centre lands after every transform.
                 var pos = 0.5 to 0.5
                 var scale = 1.0
                 var rot = 0.0
-                var anchor = 0.5 to 0.5
-                orderedTransforms.forEachIndexed { i, td ->
+                var skew = 0.0
+                var axis = 0.0
+                for (td in orderedTransforms) {
                     val p = td.position.at(timeUs, ::lerpPoint)
                     val s = td.scale.at(timeUs, ::lerpDouble)
                     val r = td.rotation.at(timeUs, ::lerpDouble)
-                    val dx = (pos.first - td.anchor.first) * ASPECT * s
-                    val dy = (pos.second - td.anchor.second) * s
+                    val anchor = td.anchor.at(timeUs, ::lerpPoint)
+                    val k = td.skew.at(timeUs, ::lerpDouble)
+                    val ax = td.skewAxis.at(timeUs, ::lerpDouble)
+                    val (dx, dy) = shear(
+                        (pos.first - anchor.first) * ASPECT * s,
+                        (pos.second - anchor.second) * s,
+                        k, ax,
+                    )
+                    if (k != 0.0) {
+                        skew += k
+                        axis = ax
+                    } else if (skew == 0.0) {
+                        axis = ax
+                    }
                     val rad = Math.toRadians(r)
                     val rx = dx * cos(rad) - dy * sin(rad)
                     val ry = dx * sin(rad) + dy * cos(rad)
                     pos = (p.first + rx / ASPECT) to (p.second + ry)
                     scale *= s
                     rot += r
-                    if (i == 0) anchor = td.anchor
                 }
+                // x/y place the pivot, not the centre: move from one to the other.
+                val (px, py) = shear(
+                    (pivot.first - 0.5) * ASPECT * scale,
+                    (pivot.second - 0.5) * scale,
+                    skew, axis,
+                )
+                val turn = Math.toRadians(rot)
+                val x = pos.first + (px * cos(turn) - py * sin(turn)) / ASPECT
+                val y = pos.second + px * sin(turn) + py * cos(turn)
                 var opacity = 1.0
                 for (track in opacityTracks) opacity *= track.at(timeUs, ::lerpDouble)
                 return Key(
                     srcUs = timeUs,
-                    x = (pos.first - 0.5).toFloat(),
-                    y = (pos.second - 0.5).toFloat(),
+                    x = (x - 0.5).toFloat(),
+                    y = (y - 0.5).toFloat(),
                     scale = scale.toFloat().coerceIn(0.01f, 20f),
                     rot = rot.toFloat(),
                     opacity = opacity.toFloat().coerceIn(0f, 1f),
                     ease = Ease.LINEAR,
-                ).also { sampledAnchor = anchor }
+                    skew = skew.toFloat(),
+                    skewAxis = axis.toFloat(),
+                )
+            }
+
+            if (anchorAnimated) {
+                for (td in orderedTransforms) td.anchor.keys.forEach { times += it.timeUs }
+            }
+            // The anchor's movement has no curve of its own in graden: sample in between the
+            // keyframes and join the samples with straight lines.
+            if (anchorAnimated) {
+                val base = times.toList()
+                for (i in 0 until base.size - 1) {
+                    for (step in 1 until BAKE_STEPS) {
+                        times += base[i] + (base[i + 1] - base[i]) * step / BAKE_STEPS
+                    }
+                }
             }
 
             val atZero = sample(0L)
-            val anchor = sampledAnchor
             val crop = combineCrops(crops)
+            val single = orderedTransforms.singleOrNull()?.takeIf { !anchorAnimated }
             val keys = if (times.isEmpty()) emptyList() else {
                 val sorted = times.toList()
                 sorted.mapIndexed { i, time ->
                     val next = sorted.getOrNull(i + 1)
                     val base = sample(time)
                     base.copy(
-                        posCurve = if (orderedTransforms.size == 1) orderedTransforms[0].position.curveBetween(time, next) else null,
-                        scaleCurve = if (orderedTransforms.size == 1) orderedTransforms[0].scale.curveBetween(time, next) else null,
-                        rotCurve = if (orderedTransforms.size == 1) orderedTransforms[0].rotation.curveBetween(time, next) else null,
-                        opacityCurve = if (opacityTracks.size == 1) opacityTracks[0].curveBetween(time, next) else null,
+                        posCurve = single?.position?.curveBetween(time, next),
+                        scaleCurve = single?.scale?.curveBetween(time, next),
+                        rotCurve = single?.rotation?.curveBetween(time, next),
+                        skewCurve = single?.skew?.curveBetween(time, next),
+                        axisCurve = single?.skewAxis?.curveBetween(time, next),
+                        opacityCurve = if (opacityTracks.size == 1 && !anchorAnimated) {
+                            opacityTracks[0].curveBetween(time, next)
+                        } else null,
                     )
                 }
             }
@@ -472,9 +531,10 @@ object PrFpset {
                 name = name,
                 tf = Tf(
                     x = atZero.x, y = atZero.y, scale = atZero.scale, rot = atZero.rot,
+                    skew = atZero.skew, skewAxis = atZero.skewAxis,
                     cropL = crop.l.toFloat(), cropT = crop.t.toFloat(), cropR = crop.r.toFloat(), cropB = crop.b.toFloat(),
-                    pivotX = anchor.first.toFloat().coerceIn(0f, 1f),
-                    pivotY = anchor.second.toFloat().coerceIn(0f, 1f),
+                    pivotX = pivot.first.toFloat(),
+                    pivotY = pivot.second.toFloat(),
                 ),
                 keys = keys,
                 blur = MotionBlur(tune = (shutterTune ?: 0.0).toFloat().coerceIn(0f, 4f)),
@@ -494,6 +554,16 @@ object PrFpset {
                 imported = true,
             )
             return preset to ""
+        }
+
+        /** Skews a vector along the axis, the same way the adjustment shaders undo it. */
+        private fun shear(x: Double, y: Double, skew: Double, axis: Double): Pair<Double, Double> {
+            if (skew == 0.0) return x to y
+            val a = Math.toRadians(axis)
+            val u = x * cos(a) + y * sin(a)
+            val v = -x * sin(a) + y * cos(a)
+            val su = u + skewFactor(skew.toFloat()) * v
+            return (su * cos(a) - v * sin(a)) to (su * sin(a) + v * cos(a))
         }
 
         private fun combineCrops(crops: List<CropData>): CropData {
@@ -557,13 +627,14 @@ object PrFpset {
                 setOf("rotation", "rotacao"), if (isTransform) 6 else 4))
 
             var opacity: Track<Double>? = null
+            var skew = Track(0.0, emptyList<TrackKey<Double>>())
+            var skewAxis = Track(0.0, emptyList<TrackKey<Double>>())
             var shutterTune: Double? = null
             if (isTransform) {
                 val skewRaw = finder.find(Spec("skew", setOf(5), setOf("skew", "inclinacao"), 4))
-                finder.find(Spec("skewAxis", setOf(6), setOf("skewaxis", "eixodeinclinacao"), 5))
-                if (skewRaw != null && (skewRaw.keyframes != null || abs(parseDouble(skewRaw.staticText()) ?: 0.0) > 0.001)) {
-                    notes += "Transform: Skew"
-                }
+                val axisRaw = finder.find(Spec("skewAxis", setOf(6), setOf("skewaxis", "eixodeinclinacao"), 5))
+                skew = floatTrack(skewRaw, 0.0, anchorIn) { it }
+                skewAxis = floatTrack(axisRaw, 0.0, anchorIn) { it }
                 val opacityRaw = finder.find(Spec("opacity", setOf(8), setOf("opacity", "opacidade"), 7))
                 if (opacityRaw != null) opacity = floatTrack(opacityRaw, 100.0, anchorIn) { it / 100.0 }
                 val shutterFlagRaw = finder.find(Spec("shutterFlag", setOf(9),
@@ -600,14 +671,13 @@ object PrFpset {
             val uniform = uniformRaw?.let { parseBool(it.staticText()) } ?: true
             val scale = scaleTrack(scaleHeightRaw, scaleWidthRaw, uniform, anchorIn, label, notes)
             val anchorTrack = pointTrack(anchorRaw, 0.5 to 0.5, anchorIn)
-            if (anchorTrack.animated) notes += "$label: Anchor Point animado"
-            val anchor = anchorTrack.keys.firstOrNull()?.value ?: anchorTrack.staticValue
-
             return TransformData(
                 position = pointTrack(positionRaw, 0.5 to 0.5, anchorIn),
                 scale = scale,
                 rotation = floatTrack(rotationRaw, 0.0, anchorIn) { it },
-                anchor = anchor,
+                anchor = anchorTrack,
+                skew = skew,
+                skewAxis = skewAxis,
                 opacity = opacity,
                 shutterTune = shutterTune,
             ) to notes.toList()
@@ -706,7 +776,9 @@ object PrFpset {
                 position = position,
                 scale = Track(1.0, emptyList()),
                 rotation = Track(0.0, emptyList()),
-                anchor = 0.5 to 0.5,
+                anchor = Track(0.5 to 0.5, emptyList()),
+                skew = Track(0.0, emptyList()),
+                skewAxis = Track(0.0, emptyList()),
                 opacity = null,
                 shutterTune = null,
             ) to notes.toList()
@@ -932,8 +1004,9 @@ object PrFpset {
         if (parts.size < 2) return null
         val x = parseDouble(parts[0]) ?: return null
         val y = parseDouble(parts[1]) ?: return null
-        // Premiere stores geometry normalised 0..1; a few presets already use pixels.
-        return if (abs(x) <= 2.0 && abs(y) <= 2.0) x to y else (x / 1920.0) to (y / 1080.0)
+        // Premiere stores geometry normalised 0..1, and moves well outside the frame are normal
+        // (Shake UP goes to 2.09). Only very large numbers can be pixels.
+        return if (abs(x) <= 100.0 && abs(y) <= 100.0) x to y else (x / 1920.0) to (y / 1080.0)
     }
 
     private fun parseBool(text: String?): Boolean =

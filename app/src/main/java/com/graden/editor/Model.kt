@@ -81,6 +81,9 @@ data class Tf(
     /** The fixed anchor point for scaling and turning, across the whole picture (0..1). */
     val pivotX: Float = 0.5f,
     val pivotY: Float = 0.5f,
+    /** Premiere Transform's Skew and Skew Axis, in degrees. Drawn by adjustment clips only. */
+    val skew: Float = 0f,
+    val skewAxis: Float = 0f,
 ) {
     val isIdentity: Boolean get() = this == Tf()
     val cropped: Boolean get() = cropL > 0f || cropT > 0f || cropR > 0f || cropB > 0f

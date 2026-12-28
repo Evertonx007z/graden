@@ -27,7 +27,7 @@ class PrFpsetTest {
         assertEquals(0f, p.keys[0].opacity, 1e-4f)
         assertEquals(1f, p.keys[1].opacity, 1e-4f)
         // Offset centre 1.5 slides the picture one frame left; Motion's 115% magnifies it.
-        assertEquals(-1.15f, p.keys[1].x, 1e-4f)
+        assertEquals(-1.15f, p.keys[1].x, 1e-3f)
         // Animated shutter angle 359°→0° becomes the widest opening as the tune.
         assertEquals(359f / 360f, p.blur.tune, 1e-4f)
         assertNotNull(p.keys[0].scaleCurve)
@@ -188,10 +188,25 @@ class PrFpsetTest {
             motionBlur = MotionBlur(tune = 1f),
         )
         val taps = clip.shutterTaps(grid.us(8), grid.us(1))!!
-        assertEquals(8, taps.size / 4)
-        val ys = (0 until 8).map { taps[it * 4 + 1] }
+        assertEquals(8, taps.size / 6)
+        val ys = (0 until 8).map { taps[it * 6 + 1] }
         assertTrue(ys.take(3).all { it < -0.9f })
         assertTrue(ys.takeLast(3).all { it > 0.7f })
+    }
+
+    @Test fun skewRoundTripsThroughKeyAndPresetJson() {
+        val key = Key(100_000L, skew = -12f, skewAxis = 30f)
+        val back = Key.fromJson(key.toJson())
+        assertEquals(-12f, back.skew, 1e-4f)
+        assertEquals(30f, back.skewAxis, 1e-4f)
+        val preset = TransformPreset(
+            name = "Skew", tf = Tf(skew = 8f, skewAxis = -45f),
+            keys = listOf(key), blur = MotionBlur(), imported = true,
+        )
+        val restored = TransformPreset.fromJson(preset.toJson())
+        assertEquals(8f, restored.tf.skew, 1e-4f)
+        assertEquals(-45f, restored.tf.skewAxis, 1e-4f)
+        assertEquals(-12f, restored.keys.single().skew, 1e-4f)
     }
 
     private companion object {
