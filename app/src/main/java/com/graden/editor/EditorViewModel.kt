@@ -6219,7 +6219,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val duration = if (ceiling == null) want else want.coerceAtMost((ceiling - start).coerceAtLeast(grid.us(1L)))
         if (start == c.startUs && duration == c.durationUs) return
         canvasEditStart()
-        editTransformClip { it.copy(startUs = start, inUs = 0L, outUs = duration) }
+        // Keep inUs: the right half of a split starts mid-animation, and lengthening it must
+        // extend that animation, not restart it.
+        editTransformClip { it.copy(startUs = start, outUs = it.inUs + duration) }
     }
 
     /** A text from the media box is dragged over lane [laneKey] (null: outside the timeline), its left edge at [timeUs]. */

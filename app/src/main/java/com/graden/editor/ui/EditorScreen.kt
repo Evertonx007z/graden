@@ -1422,9 +1422,10 @@ private fun PreviewStack(vm: EditorViewModel, endExclusive: Int, topLane: Int, a
 
 /**
  * Everything below one adjustment lane, as one group. While an adjustment clip is active the
- * group carries its transform: plainly, as a graphics layer, or — when the clip has Mirror
- * effects or Motion Blur, which must sample the composition — through an AGSL shader over the
- * group (Android 13+; below that the group still transforms, without Mirror/Motion Blur).
+ * group carries its transform through an AGSL shader over the group (Android 13+), the same
+ * mapping export uses, so opacity/crop/scale reveal the composition as it was, not black, and
+ * Mirror/Motion Blur sample it. Below that the group still transforms plainly, as a graphics
+ * layer, without Mirror/Motion Blur and revealing black where the effect uncovers the frame.
  * Inactive, the group is the identity, so the players inside keep their surfaces.
  */
 @Composable
@@ -1434,8 +1435,7 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
         else vm.tracks.firstOrNull { it.id == t.id }?.clipAt(vm.playheadUs)?.id
     } }
     val adjClip = activeId?.let { id -> t.clips.firstOrNull { it.id == id } }
-    val shaderWanted = adjClip != null && Build.VERSION.SDK_INT >= 33 &&
-        (adjClip.mirrors.isNotEmpty() || adjClip.motionBlur.on)
+    val shaderWanted = adjClip != null && Build.VERSION.SDK_INT >= 33
     val shader = remember(adjClip?.id, shaderWanted) {
         if (shaderWanted) runCatching { android.graphics.RuntimeShader(ADJUSTMENT_AGSL) }.getOrNull() else null
     }
