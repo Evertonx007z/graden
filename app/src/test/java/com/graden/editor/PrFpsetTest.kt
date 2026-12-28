@@ -14,8 +14,11 @@ class PrFpsetTest {
         assertTrue(result.skipped.isEmpty())
         val p = result.presets.single()
         assertEquals("Zooms ▸ Zoom Blur", p.name)
-        assertEquals("Motion · Opacity · Crop", p.summary)
-        assertEquals(listOf("Gaussian Blur"), p.ignored)
+        assertEquals("Motion · Opacity · Crop · Offset · Transform", p.summary)
+        assertEquals(
+            listOf("Gaussian Blur", "Offset: wrap", "Transform: Shutter Angle animado"),
+            p.ignored,
+        )
         assertEquals(TransformPreset.ANCHOR_IN, p.anchorMode)
         assertEquals(500_000L, p.durationUs)
         assertEquals(2, p.keys.size)
@@ -23,6 +26,10 @@ class PrFpsetTest {
         assertEquals(1.15f, p.keys[1].scale, 1e-4f)
         assertEquals(0f, p.keys[0].opacity, 1e-4f)
         assertEquals(1f, p.keys[1].opacity, 1e-4f)
+        // Offset centre 1.5 slides the picture one frame left; Motion's 115% magnifies it.
+        assertEquals(-1.15f, p.keys[1].x, 1e-4f)
+        // Animated shutter angle 359°→0° becomes the widest opening as the tune.
+        assertEquals(359f / 360f, p.blur.tune, 1e-4f)
         assertNotNull(p.keys[0].scaleCurve)
         assertEquals(0.10f, p.tf.cropL, 1e-4f)
         assertEquals(0.05f, p.tf.cropT, 1e-4f)
@@ -88,7 +95,8 @@ class PrFpsetTest {
 
     private companion object {
         // One preset in a Zooms bin: Motion zoom 100→115 with bezier timing, Opacity 0→100,
-        // static Crop, and a Gaussian Blur this build must report as ignored. Anchor in, 0.5s.
+        // static Crop, a Gaussian Blur this build must report as ignored, an Offset slide and
+        // a Transform with animated shutter angle, as in real transition packs. Anchor in, 0.5s.
         val SAMPLE = """
             <PremiereData>
               <Tree ObjectID="1"><RootBin ObjectRef="2"/></Tree>
@@ -113,6 +121,8 @@ class PrFpsetTest {
                   <FilterPreset ObjectRef="11"/>
                   <FilterPreset ObjectRef="12"/>
                   <FilterPreset ObjectRef="13"/>
+                  <FilterPreset ObjectRef="14"/>
+                  <FilterPreset ObjectRef="15"/>
                 </FilterPresets>
               </FilterPresetItem>
 
@@ -143,6 +153,21 @@ class PrFpsetTest {
                 <AnchorOutPoint>381024000000</AnchorOutPoint>
                 <FilterMatchName>AE.ADBE Gaussian Blur 2</FilterMatchName>
                 <Component ObjectRef="23"/>
+              </FilterPreset>
+
+              <FilterPreset ObjectID="14">
+                <Type>1</Type>
+                <AnchorInPoint>254016000000</AnchorInPoint>
+                <AnchorOutPoint>381024000000</AnchorOutPoint>
+                <FilterMatchName>AE.ADBE Offset</FilterMatchName>
+                <Component ObjectRef="24"/>
+              </FilterPreset>
+              <FilterPreset ObjectID="15">
+                <Type>1</Type>
+                <AnchorInPoint>254016000000</AnchorInPoint>
+                <AnchorOutPoint>381024000000</AnchorOutPoint>
+                <FilterMatchName>AE.ADBE Geometry</FilterMatchName>
+                <Component ObjectRef="25"/>
               </FilterPreset>
 
               <VideoFilterComponent ObjectID="20">
@@ -178,6 +203,30 @@ class PrFpsetTest {
               <VideoFilterComponent ObjectID="23">
                 <DisplayName>Gaussian Blur</DisplayName><Bypass>false</Bypass>
                 <Params><Param Index="0" ObjectRef="60"/></Params>
+              </VideoFilterComponent>
+
+              <VideoFilterComponent ObjectID="24">
+                <DisplayName>Offset</DisplayName><Bypass>false</Bypass>
+                <Params>
+                  <Param Index="0" ObjectRef="70"/>
+                  <Param Index="1" ObjectRef="71"/>
+                </Params>
+              </VideoFilterComponent>
+              <VideoFilterComponent ObjectID="25">
+                <DisplayName>Transform</DisplayName><Bypass>false</Bypass>
+                <Params>
+                  <Param Index="0" ObjectRef="80"/>
+                  <Param Index="1" ObjectRef="81"/>
+                  <Param Index="2" ObjectRef="82"/>
+                  <Param Index="3" ObjectRef="83"/>
+                  <Param Index="4" ObjectRef="84"/>
+                  <Param Index="5" ObjectRef="85"/>
+                  <Param Index="6" ObjectRef="86"/>
+                  <Param Index="7" ObjectRef="87"/>
+                  <Param Index="8" ObjectRef="88"/>
+                  <Param Index="9" ObjectRef="89"/>
+                  <Param Index="10" ObjectRef="90"/>
+                </Params>
               </VideoFilterComponent>
 
               <Param ObjectID="30"><ParameterID>1</ParameterID><Name>Position</Name>
@@ -217,6 +266,35 @@ class PrFpsetTest {
 
               <Param ObjectID="60"><ParameterID>1</ParameterID><Name>Blurriness</Name>
                 <CurrentValue>20</CurrentValue><StartKeyframe>0,20,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="70"><ParameterID>1</ParameterID><Name>Shift Center To</Name>
+                <CurrentValue>0.5:0.5</CurrentValue><StartKeyframe>0,0.5:0.5,0,0,0,0.333,0,0.333</StartKeyframe>
+                <Keyframes>254016000000,0.5:0.5,0,0,0,0.333,0,0.333;381024000000,1.5:0.5,0,0,0,0.333,0,0.333</Keyframes></Param>
+              <Param ObjectID="71"><ParameterID>2</ParameterID><Name>Blend With Original</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+
+              <Param ObjectID="80"><ParameterID>1</ParameterID><Name>Anchor Point</Name>
+                <CurrentValue>0.5:0.5</CurrentValue><StartKeyframe>0,0.5:0.5,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="81"><ParameterID>2</ParameterID><Name>Position</Name>
+                <CurrentValue>0.5:0.5</CurrentValue><StartKeyframe>0,0.5:0.5,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="82"><ParameterID>11</ParameterID><Name></Name>
+                <CurrentValue>true</CurrentValue><StartKeyframe>0,true,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="83"><ParameterID>3</ParameterID><Name>Scale Height</Name>
+                <CurrentValue>100</CurrentValue><StartKeyframe>0,100,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="84"><ParameterID>4</ParameterID><Name>Scale Width</Name>
+                <CurrentValue>100</CurrentValue><StartKeyframe>0,100,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="85"><ParameterID>5</ParameterID><Name>Skew</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="86"><ParameterID>6</ParameterID><Name>Skew Axis</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="87"><ParameterID>7</ParameterID><Name>Rotation</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="88"><ParameterID>8</ParameterID><Name>Opacity</Name>
+                <CurrentValue>100</CurrentValue><StartKeyframe>0,100,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="89"><ParameterID>9</ParameterID><Name></Name>
+                <CurrentValue>false</CurrentValue><StartKeyframe>0,false,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="90"><ParameterID>10</ParameterID><Name>Shutter Angle</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe>
+                <Keyframes>254016000000,359,0,0,0,0.333,0,0.333;381024000000,0,0,0,0,0.333,0,0.333</Keyframes></Param>
             </PremiereData>
         """.trimIndent()
     }

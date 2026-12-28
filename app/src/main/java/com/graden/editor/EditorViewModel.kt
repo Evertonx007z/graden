@@ -4740,8 +4740,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             val parsed = result.getOrElse {
-                presetImportReport = "That file isn't a Premiere .prfpset preset file."
-                tell("That file isn't a Premiere .prfpset")
+                val detail = it.message?.takeIf { message -> message.isNotBlank() }
+                presetImportReport = "Couldn't import that file." + (detail?.let { message -> "\n$message" } ?: "")
+                tell("Couldn't import that .prfpset")
                 return@launch
             }
             if (parsed.presets.isNotEmpty()) {

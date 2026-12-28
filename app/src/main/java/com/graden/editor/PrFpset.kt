@@ -63,9 +63,11 @@ object PrFpset {
 
     private fun parseXml(bytes: ByteArray): Document {
         val factory = DocumentBuilderFactory.newInstance()
-        factory.isNamespaceAware = false
-        factory.isXIncludeAware = false
-        factory.isExpandEntityReferences = false
+        // Android's factory throws UnsupportedOperationException from setXIncludeAware even
+        // for false, so every optional switch is best-effort; the defaults are already safe.
+        runCatching { factory.isNamespaceAware = false }
+        runCatching { factory.isXIncludeAware = false }
+        runCatching { factory.isExpandEntityReferences = false }
         // The file is untrusted input: no DOCTYPE, no external entities, no DTD fetching.
         for ((feature, value) in listOf(
             "http://apache.org/xml/features/disallow-doctype-decl" to true,
@@ -170,7 +172,7 @@ object PrFpset {
         }
     }
 
-    private enum class Kind { MOTION, TRANSFORM, OPACITY, CROP }
+    private enum class Kind { MOTION, TRANSFORM, OPACITY, CROP, OFFSET }
 
     private class TransformData(
         val position: Track<Pair<Double, Double>>,
@@ -361,6 +363,7 @@ object PrFpset {
                     Kind.TRANSFORM -> "Transform"
                     Kind.OPACITY -> "Opacity"
                     Kind.CROP -> "Crop"
+                    Kind.OFFSET -> "Offset"
                 }
                 when (kind) {
                     Kind.MOTION, Kind.TRANSFORM -> {
@@ -379,6 +382,11 @@ object PrFpset {
                         val (crop, notes) = cropData(raws, anchorIn)
                         ignored += notes
                         crops += crop
+                    }
+                    Kind.OFFSET -> {
+                        val (data, notes) = offsetData(raws, anchorIn)
+                        ignored += notes
+                        transforms += data
                     }
                 }
                 labels += label
@@ -556,7 +564,14 @@ object PrFpset {
                     // Premiere stores "Use Composition's Shutter Angle": true means no override.
                     val override = if (compact(shutterFlagRaw.name) == "shutteroverride") value else !value
                     if (override) {
-                        val angle = parseDouble(shutterAngleRaw?.staticText()) ?: 180.0
+                        val angleTrack = floatTrack(shutterAngleRaw, 180.0, anchorIn) { it }
+                        if (angleTrack.animated) notes += "Transform: Shutter Angle animado"
+                        // Graden's shutter is one tune for the clip: an animated angle
+                        // (359° through the move, 0° at the end in transition packs)
+                        // becomes its widest opening.
+                        val angle = if (angleTrack.animated) {
+                            angleTrack.keys.maxOfOrNull { it.value } ?: angleTrack.staticValue
+                        } else angleTrack.staticValue
                         shutterTune = angle / 360.0
                     }
                 }
@@ -653,6 +668,37 @@ object PrFpset {
             return crop to notes.toList()
         }
 
+        /**
+         * Premiere's Offset shifts the picture's centre and wraps what leaves the frame.
+         * Graden has no wrap, but the movement itself is a position track: a centre
+         * shifted to (1.5, 0.5) is the picture sliding one frame to the left, so the
+         * point is mirrored through the centre. The missing wrap is reported.
+         */
+        private fun offsetData(raws: List<RawParam>, anchorIn: Long): Pair<TransformData, List<String>> {
+            val notes = LinkedHashSet<String>()
+            notes += "Offset: wrap"
+            val finder = Finder(raws)
+            val shiftRaw = finder.find(Spec("shift", setOf(1),
+                setOf("shiftcenterto", "deslocarcentropara", "shiftcentreto"), 0))
+            val blendRaw = finder.find(Spec("blend", setOf(2),
+                setOf("blendwithoriginal", "misturarcomoriginal"), 1))
+            if (blendRaw != null &&
+                (blendRaw.keyframes != null || abs(parseDouble(blendRaw.staticText()) ?: 0.0) > 0.001)
+            ) notes += "Offset: Blend With Original"
+            for (raw in finder.unused()) if (raw.name.isNotBlank()) notes += "Offset: ${raw.name.trim()}"
+            val shift = pointTrack(shiftRaw, 0.5 to 0.5, anchorIn)
+            fun mirror(point: Pair<Double, Double>) = (1.0 - point.first) to (1.0 - point.second)
+            val position = Track(mirror(shift.staticValue), shift.keys.map { it.copy(value = mirror(it.value)) })
+            return TransformData(
+                position = position,
+                scale = Track(1.0, emptyList()),
+                rotation = Track(0.0, emptyList()),
+                anchor = 0.5 to 0.5,
+                opacity = null,
+                shutterTune = null,
+            ) to notes.toList()
+        }
+
         // -------------------------------------------------------------- parameters
 
         private fun rawParams(component: Element): List<RawParam> {
@@ -746,6 +792,7 @@ object PrFpset {
                 "ae.adbe opacity" -> return Kind.OPACITY
                 "ae.adbe geometry2", "ae.adbe geometry" -> return Kind.TRANSFORM
                 "ae.adbe aecrop" -> return Kind.CROP
+                "ae.adbe offset" -> return Kind.OFFSET
             }
             if (match.contains("geometry")) return Kind.TRANSFORM
             if (match.endsWith("aecrop")) return Kind.CROP
@@ -754,6 +801,7 @@ object PrFpset {
                 "opacity", "opacidade" -> Kind.OPACITY
                 "transform", "transformar" -> Kind.TRANSFORM
                 "crop", "cortar", "recortar" -> Kind.CROP
+                "offset", "deslocamento" -> Kind.OFFSET
                 else -> null
             }
         }
