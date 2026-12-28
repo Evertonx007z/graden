@@ -380,7 +380,11 @@ object PrFpset {
                         val (data, notes) = transformData(kind, raws, anchorIn)
                         ignored += notes
                         if (kind == Kind.MOTION) motions += data else transforms += data
-                        if (data.isStaticScaleMove()) tfSoFar += data else tfAnimatedSoFar = true
+                        // Motion is not part of the chain: Premiere applies it after the standard
+                        // effects, so it neither converts a Mirror's line nor blocks converting.
+                        if (kind == Kind.TRANSFORM) {
+                            if (data.isStaticScaleMove()) tfSoFar += data else tfAnimatedSoFar = true
+                        }
                         data.opacity?.let { opacityTracks += it }
                         data.shutterTune?.let { shutterTune = it }
                     }
