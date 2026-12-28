@@ -1,7 +1,7 @@
 package com.graden.editor.ui
 
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Icon
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.lazy.LazyColumn
@@ -67,8 +67,8 @@ import kotlin.math.abs
  * Transform, on a page of its own like Trim: Move (a drag pad plus exact position, scale, rotation and
  * opacity, with keyframe add/remove and jumps), Pivot (the fixed anchor point the picture scales and turns
  * about), Crop, Curve (the stretch's timing, per property if picked) and Blur (Motion Blur from the keyframed
- * movement). Presets opens a panel over the controls with the saved and imported library, including Premiere
- * `.prfpset` import. Move goes through the same path as dragging on the preview, so on a clip with keyframes
+ * movement). Presets is a tab of its own, with the saved and imported library in folders, including
+ * Premiere `.prfpset` import; the tabs sit in a bar at the bottom. Move goes through the same path as dragging on the preview, so on a clip with keyframes
  * it sets the keyframe at the playhead; the pivot is fixed for the whole clip and moving it compensates
  * position so the picture stays where it is. ✕ takes the visit back, Done keeps it as one undo step.
  */
@@ -80,14 +80,14 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     if (clip != null) last = clip
     val c = last ?: return
     var tab by remember(vm.transformClipId) { mutableIntStateOf(0) }
-    var presets by remember(vm.transformClipId) { mutableStateOf(false) }
+    var expandedFolders by remember(vm.transformClipId) { mutableStateOf(setOf(MY_PRESETS)) }
     val tf = vm.shownTf(c)
     val inside = vm.playheadUs >= c.startUs && vm.playheadUs < c.endUs
     val locked = vm.locate(c.id)?.trackId in vm.lockedTracks
     val note = when {
         locked -> "Layer locked"
-        presets && c.isAdjustment -> "Adjustment layer · ${vm.framesOf(c)}f · applying keeps its length"
-        presets -> "Tap a preset to apply it to this clip"
+        tab == 5 && c.isAdjustment -> "Adjustment layer · ${vm.framesOf(c)}f · applying keeps its length"
+        tab == 5 -> "Tap a preset to apply it to this clip"
         c.isAdjustment -> "Adjustment layer · transforms everything below it"
         tab == 1 -> "Fixed for the whole clip · the picture stays put"
         tab == 2 -> "Cut the picture's edges, in percent"
@@ -97,7 +97,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
         c.keys.isNotEmpty() -> "◆ Sets the keyframe at the playhead"
         else -> "Drag the pad, or set exact values"
     }
-    if (!(tab == 3 && vm.curveGraphOpen && !presets)) Row(
+    if (!(tab == 3 && vm.curveGraphOpen)) Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -109,12 +109,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
             4 -> c.motionBlur.tune > 0f
             else -> false
         }
-        Text(
-            if (presets) "Close" else "Presets", color = Palette.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(end = 8.dp).clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
-                .clickable { presets = !presets }.padding(horizontal = 12.dp, vertical = 8.dp),
-        )
-        if (changed && !locked && !presets) Text(
+        if (changed && !locked && tab != 5) Text(
             "Reset", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
                 .clickable {
@@ -130,7 +125,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
                 }.padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
-    if (c.isAdjustment && !presets) Row(
+    if (c.isAdjustment && tab != 5) Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -155,76 +150,131 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
                 .clickable(enabled = !locked) { vm.setAdjustmentFrames((vm.framesOf(c) + 1).toInt()) }
                 .padding(horizontal = 12.dp, vertical = 5.dp))
     }
-    if (presets) {
-        PresetPanel(vm, Modifier.weight(1f)) { presets = false }
-    } else {
-        KSegmented(listOf("Move", "Pivot", "Crop", "Curve", "Blur"), tab, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            tab = it
-            if (it == 3) vm.prepareTransformCurve()
-        }
-        when (tab) {
-            0 -> MoveTab(vm, c, tf, inside && !locked, locked, Modifier.weight(1f))
-            1 -> PivotTab(vm, c, !locked, Modifier.weight(1f))
-            2 -> CropTab(vm, c, !locked, Modifier.weight(1f))
-            3 -> CurveTab(vm, c, !locked)
-            else -> BlurTab(vm, c, !locked, Modifier.weight(1f))
+    when (tab) {
+        0 -> MoveTab(vm, c, tf, inside && !locked, locked, Modifier.weight(1f))
+        1 -> PivotTab(vm, c, !locked, Modifier.weight(1f))
+        2 -> CropTab(vm, c, !locked, Modifier.weight(1f))
+        3 -> CurveTab(vm, c, !locked)
+        4 -> BlurTab(vm, c, !locked, Modifier.weight(1f))
+        else -> PresetPanel(vm, Modifier.weight(1f), expandedFolders) { expandedFolders = it }
+    }
+    TransformTabBar(tab) {
+        tab = it
+        if (it == 3) vm.prepareTransformCurve()
+    }
+}
+
+/** The Transform tabs along the bottom: icon over label, the picked one lit. */
+@Composable
+private fun TransformTabBar(tab: Int, onPick: (Int) -> Unit) {
+    val tabs = listOf(
+        Lucide.Move to "Move", Lucide.Gyro to "Pivot", Lucide.Crop to "Crop",
+        Lucide.Activity to "Curve", Lucide.Droplet to "Blur", Lucide.Settings to "Presets",
+    )
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        tabs.forEachIndexed { i, (icon, label) ->
+            val on = tab == i
+            Column(
+                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                    .background(if (on) SolidColor(Palette.Accent) else Kit.RaisedFill)
+                    .border(1.dp, if (on) SolidColor(Palette.Accent) else Kit.Rim, RoundedCornerShape(12.dp))
+                    .clickable { onPick(i) }.padding(vertical = 7.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(icon, label, tint = if (on) Color.White else Palette.TextDim, modifier = Modifier.size(18.dp))
+                Text(
+                    label, color = if (on) Color.White else Palette.TextDim, fontSize = 10.5.sp,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
         }
     }
 }
 
+private const val MY_PRESETS = "My Presets"
+
+/** One folder of the preset library: a Premiere bin path, or the user's own saved presets. */
+private class PresetFolder(val name: String, val path: String) {
+    val folders = LinkedHashMap<String, PresetFolder>()
+    val presets = ArrayList<TransformPreset>()
+    val count: Int get() = presets.size + folders.values.sumOf { it.count }
+}
+
 /**
- * The preset library over the Transform controls: search, save the current clip, import Premiere
- * `.prfpset` files, and tap a preset to apply it. Imported presets keep their Premiere folder path,
- * summary, anchor mode and a Partial marker for anything this build could not reproduce.
+ * The preset library as a tab: compact search and save rows, then the library in collapsible
+ * folders — the user's own first, then each imported pack by its Premiere bin path. Searching
+ * flattens the folders and shows each match's path. Tapping a preset applies it and stays here,
+ * so several can be tried in a row; ✕ still takes the whole visit back.
  */
 @Composable
-private fun PresetPanel(vm: EditorViewModel, modifier: Modifier, onClose: () -> Unit) {
+private fun PresetPanel(
+    vm: EditorViewModel, modifier: Modifier,
+    expanded: Set<String>, onExpanded: (Set<String>) -> Unit,
+) {
     var query by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) vm.importTransformPresets(uris)
     }
+    val searching = query.isNotBlank()
     val shown = vm.transformPresets.filter { p ->
-        query.isBlank() || p.name.contains(query, true) || p.summary.contains(query, true) ||
+        !searching || p.name.contains(query, true) || p.summary.contains(query, true) ||
             p.ignored.any { it.contains(query, true) }
     }
+    // The folder tree: own presets under My Presets, imported ones under their bin path.
+    val roots = LinkedHashMap<String, PresetFolder>()
+    fun root(name: String) = roots.getOrPut(name) { PresetFolder(name, name) }
+    for (p in vm.transformPresets) {
+        val parts = p.name.split(" ▸ ")
+        var folder = if (!p.imported) root(MY_PRESETS)
+            else if (parts.size > 1) root(parts.first())
+            else root("Imported")
+        if (p.imported) for (segment in parts.drop(1).dropLast(1))
+            folder = folder.folders.getOrPut(segment) { PresetFolder(segment, folder.path + " ▸ " + segment) }
+        folder.presets += p
+    }
+    val orderedRoots = listOfNotNull(roots.remove(MY_PRESETS)) + roots.values
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CompactField(query, { query = it }, "Search presets", Modifier.weight(1f))
             Text(
-                "Transform presets", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                "Import .prfpset", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clip(CircleShape).background(Palette.Accent)
-                    .clickable { picker.launch(arrayOf("*/*")) }.padding(horizontal = 12.dp, vertical = 8.dp),
+                "Import", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Palette.Accent)
+                    .clickable { picker.launch(arrayOf("*/*")) }.padding(horizontal = 14.dp, vertical = 11.dp),
             )
         }
-        OutlinedTextField(
-            query, { query = it }, label = { Text("Search presets") }, singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        )
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                name, { name = it }, label = { Text("Name (optional)") }, singleLine = true,
-                modifier = Modifier.weight(1f),
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CompactField(name, { name = it }, "Name (optional)", Modifier.weight(1f))
+            Text(
+                "Save current", color = Palette.Accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Kit.RaisedFill)
+                    .border(1.dp, Kit.Rim, RoundedCornerShape(10.dp))
+                    .clickable { vm.saveTransformPreset(name.trim()); name = "" }
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
             )
-            TextButton(onClick = { vm.saveTransformPreset(name.trim()); name = "" }) {
-                Text("Save current", color = Palette.Accent)
-            }
         }
         vm.presetImportReport?.let { report ->
             Row(
-                Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp))
+                Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(12.dp))
                     .background(Kit.RaisedFill).border(1.dp, Kit.Rim, RoundedCornerShape(12.dp))
-                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(report, color = Palette.TextDim, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = { vm.clearPresetImportReport() }) { Text("Dismiss", color = Palette.Accent) }
+                Text(
+                    "Dismiss", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(CircleShape).clickable { vm.clearPresetImportReport() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
             }
         }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 6.dp)) {
             if (shown.isEmpty()) item {
                 Text(
                     if (vm.transformPresets.isEmpty()) "No presets yet. Import a .prfpset or save the current clip."
@@ -232,16 +282,71 @@ private fun PresetPanel(vm: EditorViewModel, modifier: Modifier, onClose: () -> 
                     color = Palette.TextDim, fontSize = 12.5.sp,
                     modifier = Modifier.padding(vertical = 16.dp),
                 )
-            }
-            itemsIndexed(shown, key = { i, p -> "$i-${p.name}" }) { _, p ->
-                PresetRow(vm, p) { vm.applyTransformPreset(p); onClose() }
+            } else if (searching) {
+                itemsIndexed(shown, key = { i, p -> "s$i-${p.name}" }) { _, p ->
+                    PresetRow(vm, p, depth = 0, showPath = true) { vm.applyTransformPreset(p) }
+                }
+            } else {
+                for (folder in orderedRoots) folderItems(vm, folder, 0, expanded, onExpanded)
             }
         }
     }
 }
 
+/** A folder row and, when open, its subfolders and presets, indented by depth. */
+private fun androidx.compose.foundation.lazy.LazyListScope.folderItems(
+    vm: EditorViewModel, folder: PresetFolder, depth: Int,
+    expanded: Set<String>, onExpanded: (Set<String>) -> Unit,
+) {
+    val open = folder.path in expanded
+    item(key = "f-${folder.path}") {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable { onExpanded(if (open) expanded - folder.path else expanded + folder.path) }
+                .padding(start = (depth * 16).dp, top = 11.dp, bottom = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (open) Lucide.ChevronDown else Lucide.ChevronRight, null,
+                tint = Palette.TextDim, modifier = Modifier.size(16.dp),
+            )
+            Icon(Lucide.Folder, null, tint = Palette.Accent, modifier = Modifier.padding(start = 4.dp).size(17.dp))
+            Text(
+                folder.name, color = Palette.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 8.dp).weight(1f),
+            )
+            Text("${folder.count}", color = Palette.TextDim, fontSize = 12.sp)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+    }
+    if (open) {
+        for (sub in folder.folders.values) folderItems(vm, sub, depth + 1, expanded, onExpanded)
+        itemsIndexed(folder.presets, key = { i, p -> "${folder.path}-$i-${p.name}" }) { _, p ->
+            PresetRow(vm, p, depth = depth + 1, showPath = false) { vm.applyTransformPreset(p) }
+        }
+    }
+}
+
+/** A one-line text field, compact enough to leave the list its room. */
 @Composable
-private fun PresetRow(vm: EditorViewModel, p: TransformPreset, onApply: () -> Unit) {
+private fun CompactField(value: String, onValue: (String) -> Unit, placeholder: String, modifier: Modifier) {
+    Box(
+        modifier.height(40.dp).clip(RoundedCornerShape(10.dp)).background(Kit.RaisedFill)
+            .border(1.dp, Kit.Rim, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (value.isEmpty()) Text(placeholder, color = Palette.TextDim, fontSize = 13.sp)
+        BasicTextField(
+            value, onValue, singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(color = Palette.Text, fontSize = 13.sp),
+            cursorBrush = SolidColor(Palette.Accent),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun PresetRow(vm: EditorViewModel, p: TransformPreset, depth: Int, showPath: Boolean, onApply: () -> Unit) {
     val parts = p.name.split(" ▸ ")
     val mode = when (p.anchorMode) {
         TransformPreset.ANCHOR_IN -> "Anchor in"
@@ -252,12 +357,13 @@ private fun PresetRow(vm: EditorViewModel, p: TransformPreset, onApply: () -> Un
     val summary = p.summary.ifBlank { if (p.imported) "Imported" else "Transform" }
     Column {
         Row(
-            Modifier.fillMaxWidth().clickable { onApply() }.padding(vertical = 10.dp),
+            Modifier.fillMaxWidth().clickable { onApply() }
+                .padding(start = (depth * 16).dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
                 Text(parts.last(), color = Palette.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                if (parts.size > 1) Text(
+                if (showPath && parts.size > 1) Text(
                     parts.dropLast(1).joinToString(" ▸ "), color = Palette.TextDim, fontSize = 11.sp,
                 )
                 Text("$summary · $mode$duration", color = Palette.TextDim, fontSize = 11.5.sp)
@@ -272,9 +378,11 @@ private fun PresetRow(vm: EditorViewModel, p: TransformPreset, onApply: () -> Un
                     modifier = Modifier.clip(CircleShape).border(1.dp, Palette.Accent, CircleShape)
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 )
-                TextButton(onClick = { vm.deleteTransformPreset(p.name) }) {
-                    Text("Delete", color = Palette.TextDim, fontSize = 12.sp)
-                }
+                Text(
+                    "Delete", color = Palette.TextDim, fontSize = 12.sp,
+                    modifier = Modifier.clip(CircleShape).clickable { vm.deleteTransformPreset(p.name) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
