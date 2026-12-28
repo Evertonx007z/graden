@@ -656,6 +656,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val st = projects.store(id)
             val black = withContext(Dispatchers.IO) { runCatching { blackUri() }.getOrNull() }
             val loaded = withContext(Dispatchers.IO) { st.load() } ?: return@launch
+            if (copied == null) copied = withContext(Dispatchers.IO) { runCatching { ProjectStore(clipboardDir).load() }.getOrNull() }
             store = st
             meta = loaded.meta
             // Nothing carries over from the previous project.
@@ -669,6 +670,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             importQueue = emptyList()
             importOpen = false
             importSession = emptyList()
+            importRevived.clear()
             proxies = emptyMap()
             playProxies = emptyMap()
             proxyWanted = emptySet()
@@ -881,6 +883,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (done.isNotEmpty()) {
             assets = assets.mapValues { (id, a) -> done[id]?.let { a.copy(uri = it, offline = false) } ?: a }
             assets.values.filter { it.id in done }.forEach { proxyBuilder.enqueue(it); waves.request(it) }
+            refreshPlayers()
             save()
         }
         relinkBusy = false
@@ -988,7 +991,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         importOpen = false
         importJobs.clear()
         if (importToTimeline && importSession.isNotEmpty()) {
-            addAssets(importSession.mapNotNull { assets[it] })
+            addAssets(importSession.filter { it !in importRevived }.mapNotNull { assets[it] })
             mediaBoxOpen = false
         } else mediaBoxOpen = true
     }
@@ -1026,7 +1029,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         importJobs.forEach { it.cancel() }
         importJobs.clear()
         importQueue = importQueue.filter { it.failed }
-        val unfinished = importSession.filter { id -> assets[id]?.let { !statusOf(it).ready } ?: false }.toSet()
+        val unfinished = importSession.filter { id -> id !in importRevived && assets[id]?.let { !statusOf(it).ready } ?: false }.toSet()
         dropAssets(unfinished)
         importOpen = false
         importSession = emptyList()
@@ -1075,8 +1078,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val ids = picked.filter { id -> assets[id]?.let { !isBuiltIn(it) } == true }.toSet()
         stopSelecting()
         if (ids.isEmpty()) return
-        dropAssets(ids)
-        tell(if (ids.size == 1) "1 file removed" else "${ids.size} files removed")
+        val kept = removeMedia(ids)
+        tell((if (ids.size == 1) "1 file removed" else "${ids.size} files removed") + if (kept > 0) " · clips kept offline" else "")
     }
 
     /** Whether [a] is in the folder the media box shows. */
@@ -1168,14 +1171,18 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     loaded.assets.values.filter { !it.isReversed && !it.offline && it.uri != black && seen.add(it.raw ?: it.uri) }.map { p.meta.name to it }
                 }
             }
-            val mine = assets.values.map { it.raw ?: it.uri }.toSet()
+            val mine = assets.values.filter { !it.offline }.map { it.raw ?: it.uri }.toSet()
             otherMedia = found.filter { (_, a) -> (a.raw ?: a.uri) !in mine }
         }
     }
 
     /** Brings [a] from another project into this one (its proxies are shared, so it is ready at once); this one's copy. */
     fun adopt(a: MediaAsset): MediaAsset {
-        assets.values.firstOrNull { (it.raw ?: it.uri) == (a.raw ?: a.uri) }?.let { return it }
+        assets.values.firstOrNull { !it.offline && (it.raw ?: it.uri) == (a.raw ?: a.uri) }?.let { return it }
+        reviveWith(a).firstOrNull()?.let { back ->
+            otherMedia = otherMedia.filter { it.second.uri != a.uri }
+            return back
+        }
         val b = a.copy(id = (assets.keys.maxOrNull() ?: 0) + 1, folderId = null)
         assets = assets + (b.id to b)
         otherMedia = otherMedia.filter { it.second.uri != a.uri }
@@ -1416,9 +1423,55 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** How many clips on the timeline use [a]. */
     fun clipsUsing(a: MediaAsset): Int = tracks.sumOf { t -> t.clips.count { it.assetId == a.id } }
 
-    /** Delete from the media box: the file leaves the project, with its clips. */
+    /** Delete from the media box; see [removeMedia]. */
     fun removeAsset(a: MediaAsset) {
-        if (!isBuiltIn(a)) dropAssets(setOf(a.id))
+        if (!isBuiltIn(a)) removeMedia(setOf(a.id))
+    }
+
+    /**
+     * A file the timeline uses is only marked offline: its clips stay where they are, and it relinks when imported
+     * again. A file nothing uses, or one already offline, leaves the project (the latter with its clips).
+     * Returns how many were kept offline.
+     */
+    private fun removeMedia(ids: Set<Int>): Int {
+        val keep = ids.filter { id -> assets[id]?.let { !it.offline && clipsUsing(it) > 0 } == true }.toSet()
+        dropAssets(ids - keep)
+        if (keep.isEmpty()) return 0
+        proxyBuilder.cancel(keep)
+        assets = assets.mapValues { (id, a) -> if (id in keep) a.copy(offline = true) else a }
+        proxies = proxies - keep
+        playProxies = playProxies - keep
+        seekables = seekables - keep
+        retrying = retrying.filterKeys { it.first !in keep }
+        refreshPlayers()
+        save()
+        return keep.size
+    }
+
+    /** Media went offline or came back while the timeline stayed the same: the players are told again what to show. */
+    private fun refreshPlayers() {
+        itemStamp = null
+        itemCache.clear()
+        restKey = null
+        syncLayers(true)
+    }
+
+    /** Assets brought back by an import: they show in the import window but are not new (see [cancelImport]). */
+    private val importRevived = HashSet<Int>()
+
+    /** Offline media that [found] is the file of comes back online, under its own id; returns those. */
+    private fun reviveWith(found: MediaAsset): List<MediaAsset> {
+        val back = assets.values.filter { it.offline && MediaMatch.same(it, found) }.map { MediaMatch.revive(it, found) }
+        if (back.isEmpty()) return back
+        assets = assets + back.associateBy { it.id }
+        for (a in back) {
+            proxyBuilder.enqueue(a, clipByClip = true)
+            waves.request(a)
+        }
+        if (back.any { it.hdr }) probeColours()
+        refreshPlayers()
+        save()
+        return back
     }
 
     private fun dropAssets(ids: Set<Int>) {
@@ -1444,7 +1497,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun import(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val app = getApplication<Application>()
-        if (!importOpen) importSession = emptyList()
+        if (!importOpen) { importSession = emptyList(); importRevived.clear() }
         importOpen = true
         mediaBoxOpen = false
         val fresh = uris.filter { u -> importQueue.none { it.key == u.toString() && !it.failed } }
@@ -1453,7 +1506,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         importJobs += viewModelScope.launch {
             for (uri in fresh) {
                 val key = uri.toString()
-                if (assets.values.any { it.uri == key || it.raw == key }) {
+                if (assets.values.any { !it.offline && (it.uri == key || it.raw == key) }) {
                     importQueue = importQueue.filterNot { it.key == key }
                     continue
                 }
@@ -1471,6 +1524,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 val (bytes, date) = withContext(Dispatchers.IO) { MediaProbe.fileInfo(app, asset.raw?.let(Uri::parse) ?: uri) }
                 // Imported now: when the phone doesn't say when it was made, now is when it arrived.
                 val a = asset.copy(id = (assets.keys.maxOrNull() ?: 0) + 1, bytes = bytes, dateMs = date.takeIf { it > 0 } ?: System.currentTimeMillis())
+                // The file of something offline: that comes back instead of a second copy being added.
+                val back = reviveWith(a)
+                if (back.isNotEmpty()) {
+                    importRevived += back.map { it.id }
+                    importSession = importSession + back.map { it.id }
+                    importQueue = importQueue.filterNot { it.key == key }
+                    tell("Media relinked")
+                    continue
+                }
                 assets = assets + (a.id to a)
                 importSession = importSession + a.id
                 importQueue = importQueue.filterNot { it.key == key }
@@ -1996,6 +2058,46 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         multiSel = rights.toSet()
     }
 
+    /** The clips at the playhead that [trimLeft] and [trimRight] act on: the one [split] would cut and those linked to it. */
+    private fun trimTargets(main: Clip): Set<Long> = linkedIds(main.id).mapNotNull(::locate)
+        .filter { it.trackId !in lockedTracks && TimelineOps.crosses(it.clip, playheadUs) }.map { it.clip.id }.toSet()
+
+    /** Removes what is before the playhead in that clip and closes the space (Premiere's Q). */
+    fun trimLeft() = trimAtPlayhead(before = true)
+
+    /** Removes what is after the playhead in that clip and closes the space (Premiere's W). */
+    fun trimRight() = trimAtPlayhead(before = false)
+
+    private fun trimAtPlayhead(before: Boolean) {
+        val target = splitTarget() ?: return
+        pause()
+        val c = target.clip
+        val at = playheadUs
+        val cut = TimelineOps.trimAt(tracks, trimTargets(c), at, before, ::halves)
+        // Everything after moves back by what was removed, on every unlocked lane, so sound stays in step.
+        val removed = if (before) at - c.startUs else c.endUs - at
+        commit(ripple(cut, if (before) at else c.endUs, -removed, includeV0 = true))
+        selectedClipId = c.id
+        multiSel = emptySet()
+        confirmTick++
+        if (before) seek(c.startUs)
+    }
+
+    /** Whether any unlocked lane has a clip the playhead can cut. */
+    val canSplitAll: Boolean get() = tracks.any { t -> t.id !in lockedTracks && t.clips.any { TimelineOps.crosses(it, playheadUs) } }
+
+    /** Cuts every unlocked lane at the playhead; [split] still cuts just one clip. */
+    fun splitAll() {
+        if (!canSplitAll) return
+        pause()
+        val before = selectedClipId
+        val cut = TimelineOps.splitAll(tracks, playheadUs, lockedTracks, ::halves) { nextClipId++ }
+        commit(cut.tracks)
+        selectedClipId = before?.let { cut.rights[it] ?: it }
+        multiSel = emptySet()
+        confirmTick++
+    }
+
     /** [c] cut in two [local] into it. */
     private fun halves(c: Clip, local: Long): Pair<Clip, Clip> {
         // Both pieces keep the placement and sound; arrival effects stay with the left piece, departure ones go right.
@@ -2482,15 +2584,22 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- copiar e colar clipes ------------------------------------------------------------------
 
-    /** Um clipe copiado: de que faixa veio (e o tipo dela) e a que distância do primeiro clipe copiado ele começava. */
-    private class Copied(val clip: Clip, val trackId: Int, val video: Boolean, val captions: Boolean, val offsetUs: Long)
+    /**
+     * The copied clips: a little project of its own (their lanes, with starts counted from the first one, and the
+     * media they use). Also written to disk, so it can be pasted into another project or after closing the app.
+     */
+    private var copied by mutableStateOf<ProjectStore.Loaded?>(null)
 
-    private var copied by mutableStateOf<List<Copied>>(emptyList())
+    private val clipboardDir get() = File(getApplication<Application>().filesDir, "clipboard")
 
     /** Há algo copiado esperando para ser colado. */
-    val hasClipboard: Boolean get() = copied.isNotEmpty()
+    val hasClipboard: Boolean get() = copied != null
 
-    fun clearClipboard() { copied = emptyList() }
+    fun clearClipboard() {
+        copied = null
+        val dir = clipboardDir
+        viewModelScope.launch(saver) { runCatching { dir.deleteRecursively() } }
+    }
 
     /** Copia a seleção múltipla (marquee) ou, se não há, o clipe selecionado. */
     fun copySelected() {
@@ -2506,84 +2615,132 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (found.isEmpty()) return
         val first = found.minOf { it.first.startUs }
-        copied = found.sortedWith(compareBy({ it.first.startUs }, { it.third }))
-            .map { (l, t, _) -> Copied(l.clip, t.id, t.video, t.captions, l.startUs - first) }
+        val chosen = found.map { it.first.clip.id }.toSet()
+        // Lanes in their own order, bottom to top, each holding only what was copied.
+        val lanes = tracks.mapNotNull { t ->
+            val clips = t.clips.filter { it.id in chosen }.sortedBy { it.startUs }.map { it.copy(startUs = it.startUs - first) }
+            if (clips.isEmpty()) null else t.copy(clips = clips)
+        }
+        val used = lanes.flatMap { it.clips }.map { it.assetId }.toMutableSet()
+        used += used.mapNotNull { assets[it]?.reverseOf?.takeIf { original -> original >= 0 } }
+        val pool = assets.filterKeys { it in used }
+        val board = ProjectStore.Loaded(pool, lanes, UiState(), meta)
+        copied = board
+        val dir = clipboardDir
+        viewModelScope.launch(saver) { runCatching { ProjectStore(dir).save(pool.values, lanes, UiState(), board.meta) } }
         say(if (found.size == 1) "Clip copied" else "${found.size} clips copied")
     }
 
     /** Recorta a seleção: copia para a mesma área de transferência e remove; colar é o Paste de sempre. */
     fun cutSelected() {
         copySelected()
-        if (copied.isEmpty()) return
+        val n = copied?.tracks?.sumOf { it.clips.size } ?: return
         if (multiSel.isNotEmpty()) deleteMulti() else deleteSelected()
-        say(if (copied.size == 1) "Clip cut" else "${copied.size} clips cut")
+        say(if (n == 1) "Clip cut" else "$n clips cut")
     }
 
     /**
-      Cola o que foi copiado pela posição do playhead, na faixa de origem de cada clipe: sobre um clipe, vai para a
-      borda mais próxima da faixa do primeiro clipe copiado (início se o playhead está na metade esquerda, fim na
+      Cola o que foi copiado pela posição do playhead, na faixa de mesmo nome e tipo (ou numa nova): sobre um clipe, vai
+      para a borda mais próxima da faixa do primeiro clipe copiado (início se o playhead está na metade esquerda, fim na
       direita); num corte, entra no corte; fora de qualquer clipe, entra no playhead. Insere (empurra o que vem
-      depois), não sobrescreve. Vários clipes mantêm a distância que tinham entre si.
+      depois), não sobrescreve. Vários clipes mantêm a distância que tinham entre si. Funciona entre projetos: a mídia
+      que não está no aparelho entra como offline, com a estrutura toda.
      */
     fun pasteClip() {
-        val items = copied
-        if (items.isEmpty()) return
-        if (items.any { !it.clip.isCaption && assets[it.clip.assetId] == null }) { copied = emptyList(); say("The copied media is gone"); return }
-        if (items.any { it.trackId in lockedTracks }) { say("This layer is locked"); return }
+        val board = copied ?: return
+        val lanes = board.tracks.filter { it.clips.isNotEmpty() }
+        if (projectId == null || lanes.isEmpty()) return
 
-        val anchor = tracks.firstOrNull { it.id == items.first().trackId }
-        val over = anchor?.clips?.firstOrNull { playheadUs >= it.startUs && playheadUs < it.endUs }
+        // Which lane here each copied lane goes to; null: a new one.
+        val taken = HashSet<Int>()
+        val dest: Map<Int, Track?> = lanes.associate { s ->
+            fun fits(d: Track) = d.video == s.video && d.captions == s.captions && d.id !in taken
+            val d = tracks.firstOrNull { it.name == s.name && fits(it) }
+            d?.let { taken += it.id }
+            s.id to d
+        }
+        if (dest.values.any { it != null && it.id in lockedTracks }) { say("This layer is locked"); return }
+
+        val app = getApplication<Application>()
+        val plan = MediaMatch.plan(board.assets.values, assets) { a ->
+            runCatching { app.contentResolver.openFileDescriptor(Uri.parse(a.uri), "r")!!.close() }.isSuccess
+        }
+
+        // An empty timeline takes the structure as it was, gaps and all: lanes in Ripple would close them.
+        val gaps = lanes.any { t -> t.clips.zipWithNext().any { (a, b) -> b.startUs > a.endUs } || (t.pictures && t.clips.first().startUs > 0L) }
+        if (gaps && gluedTracks.isNotEmpty() && tracks.all { it.clips.isEmpty() }) {
+            gluedTracks = emptySet()
+            saveGlued()
+        }
+
+        val first = lanes.minBy { t -> t.clips.minOf { it.startUs } }
+        val over = dest[first.id]?.clips?.firstOrNull { playheadUs >= it.startUs && playheadUs < it.endUs }
         val at = when {
             over == null -> playheadUs
             playheadUs - over.startUs < over.durationUs / 2 -> over.startUs
             else -> over.endUs
         }
         // Clipes ligados entre si continuam ligados, num grupo novo; a ligação com quem não foi copiado se perde.
-        val newLinks = items.map { it.clip.link }.filter { it != 0L }.groupingBy { it }.eachCount()
+        val newLinks = lanes.flatMap { it.clips }.map { it.link }.filter { it != 0L }.groupingBy { it }.eachCount()
             .filterValues { it >= 2 }.keys.associateWith { nextClipId++ }
-        val fresh = items.map { item ->
-            // A transição pertence ao corte: só continua se o clipe que termina onde este começa também foi copiado.
-            val keep = item.clip.transition != null &&
-                items.any { p -> p !== item && p.trackId == item.trackId && p.clip.endUs == item.clip.startUs }
-            item to item.clip.copy(
-                id = nextClipId++,
-                transition = if (keep) item.clip.transition else null,
-                startUs = at + item.offsetUs,
-                link = newLinks[item.clip.link] ?: 0L,
-            )
+        val fresh: Map<Int, List<Clip>> = lanes.associate { t ->
+            t.id to t.clips.map { c ->
+                // A transição pertence ao corte: só continua se o clipe que termina onde este começa também foi copiado.
+                val keep = c.transition != null && t.clips.any { p -> p !== c && p.endUs == c.startUs }
+                c.copy(
+                    id = nextClipId++,
+                    assetId = plan.ids[c.assetId] ?: c.assetId,
+                    transition = if (keep) c.transition else null,
+                    startUs = at + c.startUs,
+                    link = newLinks[c.link] ?: 0L,
+                )
+            }
         }
+        assets = plan.pool
+        for (a in plan.fresh) {
+            proxyBuilder.enqueue(a)
+            waves.request(a)
+        }
+        if (plan.fresh.any { it.hdr }) probeColours()
+
         var ts = tracks
         confirmTick++
-        // A V0 colada primeiro: ela empurra as outras faixas, e o que se cola nelas entra depois.
-        val groups = fresh.groupBy { it.first.trackId }.entries.sortedBy { if (it.key == V0 && v0Ripple) 0 else if (it.value.first().first.video) 1 else 2 }
-        for ((laneId, group) in groups) {
-            val src = group.first().first
-            val clips = group.map { it.second }
+        // A V0 colada primeiro: ela empurra as outras faixas, e o que se cola nelas entra depois. Depois os vídeos, de
+        // baixo para cima, e os áudios, de cima para baixo: assim as faixas novas nascem na mesma ordem.
+        val (video, audio) = lanes.partition { it.video }
+        val order = (video + audio.asReversed()).sortedByDescending { dest[it.id]?.id == V0 && v0Ripple }
+        for (src in order) {
+            val clips = fresh.getValue(src.id)
+            val laneId = dest[src.id]?.id
             val lane = ts.firstOrNull { it.id == laneId }
             if (lane == null) {
-                // A faixa de origem já não existe (faixas vazias se fecham): vai para uma faixa nova do mesmo tipo.
+                // Não há faixa igual aqui: vai para uma nova do mesmo tipo.
                 val list = ts.toMutableList()
                 val slot = if (src.video) list.indexOfLast { if (src.captions) it.video else it.pictures } + 1 else 0
-                list.add(slot, Track(nextTrackId++, src.video, clips, nextName(src.video, list), src.captions))
+                val name = src.name.takeIf { n -> list.none { it.name == n } && n != "V0" } ?: nextName(src.video, list)
+                list.add(slot, Track(nextTrackId++, src.video, clips, name, src.captions))
                 ts = list
-            } else if (laneId == V0 && v0Ripple) {
+            } else if (lane.id == V0 && v0Ripple) {
                 val index = lane.clips.count { it.startUs < at }
                 var next = ts
-                clips.sortedBy { it.startUs }.forEachIndexed { k, c -> next = insertV0(next, c, index + k) }
+                clips.forEachIndexed { k, c -> next = insertV0(next, c, index + k) }
                 ts = ripple(next, at, clips.sumOf { it.durationUs })
             } else {
                 val from = clips.minOf { it.startUs }
                 val to = clips.maxOf { it.endUs }
                 val after = lane.clips.filter { it.startUs >= from }.minOfOrNull { it.startUs }
                 val push = if (after == null) 0L else (to - after).coerceAtLeast(0L)
-                var next = makeRoom(ts, laneId, from, push)
-                for (c in clips.sortedBy { it.startUs }) next = insert(next, c, laneId, src.video, c.startUs)
+                var next = makeRoom(ts, lane.id, from, push)
+                for (c in clips) next = insert(next, c, lane.id, src.video, c.startUs)
                 ts = next
             }
         }
         commit(ts)
-        if (fresh.size == 1) { selectedClipId = fresh[0].second.id; multiSel = emptySet() }
-        else { selectedClipId = null; multiSel = fresh.map { it.second.id }.toSet() }
+        val pasted = fresh.values.flatten()
+        if (pasted.size == 1) { selectedClipId = pasted[0].id; multiSel = emptySet() }
+        else { selectedClipId = null; multiSel = pasted.map { it.id }.toSet() }
+        val missing = pasted.count { !it.isCaption && assets[it.assetId]?.offline == true }
+        if (missing > 0) tell("$missing pasted clip${if (missing == 1) "" else "s"} offline: import the media to relink")
     }
 
     // ---- seleção em retângulo (marquee) ---------------------------------------------------------
@@ -2986,7 +3143,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private var itemStamp: Triple<List<Track>, Map<Int, String>, Map<Int, String>>? = null
 
     private fun buildItem(c: Clip?, lane: Track? = null): LayerPlayer.Item? {
-        val a = c?.let { assets[it.assetId] } ?: return null
+        val a = c?.let { assets[it.assetId] }?.takeIf { !it.offline } ?: return null
         var clip: Clip = c
         if (lane != null && lane.pictures) {
             val after = lane.clips.firstOrNull { it.startUs == c.endUs && it.transition != null }
@@ -3192,7 +3349,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 cur?.let { it.copy(gain = it.gain * (mix ?: 1f)) }, current?.snd?.pitch ?: 0f,
                 oth?.let { it.copy(gain = it.gain * (if (mix == null) 1f else 1f - mix)) }, (parked ?: other)?.snd?.pitch ?: 0f,
             )
-            val visible = t.pictures && current != null
+            val visible = t.pictures && current != null && assets[current.assetId]?.offline != true
             if (trackVisible[t.id] != visible) trackVisible[t.id] = visible
         }
         if (only == null) updateStill()
@@ -3242,7 +3399,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val c = t.clipAt(playheadUs) ?: continue
             if (laneFx(t) != null) continue
             val a = assets[c.assetId] ?: continue
-            if (a.isImage || a.isAudio || a.width <= 0) continue
+            if (a.isImage || a.isAudio || a.width <= 0 || a.offline) continue
             val (bw, bh) = CanvasGeoMath.base(canvasW, canvasH, a.width.toFloat() / a.height, meta.scaling == "Fill")
             val scale = (centreScaleOf(c) * c.tf.scale).coerceAtLeast(0.05f)
             // Decoded at the size it is shown at, but never less than 270 pixels on its short side (small windows stay

@@ -2247,6 +2247,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         Tool(Lucide.AnimIn, "Animate", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 3) } }
         val canSplit by remember { derivedStateOf { vm.canSplit } }
         Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
+        CutTools(vm, canSplit)
         Tool(Lucide.Trash, "Delete", color = Palette.Danger) { vm.deleteSelected() }
         Tool(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
         Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
@@ -2258,6 +2259,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     Tool(Lucide.Scissors, "Trim") { if (!vm.openTrim()) vm.showEdges() }
     val canSplit by remember { derivedStateOf { vm.canSplit } }
     Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
+    CutTools(vm, canSplit)
     Tool(Lucide.Trash, "Delete", color = Palette.Danger) { vm.deleteSelected() }
     Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
     Tool(Lucide.Scissors, "Cut clip", width = 60.dp) { vm.cutSelected() }
@@ -2294,6 +2296,15 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         val busy = vm.selectedClipId in vm.reversing
         Tool(Lucide.RotateCcw, if (busy) "Stop" else "Reverse", color = if (vm.selectedReversed || busy) Palette.Accent else Soft) { vm.reverseSelected() }
     }
+}
+
+/** Beside Split: cut every layer, or drop what is before or after the playhead and close the space. */
+@Composable
+private fun CutTools(vm: EditorViewModel, canSplit: Boolean) {
+    val canSplitAll by remember { derivedStateOf { vm.canSplitAll } }
+    Tool(Lucide.SplitAll, "Split all", enabled = canSplitAll) { vm.splitAll() }
+    Tool(Lucide.DeleteLeft, "Del left", enabled = canSplit, width = 60.dp) { vm.trimLeft() }
+    Tool(Lucide.DeleteRight, "Del right", enabled = canSplit, width = 60.dp) { vm.trimRight() }
 }
 
 private val ToolWarm = Brush.verticalGradient(listOf(Color(0xFF3A2918), Color(0xFF261A10)))

@@ -726,7 +726,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                         continue
                     }
                     val a = assets[clip.assetId]
-                    val peaks = a?.let(vm.waves::wave)
+                    val peaks = a?.takeIf { !it.offline }?.let(vm.waves::wave)
                     val alt = audioIndex % 2 == 1
                     val norm = if (clip.snd.normalize) vm.normalizeGain(clip) else 1f
                     val bx0 = xOf(clip.startUs) + push
@@ -744,7 +744,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     // whose pictures have not all arrived yet is recorded again as they land, then stays as it is.
                     var missing = false
                     // No filmstrip on a compact (landscape) timeline: the clip is its colour, name and waveform.
-                    val thumb: ((Long) -> androidx.compose.ui.graphics.ImageBitmap?)? = if (compact || !track.video) null else a?.takeIf { !it.isAudio }?.let { asset ->
+                    val thumb: ((Long) -> androidx.compose.ui.graphics.ImageBitmap?)? = if (compact || !track.video) null else a?.takeIf { !it.isAudio && !it.offline }?.let { asset ->
                         val px = vm.proxies[asset.id]
                         if (asset.isImage || px != null) { us -> vm.thumbs.get(asset, us, px).also { if (it == null) missing = true } } else null
                     }

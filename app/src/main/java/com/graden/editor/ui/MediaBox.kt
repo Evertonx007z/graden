@@ -591,7 +591,8 @@ private fun AssetCard(
         val used = vm.clipsUsing(a)
         Confirm(
             title = "Remove ${a.name}?",
-            text = if (used > 0) "It is used by $used clip${if (used == 1) "" else "s"} on the timeline. They will be removed too, and this can't be undone."
+            text = if (used > 0 && !a.offline) "It is used by $used clip${if (used == 1) "" else "s"} on the timeline. They stay there, offline, until you import the file again."
+            else if (used > 0) "It is already offline. Its $used clip${if (used == 1) "" else "s"} will be removed from the timeline, and this can't be undone."
             else "It is removed from this project. The file on your phone is not touched.",
             yes = "Remove", no = "Keep",
             onYes = { confirmDelete = false; vm.removeAsset(a) }, onNo = { confirmDelete = false },
@@ -990,7 +991,7 @@ private fun SelectionBar(vm: EditorViewModel, visible: List<MediaAsset>) {
         val used = picked.sumOf { id -> vm.assets[id]?.let { vm.clipsUsing(it) } ?: 0 }
         Confirm(
             title = if (picked.size == 1) "Remove 1 file?" else "Remove ${picked.size} files?",
-            text = if (used > 0) "They are used by $used clip${if (used == 1) "" else "s"} on the timeline. Those will be removed too, and this can't be undone."
+            text = if (used > 0) "They are used by $used clip${if (used == 1) "" else "s"} on the timeline. Clips stay there, offline, until you import the files again. Files that were already offline are removed with their clips."
             else "They are removed from this project. The files on your phone are not touched.",
             yes = "Remove", no = "Keep",
             onYes = { confirm = false; vm.removeSelected() }, onNo = { confirm = false },

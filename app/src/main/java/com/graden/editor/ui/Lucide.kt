@@ -108,6 +108,11 @@ object Lucide {
     val TrimStart by lazy { icon("M5 4 v16", "M20 12 H10", "M14 8 l-4 4 l4 4") }
     val TrimEnd by lazy { icon("M19 4 v16", "M4 12 H14", "M10 8 l4 4 l-4 4") }
     val Split by lazy { icon("M16 3 h5 v5", "M8 3 H3 v5", "M12 22 v-8.3 a4 4 0 0 0 -1.17 -2.87 L3 3", "M15 9 l6 -6") }
+    /** A cut line through two stacked clips. */
+    val SplitAll by lazy { icon("M12 2 v20", "M8 5 H3 v5 h5", "M16 5 h5 v5 h-5", "M8 14 H3 v5 h5", "M16 14 h5 v5 h-5") }
+    /** The playhead with what is before (or after) it crossed out. */
+    val DeleteLeft by lazy { icon("M15 3 v18", "M15 7 h6 v10 h-6", "M4 9 l6 6", "M10 9 l-6 6") }
+    val DeleteRight by lazy { icon("M9 3 v18", "M9 7 H3 v10 h6", "M14 9 l6 6", "M20 9 l-6 6") }
     val Trash by lazy {
         icon(
             "M3 6 h18", "M19 6 v14 a2 2 0 0 1 -2 2 H7 a2 2 0 0 1 -2 -2 V6", "M8 6 V4 a2 2 0 0 1 2 -2 h4 a2 2 0 0 1 2 2 v2",
