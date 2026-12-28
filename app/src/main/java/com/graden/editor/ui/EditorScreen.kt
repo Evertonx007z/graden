@@ -1030,12 +1030,82 @@ private fun HostBar(vm: EditorViewModel, soon: (String) -> Unit, onClose: () -> 
             val busy = vm.importQueue.any { !it.failed } || vm.assets.values.any { !vm.statusOf(it).ready }
             if (busy) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(6.dp).clip(CircleShape).background(Palette.Accent))
         }
-        BarIcon(Lucide.Captions, "Auto captions", tint = if (vm.captionRun != null) Palette.Accent else Palette.Text) { vm.pause(); vm.openCaptions(null) }
+        AdjustmentButton(vm)
         BarIcon(Lucide.Info, "Project and clip details", tint = if (vm.infoOpen) Palette.Accent else Palette.Text) { vm.infoOpen = !vm.infoOpen }
         SaveButton(vm)
         ExportMenu(vm)
     }
     }
+    }
+}
+
+/**
+ * Add an adjustment layer at the playhead, where Auto captions used to sit: the stacked-layers
+ * icon opens a small popover with the length in frames (8 by default, as transition presets ask
+ * for) and Add drops it on the timeline and opens Transform, ready for a preset.
+ */
+@Composable
+private fun AdjustmentButton(vm: EditorViewModel) {
+    var open by remember { mutableStateOf(false) }
+    var frames by remember { mutableIntStateOf(8) }
+    Box {
+        BarIcon(Lucide.Planes, "Adjustment layer", tint = if (open) Palette.Accent else Palette.Text) { open = !open }
+        KPopover(open, { open = false }, width = 232.dp) {
+            Column(Modifier.padding(14.dp)) {
+                Text("Adjustment layer", color = Palette.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "At the playhead, over everything below it. Length in frames:",
+                    color = Palette.TextDim, fontSize = 11.5.sp, lineHeight = 15.sp,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape).background(Kit.RaisedFill)
+                            .border(1.dp, Kit.Rim, CircleShape)
+                            .clickable { frames = (frames - 1).coerceAtLeast(1) },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Lucide.Minus, "One frame less", tint = Palette.Text, modifier = Modifier.size(16.dp)) }
+                    Text("$frames f", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold, fontFamily = Mono)
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape).background(Kit.RaisedFill)
+                            .border(1.dp, Kit.Rim, CircleShape)
+                            .clickable { frames = (frames + 1).coerceAtMost(600) },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Lucide.Plus, "One frame more", tint = Palette.Text, modifier = Modifier.size(16.dp)) }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (n in listOf(4, 8, 12, 16, 24)) {
+                        val on = frames == n
+                        Box(
+                            Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                                .background(if (on) Palette.Accent else Kit.RaisedFill)
+                                .border(1.dp, if (on) Palette.Accent else Kit.Rim, RoundedCornerShape(8.dp))
+                                .clickable { frames = n }.padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "$n", color = if (on) Color.White else Palette.TextDim,
+                                fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+                Box(
+                    Modifier.fillMaxWidth().padding(top = 12.dp).clip(RoundedCornerShape(10.dp))
+                        .background(Palette.Accent)
+                        .clickable { open = false; vm.pause(); vm.addAdjustment(frames) }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text("Add adjustment layer", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+            }
+        }
     }
 }
 
@@ -2510,7 +2580,6 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         if (video) Tool(Lucide.Aperture, "Cinema DOF", tinted = true, width = 70.dp) { vm.openCinema() }
     }
     if (sound) Tool(Lucide.AudioLines, "Sound", tinted = true) { vm.openSound() }
-    if (sound) Tool(Lucide.Captions, "Captions", tinted = true) { vm.pause(); vm.openCaptions(vm.selectedClipId) }
     // A video's sound copied out onto its own lane; the video keeps its sound until muted on its Sound page.
     if (kind == Selection.VIDEO) Tool(Lucide.Volume, "Extract") { vm.extractSound() }
     if (sound) Tool(Lucide.AudioWave, "Mark beats", width = 64.dp, tinted = true) { vm.openBeats() }
@@ -2520,6 +2589,8 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         val busy = vm.selectedClipId in vm.reversing
         Tool(Lucide.RotateCcw, if (busy) "Stop" else "Reverse", color = if (vm.selectedReversed || busy) Palette.Accent else Soft) { vm.reverseSelected() }
     }
+    // Auto captions last: it only appears with a video or audio clip selected.
+    if (sound) Tool(Lucide.Captions, "Captions", tinted = true) { vm.pause(); vm.openCaptions(vm.selectedClipId) }
 }
 
 /** Beside Split: cut every layer, or drop what is before or after the playhead and close the space. */

@@ -872,7 +872,8 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     if (ox1 - ox0 >= 2f) drawRoundRect(Color.Black.copy(alpha = 0.45f), Offset(ox0, mt), Size(ox1 - ox0, mh), CornerRadius(g.corner))
                     val gs = (mq.startUs + groupShift).coerceAtLeast(0L)
                     // O clip segurado encolhe para o formato compacto 16:9, embaixo do dedo.
-                    val gw = if (mqId == vm.groupPickedId)
+                    // Camada de ajuste não encolhe: tamanho real, para ajustar pelas pontas e pelo centro.
+                    val gw = if (mqId == vm.groupPickedId && !mq.clip.isAdjustment)
                         min(max(8 * g.dp, (mq.clip.durationUs / usPerPx).toFloat()), max(8 * g.dp, dh * 16f / 9f))
                     else (mq.clip.durationUs / usPerPx).toFloat()
                     val guideUs = vm.snapGuideUs
@@ -880,7 +881,8 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     // encostou foi um companheiro do grupo, o shape fica centrado no destino.
                     val ownGuide = guideUs != null && (guideUs == gs || guideUs == gs + mq.clip.durationUs ||
                         mq.clip.beatTimes.any { it + groupShift == guideUs })
-                    val gx0 = if (mqId == vm.groupPickedId && vm.groupInsertLane == null && ownGuide && guideUs != null)
+                    val gx0 = if (mq.clip.isAdjustment) xOf(gs)
+                    else if (mqId == vm.groupPickedId && vm.groupInsertLane == null && ownGuide && guideUs != null)
                         xOf(guideUs) - gw * (guideUs - gs).toFloat() / mq.clip.durationUs
                     else if (mqId == vm.groupPickedId && pick.value != Offset.Unspecified) pick.value.x - vm.heldGrabFrac * gw
                     else xOf(gs + mq.clip.durationUs / 2) - gw / 2
@@ -1003,13 +1005,17 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     val bh = lh - 6 * g.dp
                     // Clip muito largo encolhe para um formato compacto 16:9, centrado no centro dele:
                     // assim dá para mirar o centro num corte. Menor que isso, fica no tamanho real.
-                    val w = min(max(8 * g.dp, (pc.durationUs / usPerPx).toFloat()), max(8 * g.dp, bh * 16f / 9f))
+                    // Camada de ajuste fica sempre no tamanho real: é pelas pontas e pelo centro
+                    // dela que o ímã gruda, então o desenho tem que mostrar onde ela vai cair.
+                    val w = if (pc.isAdjustment) max(8 * g.dp, (pc.durationUs / usPerPx).toFloat())
+                        else min(max(8 * g.dp, (pc.durationUs / usPerPx).toFloat()), max(8 * g.dp, bh * 16f / 9f))
                     val centerX = if (d.insertCut) xOf(d.startUs)
                         else finger.x + (0.5f - vm.heldGrabFrac) * w
                     // Ímã pegou numa ponta (ou batida): o shape encosta na linha branca por essa ponta,
                     // em vez de ficar centrado com um vão até ela. No corte, continua centrado nele.
                     val guideUs = vm.snapGuideUs
-                    val bx0 = if (!d.insertCut && guideUs != null && guideUs in d.startUs..(d.startUs + pc.durationUs))
+                    val bx0 = if (pc.isAdjustment) xOf(d.startUs)
+                    else if (!d.insertCut && guideUs != null && guideUs in d.startUs..(d.startUs + pc.durationUs))
                         xOf(guideUs) - w * (guideUs - d.startUs).toFloat() / pc.durationUs
                     else centerX - w / 2
                     val bx1 = bx0 + w - 2.5f * g.dp

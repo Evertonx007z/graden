@@ -2021,6 +2021,49 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         return best
     }
 
+    /**
+     * The magnet for an adjustment clip: either end **or its centre** sticks to the playhead, to
+     * any clip edge on any lane (so it can centre itself over the cut between two clips below,
+     * which is where a transition layer belongs) and to markers. Then it lands on the frame
+     * grid, so the layer keeps its exact frame count while clicking onto the cut.
+     */
+    private fun adjustmentSnap(startUs: Long, durationUs: Long, excludeId: Long): Long {
+        val grid = frameGrid()
+        if (!snapEnabled || pxPerSec <= 0f) { guide(null); return grid.snap(startUs.coerceAtLeast(0L)) }
+        var best = startUs
+        var bestEdge: Long? = null
+        var bestDistance = (pullPx / pxPerSec * 1e6f).toLong()
+        val parts = listOf(0L, durationUs / 2, durationUs)
+        val edges = ArrayList<Long>()
+        fun consider(edge: Long) {
+            edges += edge
+            for (part in parts) {
+                val candidate = edge - part
+                val d = abs(candidate - startUs)
+                if (candidate >= 0 && d < bestDistance) {
+                    bestDistance = d
+                    best = candidate
+                    bestEdge = edge
+                }
+            }
+        }
+        consider(0L)
+        consider(playheadUs)
+        for (t in tracks) for (c in t.clips) if (c.id != excludeId) {
+            consider(c.startUs)
+            consider(c.endUs)
+            for (b in c.beatTimes) consider(b)
+        }
+        for (m in markers) consider(m)
+        guide(bestEdge)
+        if (bestEdge != null) {
+            val tol = (1_000_000f / pxPerSec).toLong().coerceAtLeast(500L)
+            snapGuideMore = parts.mapNotNull { part -> edges.firstOrNull { abs(it - (best + part)) <= tol } }
+                .distinct().filter { it != bestEdge }
+        }
+        return grid.snap(best.coerceAtLeast(0L))
+    }
+
     // ---- editing -------------------------------------------------------------------
 
     private fun withClip(clipId: Long, f: (Clip) -> List<Clip>): List<Track> =
@@ -7069,7 +7112,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             else -> targetLane(video, laneKey, l.clip.id)
         }
         // Centro sobre um corte da faixa: a linha branca acende no corte e soltar insere empurrando.
-        val cut = if (target == V0 && v0Ripple) null
+        // Uma camada de ajuste não insere: o centro dela gruda no corte de baixo pelo ímã.
+        val cut = if ((target == V0 && v0Ripple) || l.clip.isAdjustment) null
             else cutUnderCenter(target, shapeCenterUs(l.clip.startUs + deltaUs, l.clip.durationUs, video), setOf(l.clip.id))
         if (cut != null) {
             guide(cut)
@@ -7080,7 +7124,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             // An adjustment clip has the magnet like any other — either end sticks to clip
             // edges and the playhead — and then lands on the frame grid, so an 8-frame layer
             // stays exactly 8 frames while still clicking onto the cut it belongs to.
-            val dest = if (l.clip.isAdjustment) frameGrid().snap(snap(want.coerceAtLeast(0L), l.clip.durationUs, l.clip.id))
+            val dest = if (l.clip.isAdjustment) adjustmentSnap(want, l.clip.durationUs, l.clip.id)
                 else compactSnap(shapeCenterUs(want, l.clip.durationUs, video), l.clip.durationUs, video, setOf(l.clip.id),
                 l.clip.beatTimes.map { it - l.clip.startUs })
             drop = when {
@@ -7269,7 +7313,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     // Ímã do shape compacto do clip segurado, como no clip único.
                     val pickedVideo = tracks.first { it.id == picked.trackId }.video
-                    val dest = compactSnap(shapeCenterUs(picked.startUs + deltaUs, picked.clip.durationUs, pickedVideo),
+                    val dest = if (picked.clip.isAdjustment) null
+                        else compactSnap(shapeCenterUs(picked.startUs + deltaUs, picked.clip.durationUs, pickedVideo),
                         picked.clip.durationUs, pickedVideo, g.map { it.clip.id }.toSet(),
                         picked.clip.beatTimes.map { it - picked.clip.startUs })
                     if (dest != null) {
@@ -7288,7 +7333,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val floor = -g.minOf { it.startUs }
         // As pontas do grupo, onde estavam quando foi levantado.
         val parts = ArrayList<Long>()
-        for (l in g) { parts += l.startUs; parts += l.clip.endUs; parts += l.clip.beatTimes }
+        for (l in g) {
+            parts += l.startUs; parts += l.clip.endUs; parts += l.clip.beatTimes
+            // O centro de uma camada de ajuste gruda no corte de baixo, como no arrasto simples.
+            if (l.clip.isAdjustment) parts += l.startUs + l.clip.durationUs / 2
+        }
         var best = deltaUs
         var bestEdge: Long? = null
         var bestDistance = (pullPx / pxPerSec * 1e6f).toLong()
