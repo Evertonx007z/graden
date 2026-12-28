@@ -127,12 +127,8 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
                 }.padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
-    // On Move the length controls share the keyframe row; on Presets they stay out of the list's way.
-    if (c.isAdjustment && tab in 1..4) Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.End,
-    ) { LengthControls(vm, c, locked) }
+    // No length controls here: the length is picked when the layer is created and trimmed
+    // by its handles on the timeline.
     when (tab) {
         0 -> MoveTab(vm, c, tf, inside && !locked, locked, Modifier.weight(1f))
         1 -> PivotTab(vm, c, !locked, Modifier.weight(1f))
@@ -144,31 +140,6 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     TransformTabBar(tab) {
         tab = it
         if (it == 3) vm.prepareTransformCurve()
-    }
-}
-
-/** An adjustment layer's length in exact frames: quick 8/16 and a stepper, no label needed. */
-@Composable
-private fun LengthControls(vm: EditorViewModel, c: Clip, locked: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (n in listOf(8, 16)) Text(
-            "${n}f", color = if (vm.framesOf(c) == n.toLong()) Color.White else Palette.Text,
-            fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.clip(CircleShape)
-                .background(if (vm.framesOf(c) == n.toLong()) SolidColor(Palette.Accent) else Kit.RaisedFill)
-                .border(1.dp, Kit.Rim, CircleShape)
-                .clickable(enabled = !locked) { vm.setAdjustmentFrames(n) }
-                .padding(horizontal = 11.dp, vertical = 7.dp),
-        )
-        Text("−", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
-                .clickable(enabled = !locked) { vm.setAdjustmentFrames((vm.framesOf(c) - 1).toInt().coerceAtLeast(1)) }
-                .padding(horizontal = 11.dp, vertical = 5.dp))
-        Text("${vm.framesOf(c)}f", color = Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Text("+", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
-                .clickable(enabled = !locked) { vm.setAdjustmentFrames((vm.framesOf(c) + 1).toInt()) }
-                .padding(horizontal = 11.dp, vertical = 5.dp))
     }
 }
 
@@ -435,7 +406,7 @@ private fun CropTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Mo
 @Composable
 private fun MoveTab(vm: EditorViewModel, c: Clip, tf: Tf, enabled: Boolean, locked: Boolean, modifier: Modifier) {
     Column(modifier.fillMaxWidth()) {
-        KeyBar(vm, c, !locked, locked)
+        KeyBar(vm, c, !locked)
         Row(
             Modifier.fillMaxWidth().weight(1f).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -476,28 +447,48 @@ private fun MoveTab(vm: EditorViewModel, c: Clip, tf: Tf, enabled: Boolean, lock
 
 /** Keyframes from inside Transform: jump to the one before/after, add or remove the one at the playhead. */
 @Composable
-private fun KeyBar(vm: EditorViewModel, c: Clip, enabled: Boolean, locked: Boolean) {
+private fun KeyBar(vm: EditorViewModel, c: Clip, enabled: Boolean) {
     val here = vm.transformKeyHere()
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         BarKey(Lucide.ChevronLeft, "Previous keyframe", 32.dp, enabled = c.keys.isNotEmpty()) { vm.jumpTransformKey(false) }
-        Text(
-            if (here) "◆ Remove keyframe" else "◇ Add keyframe",
-            color = if (here) Palette.Accent else Palette.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.alpha(if (enabled) 1f else 0.45f).clip(CircleShape)
+        Row(
+            Modifier.alpha(if (enabled) 1f else 0.45f).clip(CircleShape)
                 .background(if (here) SolidColor(Palette.Accent.copy(alpha = 0.22f)) else Kit.RaisedFill)
                 .border(1.dp, if (here) SolidColor(Palette.Accent) else Kit.Rim, CircleShape)
                 .clickable(enabled = enabled) { vm.toggleTransformKey() }
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-        )
-        BarKey(Lucide.ChevronRight, "Next keyframe", 32.dp, enabled = c.keys.isNotEmpty()) { vm.jumpTransformKey(true) }
-        if (c.isAdjustment) {
-            Spacer(Modifier.weight(1f))
-            LengthControls(vm, c, locked)
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            KeyDiamond(if (here) Palette.Accent else Palette.Text, plus = !here)
+            Text(
+                if (here) "Remove" else "Keyframe",
+                color = if (here) Palette.Accent else Palette.Text,
+                fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
+            )
         }
+        BarKey(Lucide.ChevronRight, "Next keyframe", 32.dp, enabled = c.keys.isNotEmpty()) { vm.jumpTransformKey(true) }
+    }
+}
+
+/** A keyframe: a diamond with a plus (add) or a minus (remove) inside, as in the clip pop-up. */
+@Composable
+private fun KeyDiamond(ink: Color, plus: Boolean) {
+    Canvas(Modifier.size(18.dp)) {
+        val cx = size.width / 2; val cy = size.height / 2
+        val ry = size.height * 0.48f
+        val rx = ry * 0.72f
+        val stroke = 1.5.dp.toPx()
+        val d = androidx.compose.ui.graphics.Path().apply {
+            moveTo(cx, cy - ry); lineTo(cx + rx, cy); lineTo(cx, cy + ry); lineTo(cx - rx, cy); close()
+        }
+        drawPath(d, ink, style = Stroke(stroke, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+        val a = rx * 0.48f
+        drawLine(ink, Offset(cx - a, cy), Offset(cx + a, cy), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+        if (plus) drawLine(ink, Offset(cx, cy - a), Offset(cx, cy + a), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
     }
 }
 
