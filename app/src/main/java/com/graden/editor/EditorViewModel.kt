@@ -7294,9 +7294,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (p.v0Index != lastGroupIndex) { lastGroupIndex = p.v0Index; hapticTick++ }
         // Centro do clip segurado sobre um corte da faixa de destino: entra no corte empurrando,
         // em vez de sobrescrever; o resto do grupo (o áudio ligado) anda o mesmo tanto.
+        // Segurando uma camada de ajuste não insere: o centro dela gruda no corte pelo ímã
+        // do groupSnap, como no arrasto simples.
         groupInsertLane = null
         groupInsertPushUs = 0L
-        if (picked != null && !(v0Ripple && g.any { it.trackId == V0 })) {
+        if (picked != null && !picked.clip.isAdjustment && !(v0Ripple && g.any { it.trackId == V0 })) {
             val destLane = groupTargetTracks[picked.clip.id] ?: picked.trackId
             if (destLane >= 0) {
                 val center = shapeCenterUs(picked.startUs + deltaUs, picked.clip.durationUs, tracks.first { it.id == picked.trackId }.video)
