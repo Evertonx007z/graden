@@ -212,12 +212,12 @@ const val ADJUSTMENT_ASSET = -2
  */
 class FrameGrid(fps: Float) {
     private val ntsc = fps % 1f != 0f && kotlin.math.abs(fps * 1.001f - kotlin.math.round(fps * 1.001f)) < 0.01f
-    private val num: Long = if (ntsc) kotlin.math.round(fps * 1.001f) * 1000L else kotlin.math.round(fps * 1000f).toLong()
+    private val num: Long = if (ntsc) kotlin.math.round(fps * 1.001f).toLong() * 1000L else kotlin.math.round(fps * 1000f).toLong()
     private val den: Long = if (ntsc) 1001L else 1000L
     /** When frame [n] starts, in microseconds. */
     fun us(n: Long): Long = n * 1_000_000L * den / num
     /** The frame nearest [us]. */
-    fun frame(us: Long): Long = kotlin.math.round(us.toDouble() * num / (den * 1_000_000.0))
+    fun frame(us: Long): Long = kotlin.math.round(us.toDouble() * num / (den * 1_000_000.0)).toLong()
     /** [us] pulled onto the nearest frame boundary. */
     fun snap(us: Long): Long = us(frame(us))
     /** How many frames [durationUs] spans, rounded. */

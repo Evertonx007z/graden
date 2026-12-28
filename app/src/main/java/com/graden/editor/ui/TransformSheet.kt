@@ -140,7 +140,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
             "${n}f", color = if (vm.framesOf(c) == n.toLong()) Color.White else Palette.Text,
             fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.clip(CircleShape)
-                .background(if (vm.framesOf(c) == n.toLong()) Palette.Accent else Kit.RaisedFill)
+                .background(if (vm.framesOf(c) == n.toLong()) SolidColor(Palette.Accent) else Kit.RaisedFill)
                 .border(1.dp, Kit.Rim, CircleShape)
                 .clickable(enabled = !locked) { vm.setAdjustmentFrames(n) }
                 .padding(horizontal = 12.dp, vertical = 7.dp),

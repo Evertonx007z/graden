@@ -1433,10 +1433,10 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
         if (t.id in vm.hiddenTracks) null
         else vm.tracks.firstOrNull { it.id == t.id }?.clipAt(vm.playheadUs)?.id
     } }
-    val clip = activeId?.let { id -> t.clips.firstOrNull { it.id == id } }
-    val shaderWanted = clip != null && Build.VERSION.SDK_INT >= 33 &&
-        (clip.mirrors.isNotEmpty() || clip.motionBlur.on)
-    val shader = remember(clip?.id, shaderWanted) {
+    val adjClip = activeId?.let { id -> t.clips.firstOrNull { it.id == id } }
+    val shaderWanted = adjClip != null && Build.VERSION.SDK_INT >= 33 &&
+        (adjClip.mirrors.isNotEmpty() || adjClip.motionBlur.on)
+    val shader = remember(adjClip?.id, shaderWanted) {
         if (shaderWanted) runCatching { android.graphics.RuntimeShader(ADJUSTMENT_AGSL) }.getOrNull() else null
     }
     Box(
@@ -1457,7 +1457,7 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
             val local = vm.playheadUs - c.startUs
             val tf = c.tfAt(local)
             val opacity = c.opacityAt(local).coerceIn(0f, 1f)
-            if (shader != null && c.id == clip?.id) {
+            if (shader != null && c.id == adjClip?.id) {
                 val mb = vm.motionBlurFor(c) ?: FloatArray(8)
                 shader.setFloatUniform("uSize", size.width.toFloat(), size.height.toFloat())
                 shader.setFloatUniform("uAspect", vm.meta.aspect)
