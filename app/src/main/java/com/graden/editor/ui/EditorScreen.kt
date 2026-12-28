@@ -1458,7 +1458,7 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
             val tf = c.tfAt(local)
             val opacity = c.opacityAt(local).coerceIn(0f, 1f)
             if (shader != null && c.id == adjClip?.id) {
-                val mb = vm.motionBlurFor(c) ?: FloatArray(8)
+                val taps = vm.shutterTapsFor(c)
                 shader.setFloatUniform("uSize", size.width.toFloat(), size.height.toFloat())
                 shader.setFloatUniform("uAspect", vm.meta.aspect)
                 shader.setFloatUniform("uTf", tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
@@ -1466,8 +1466,12 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
                 shader.setFloatUniform("uFlip", if (tf.flipH) -1f else 1f, if (tf.flipV) -1f else 1f)
                 shader.setFloatUniform("uCrop", tf.cropL, tf.cropT, tf.cropR, tf.cropB)
                 shader.setFloatUniform("uOpacity", opacity)
-                shader.setFloatUniform("uMB0", mb[0], mb[1], mb[2], mb[3])
-                shader.setFloatUniform("uMB1", mb[4], mb[5], mb[6], mb[7])
+                shader.setIntUniform("uTapCount", (taps?.size ?: 0) / 4)
+                for (i in 0 until 16) {
+                    if (taps != null && i * 4 + 3 < taps.size)
+                        shader.setFloatUniform("uTap$i", taps[i * 4], taps[i * 4 + 1], taps[i * 4 + 2], taps[i * 4 + 3])
+                    else shader.setFloatUniform("uTap$i", tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
+                }
                 for (i in 0 until 8) {
                     val m = c.mirrors.getOrNull(i)
                     if (m == null) shader.setFloatUniform("uMirror$i", 0f, 0f, 1f, 0f)
@@ -1512,8 +1516,23 @@ uniform float2 uPivot;
 uniform float2 uFlip;
 uniform float4 uCrop;
 uniform float uOpacity;
-uniform float4 uMB0;
-uniform float4 uMB1;
+uniform int uTapCount;
+uniform float4 uTap0;
+uniform float4 uTap1;
+uniform float4 uTap2;
+uniform float4 uTap3;
+uniform float4 uTap4;
+uniform float4 uTap5;
+uniform float4 uTap6;
+uniform float4 uTap7;
+uniform float4 uTap8;
+uniform float4 uTap9;
+uniform float4 uTap10;
+uniform float4 uTap11;
+uniform float4 uTap12;
+uniform float4 uTap13;
+uniform float4 uTap14;
+uniform float4 uTap15;
 uniform float4 uMirror0;
 uniform float4 uMirror1;
 uniform float4 uMirror2;
@@ -1549,33 +1568,29 @@ half4 main(float2 coord) {
     if (uMirrorCount > 2) p = fold(p, uMirror2);
     if (uMirrorCount > 1) p = fold(p, uMirror1);
     if (uMirrorCount > 0) p = fold(p, uMirror0);
-    float2 q = p - float2(uAspect * 0.5, 0.5) - float2(uTf.x * uAspect, uTf.y);
-    float cr = cos(uTf.w);
-    float sr = sin(uTf.w);
-    float2 r = float2(cr * q.x + sr * q.y, -sr * q.x + cr * q.y);
-    float2 s = float2(uPivot.x * uAspect, uPivot.y) + r / (uTf.z * uFlip);
-    float2 srcUv = float2(s.x / uAspect, s.y);
     half4 acc = half4(0.0);
     float accCover = 0.0;
-    float n = 1.0;
-    if (uMB1.w > 0.5) {
-        float2 rel = srcUv - uMB1.xy;
-        float2 relA = rel * float2(uAspect, 1.0);
-        float2 dispA = uMB0.xy * float2(uAspect, 1.0) + relA * uMB0.z + float2(-relA.y, relA.x) * uMB0.w;
-        float2 disp = dispA / float2(uAspect, 1.0);
-        n = clamp(uMB1.z, 2.0, 16.0);
-        for (int i = 0; i < 16; i++) {
-            if (float(i) >= n) break;
-            float tt = (float(i) + 0.5) / n - 0.5;
-            float2 at = srcUv - disp * tt;
-            float cov = coverOf(at);
-            acc += sampleCanvas(at) * cov;
-            accCover += cov;
+    float n = uTapCount > 0 ? float(uTapCount) : 1.0;
+    for (int i = 0; i < 16; i++) {
+        if (i >= int(n)) break;
+        float4 tap = uTf;
+        if (uTapCount > 0) {
+            tap = uTap0;
+            if (i == 1) tap = uTap1; else if (i == 2) tap = uTap2; else if (i == 3) tap = uTap3;
+            else if (i == 4) tap = uTap4; else if (i == 5) tap = uTap5; else if (i == 6) tap = uTap6;
+            else if (i == 7) tap = uTap7; else if (i == 8) tap = uTap8; else if (i == 9) tap = uTap9;
+            else if (i == 10) tap = uTap10; else if (i == 11) tap = uTap11; else if (i == 12) tap = uTap12;
+            else if (i == 13) tap = uTap13; else if (i == 14) tap = uTap14; else if (i == 15) tap = uTap15;
         }
-    } else {
-        float cov = coverOf(srcUv);
-        acc = sampleCanvas(srcUv) * cov;
-        accCover = cov;
+        float2 q = p - float2(uAspect * 0.5, 0.5) - float2(tap.x * uAspect, tap.y);
+        float cr = cos(tap.w);
+        float sr = sin(tap.w);
+        float2 r = float2(cr * q.x + sr * q.y, -sr * q.x + cr * q.y);
+        float2 s = float2(uPivot.x * uAspect, uPivot.y) + r / (tap.z * uFlip);
+        float2 at = float2(s.x / uAspect, s.y);
+        float cov = coverOf(at);
+        acc += sampleCanvas(at) * cov;
+        accCover += cov;
     }
     half4 effected = accCover > 0.00001 ? acc / accCover : half4(0.0);
     return mix(orig, effected, uOpacity * accCover / n);

@@ -171,6 +171,29 @@ class PrFpsetTest {
         assertEquals(8L, ntsc.frames(ntsc.us(8)))
     }
 
+    @Test fun shutterTapsClusterEitherSideOfAPositionJump() {
+        // Slide DOWN's shape on a 16-frame layer at 30 fps: y slides to -1.14, jumps to
+        // +0.92 at the cut (frame 8), then settles. The shutter taps at the cut must sit
+        // near the two sides, not sweep through the middle.
+        val grid = FrameGrid(30f)
+        val clip = Clip(
+            id = 1L, assetId = ADJUSTMENT_ASSET, inUs = 0L, outUs = grid.us(16),
+            adjustment = true,
+            keys = listOf(
+                Key(0L, y = 0f, scale = 3f),
+                Key(grid.us(8) - 7_000L, y = -1.1417f, scale = 3f),
+                Key(grid.us(8), y = 0.9213f, scale = 3f),
+                Key(grid.us(16), y = 0f, scale = 3f),
+            ),
+            motionBlur = MotionBlur(tune = 1f),
+        )
+        val taps = clip.shutterTaps(grid.us(8), grid.us(1))!!
+        assertEquals(8, taps.size / 4)
+        val ys = (0 until 8).map { taps[it * 4 + 1] }
+        assertTrue(ys.take(3).all { it < -0.9f })
+        assertTrue(ys.takeLast(3).all { it > 0.7f })
+    }
+
     private companion object {
         // One preset in a Zooms bin: Motion zoom 100→115 with bezier timing, Opacity 0→100,
         // static Crop, a Gaussian Blur this build must report as ignored, an Offset slide and

@@ -31,6 +31,7 @@ import com.graden.editor.ProjectMeta
 import com.graden.editor.Track
 import com.graden.editor.Transitions
 import com.graden.editor.motionBlurUniforms
+import com.graden.editor.shutterTaps
 import com.graden.editor.opacityAt
 import com.graden.editor.tfAt
 import java.nio.ByteBuffer
@@ -1042,9 +1043,11 @@ class Compositor(private val context: Context, private val project: ExportProjec
         GLES20.glUniform2f(u("uFlip"), if (tf.flipH) -1f else 1f, if (tf.flipV) -1f else 1f)
         GLES20.glUniform4f(u("uCrop"), tf.cropL, tf.cropT, tf.cropR, tf.cropB)
         GLES20.glUniform1f(u("uOpacity"), opacity)
-        val mb = c.motionBlurUniforms(local, (1_000_000f / project.meta.fps.coerceAtLeast(1f)).toLong(),
-            project.meta.aspect, project.meta.aspect, false, 1f)
-        GLES20.glUniform4fv(u("uMB"), 2, mb ?: FloatArray(8), 0)
+        val taps = c.shutterTaps(local, (1_000_000f / project.meta.fps.coerceAtLeast(1f)).toLong())
+        GLES20.glUniform1i(u("uTapCount"), (taps?.size ?: 0) / 4)
+        val packedTaps = FloatArray(64)
+        if (taps != null) taps.copyInto(packedTaps)
+        GLES20.glUniform4fv(u("uTaps"), 16, packedTaps, 0)
         val mirrors = c.mirrors.take(8)
         val packed = FloatArray(32)
         mirrors.forEachIndexed { i, m ->
@@ -1424,7 +1427,8 @@ uniform vec2 uPivot;
 uniform vec2 uFlip;
 uniform vec4 uCrop;
 uniform float uOpacity;
-uniform vec4 uMB[2];
+uniform vec4 uTaps[16];
+uniform int uTapCount;
 uniform vec4 uMirrors[8];
 uniform int uMirrorCount;
 
@@ -1450,33 +1454,21 @@ void main() {
         float d = dot(p - c, m.zw);
         if (d > 0.0) p -= 2.0 * d * m.zw;
     }
-    vec2 q = p - vec2(uAspect * 0.5, 0.5) - vec2(uTf.x * uAspect, uTf.y);
-    float cr = cos(uTf.w);
-    float sr = sin(uTf.w);
-    vec2 r = vec2(cr * q.x + sr * q.y, -sr * q.x + cr * q.y);
-    vec2 s = vec2(uPivot.x * uAspect, uPivot.y) + r / (uTf.z * uFlip);
-    vec2 srcUv = vec2(s.x / uAspect, s.y);
     vec3 acc = vec3(0.0);
     float accCover = 0.0;
-    float n = 1.0;
-    if (uMB[1].w > 0.5) {
-        vec2 rel = srcUv - uMB[1].xy;
-        vec2 relA = rel * vec2(uAspect, 1.0);
-        vec2 dispA = uMB[0].xy * vec2(uAspect, 1.0) + relA * uMB[0].z + vec2(-relA.y, relA.x) * uMB[0].w;
-        vec2 disp = dispA / vec2(uAspect, 1.0);
-        n = clamp(uMB[1].z, 2.0, 16.0);
-        for (int i = 0; i < 16; i++) {
-            if (float(i) >= n) break;
-            float t = (float(i) + 0.5) / n - 0.5;
-            vec2 at = srcUv - disp * t;
-            float cov = coverOf(at);
-            acc += sampleCanvas(at) * cov;
-            accCover += cov;
-        }
-    } else {
-        float cov = coverOf(srcUv);
-        acc = sampleCanvas(srcUv) * cov;
-        accCover = cov;
+    float n = uTapCount > 0 ? float(uTapCount) : 1.0;
+    for (int i = 0; i < 16; i++) {
+        if (i >= int(n)) break;
+        vec4 tap = uTapCount > 0 ? uTaps[i] : uTf;
+        vec2 q = p - vec2(uAspect * 0.5, 0.5) - vec2(tap.x * uAspect, tap.y);
+        float cr = cos(tap.w);
+        float sr = sin(tap.w);
+        vec2 r = vec2(cr * q.x + sr * q.y, -sr * q.x + cr * q.y);
+        vec2 s = vec2(uPivot.x * uAspect, uPivot.y) + r / (tap.z * uFlip);
+        vec2 at = vec2(s.x / uAspect, s.y);
+        float cov = coverOf(at);
+        acc += sampleCanvas(at) * cov;
+        accCover += cov;
     }
     vec3 effected = acc / max(accCover, 1e-5);
     float mixAmt = uOpacity * accCover / n;

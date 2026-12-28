@@ -348,6 +348,40 @@ fun Clip.motionBlurUniforms(
     return floatArrayOf(tx, ty, zoom, turn, now.pivotX, now.pivotY, samples.toFloat(), 1f)
 }
 
+/**
+ * Motion Blur for an adjustment clip, as the transform at each shutter sub-time: packed
+ * (x, y, scale, rotation in radians) per tap, count = size / 4. Null when the blur is off or
+ * nothing moves. Sampling the transform itself, as Premiere's shutter does, keeps a position
+ * jump between keyframes (a transition preset teleporting at the cut) from smearing across
+ * the whole frame: the taps cluster on either side of the jump instead of sweeping through it,
+ * which a velocity/displacement field cannot express.
+ */
+fun Clip.shutterTaps(localUs: Long, frameUs: Long): FloatArray? {
+    val mb = motionBlur
+    if (!mb.on || keys.isEmpty()) return null
+    val n = (8f * mb.tune).toInt().coerceIn(8, 16)
+    val half = frameUs * mb.tune / 2f
+    val last = (durationUs - 1).coerceAtLeast(0L)
+    val now = tfAt(localUs.coerceIn(0L, last))
+    val out = FloatArray(n * 4)
+    var moving = false
+    for (i in 0 until n) {
+        val t = (localUs - half + (i + 0.5f) / n * 2f * half).toLong().coerceIn(0L, last)
+        val at = tfAt(t)
+        val x = if (mb.position) at.x else now.x
+        val y = if (mb.position) at.y else now.y
+        val scale = if (mb.scale) at.scale else now.scale
+        val rot = if (mb.rotation) at.rot else now.rot
+        if (kotlin.math.abs(x - now.x) > 0.0005f || kotlin.math.abs(y - now.y) > 0.0005f ||
+            kotlin.math.abs(scale - now.scale) > 0.0005f || kotlin.math.abs(rot - now.rot) > 0.01f) moving = true
+        out[i * 4] = x
+        out[i * 4 + 1] = y
+        out[i * 4 + 2] = scale
+        out[i * 4 + 3] = Math.toRadians(rot.toDouble()).toFloat()
+    }
+    return if (moving) out else null
+}
+
 /** The motion of a clip at [localUs] on the timeline: its keyframes if it has any, else its fixed place. */
 fun Clip.tfAt(localUs: Long): Tf {
     if (keys.isEmpty()) return tf

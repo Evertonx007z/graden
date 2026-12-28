@@ -4720,6 +4720,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /** The shutter sub-time transforms for an adjustment clip at the playhead, or null when still/off. */
+    fun shutterTapsFor(c: Clip?): FloatArray? {
+        if (c == null || !c.isAdjustment) return null
+        return c.shutterTaps(playheadUs - c.startUs, (1_000_000f / fps.coerceAtLeast(1f)).toLong())
+    }
+
     // ---- Transform presets (kept across projects and restarts) ---------------------------
 
     private val transformPrefs get() = getApplication<Application>().getSharedPreferences("transforms", 0)
@@ -7070,10 +7076,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             if (drop?.insertCut != true || drop?.startUs != cut) hapticTick++
             drop = DropTarget(target, cut, l.clip.durationUs, pushFromUs = cut, pushUs = l.clip.durationUs, insertCut = true)
         } else {
-            // An adjustment clip lands on the frame grid, magnet or not.
-            val want = if (l.clip.isAdjustment) frameGrid().snap((l.clip.startUs + deltaUs).coerceAtLeast(0L))
-                else l.clip.startUs + deltaUs
-            val dest = if (l.clip.isAdjustment) want else compactSnap(shapeCenterUs(want, l.clip.durationUs, video), l.clip.durationUs, video, setOf(l.clip.id),
+            val want = l.clip.startUs + deltaUs
+            // An adjustment clip has the magnet like any other — either end sticks to clip
+            // edges and the playhead — and then lands on the frame grid, so an 8-frame layer
+            // stays exactly 8 frames while still clicking onto the cut it belongs to.
+            val dest = if (l.clip.isAdjustment) frameGrid().snap(snap(want.coerceAtLeast(0L), l.clip.durationUs, l.clip.id))
+                else compactSnap(shapeCenterUs(want, l.clip.durationUs, video), l.clip.durationUs, video, setOf(l.clip.id),
                 l.clip.beatTimes.map { it - l.clip.startUs })
             drop = when {
                 dest != null -> slot(target, dest, l.clip.durationUs, l.clip.id, preSnapped = dest)
