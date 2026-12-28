@@ -158,6 +158,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -1085,8 +1086,8 @@ private fun AdjustmentButton(vm: EditorViewModel) {
                         val on = frames == n
                         Box(
                             Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
-                                .background(if (on) Palette.Accent else Kit.RaisedFill)
-                                .border(1.dp, if (on) Palette.Accent else Kit.Rim, RoundedCornerShape(8.dp))
+                                .background(if (on) SolidColor(Palette.Accent) else Kit.RaisedFill)
+                                .border(1.dp, if (on) SolidColor(Palette.Accent) else Kit.Rim, RoundedCornerShape(8.dp))
                                 .clickable { frames = n }.padding(vertical = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
