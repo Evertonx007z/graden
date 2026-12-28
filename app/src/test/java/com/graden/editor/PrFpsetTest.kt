@@ -103,8 +103,13 @@ class PrFpsetTest {
         assertEquals(0.334f, p.tf.scale, 1e-4f)
         assertTrue(p.hasMirror)
         assertEquals(4, p.mirrors.size)
-        assertEquals(1f, p.mirrors[0].cx, 1e-4f)
-        assertEquals(0.6657407f, p.mirrors[0].cy, 1e-4f)
+        // The static 33.4% Transform sits before the Mirrors, so their lines land on the
+        // picture's own edges in image space, not at 1/3 and 2/3 of the frame.
+        assertTrue(p.mirrors.all { it.imageSpace })
+        assertEquals(1f, p.mirrors[0].cy, 0.01f)
+        assertEquals(0f, p.mirrors[1].cx, 0.01f)
+        assertEquals(1f, p.mirrors[2].cx, 0.01f)
+        assertEquals(0f, p.mirrors[3].cy, 0.01f)
         assertEquals(90f, p.mirrors[0].angle, 1e-4f)
         assertEquals(-90f, p.mirrors[3].angle, 1e-4f)
     }

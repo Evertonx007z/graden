@@ -94,7 +94,7 @@ data class Tf(
  * (fractions of the canvas) whose outward normal points [angle] degrees (0 right, 90 down).
  * Only the side the normal points to is folded back, as in Premiere.
  */
-data class Mirror(val cx: Float, val cy: Float, val angle: Float)
+data class Mirror(val cx: Float, val cy: Float, val angle: Float, val imageSpace: Boolean = false)
 
 /** A trimmed range of an asset, sitting at [startUs] on its track. */
 data class Clip(

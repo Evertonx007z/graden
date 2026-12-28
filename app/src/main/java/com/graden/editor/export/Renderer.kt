@@ -1055,7 +1055,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
         }
         GLES20.glUniform4fv(u("uTaps"), 16, packedTaps, 0)
         GLES20.glUniform2fv(u("uTapSkews"), 16, packedSkews, 0)
-        val mirrors = c.mirrors.take(8)
+        val mirrors = c.mirrors.sortedBy { it.imageSpace }.take(8)
         val packed = FloatArray(32)
         mirrors.forEachIndexed { i, m ->
             val r = Math.toRadians(m.angle.toDouble())
@@ -1064,6 +1064,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
         }
         GLES20.glUniform4fv(u("uMirrors"), 8, packed, 0)
         GLES20.glUniform1i(u("uMirrorCount"), mirrors.size)
+        GLES20.glUniform1i(u("uMirrorOut"), mirrors.count { !it.imageSpace })
         drawQuad(adjProg)
         if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
     }
@@ -1440,6 +1441,7 @@ uniform vec2 uTapSkews[16];
 uniform int uTapCount;
 uniform vec4 uMirrors[8];
 uniform int uMirrorCount;
+uniform int uMirrorOut;
 
 vec3 sampleCanvas(vec2 uv) {
     vec2 o = uRect.xy + uv * uRect.zw;
@@ -1457,7 +1459,7 @@ void main() {
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { gl_FragColor = orig; return; }
     vec2 p = vec2(uv.x * uAspect, uv.y);
     for (int i = 7; i >= 0; i--) {
-        if (i >= uMirrorCount) continue;
+        if (i >= uMirrorOut) continue;
         vec4 m = uMirrors[i];
         vec2 c = vec2(m.x * uAspect, m.y);
         float d = dot(p - c, m.zw);
@@ -1480,6 +1482,13 @@ void main() {
         k.x -= tapSkew.x * k.y;
         r = vec2(ca * k.x - sa * k.y, sa * k.x + ca * k.y);
         vec2 s = vec2(uPivot.x * uAspect, uPivot.y) + r / (tap.z * uFlip);
+        for (int j = 7; j >= 0; j--) {
+            if (j >= uMirrorCount || j < uMirrorOut) continue;
+            vec4 m = uMirrors[j];
+            vec2 c = vec2(m.x * uAspect, m.y);
+            float d = dot(s - c, m.zw);
+            if (d > 0.0) s -= 2.0 * d * m.zw;
+        }
         vec2 at = vec2(s.x / uAspect, s.y);
         float cov = coverOf(at);
         acc += sampleCanvas(at) * cov;

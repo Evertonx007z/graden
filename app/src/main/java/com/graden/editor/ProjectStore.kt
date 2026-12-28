@@ -98,7 +98,7 @@ class ProjectStore(private val dir: File) {
                 }
                 .apply { if (c.adjustment) put("adj", true) }
                 .putOpt("mir", if (c.mirrors.isEmpty()) null else JSONArray().apply {
-                    c.mirrors.forEach { m -> put(JSONArray().put(m.cx.toDouble()).put(m.cy.toDouble()).put(m.angle.toDouble())) }
+                    c.mirrors.forEach { m -> put(JSONArray().put(m.cx.toDouble()).put(m.cy.toDouble()).put(m.angle.toDouble()).put(if (m.imageSpace) 1 else 0)) }
                 })
                 .putOpt("snd", if (c.snd.isDefault) null else JSONObject().put("v", c.snd.volume.toDouble()).put("m", c.snd.muted)
                     .put("n", c.snd.normalize).put("fi", c.snd.fadeInUs).put("fo", c.snd.fadeOutUs).put("p", c.snd.pan.toDouble())
@@ -140,7 +140,7 @@ class ProjectStore(private val dir: File) {
                 o.optJSONArray("mir")?.let { a ->
                     (0 until a.length()).mapNotNull { i ->
                         a.optJSONArray(i)?.takeIf { it.length() >= 3 }?.let { m ->
-                            Mirror(m.optDouble(0).toFloat(), m.optDouble(1).toFloat(), m.optDouble(2).toFloat())
+                            Mirror(m.optDouble(0).toFloat(), m.optDouble(1).toFloat(), m.optDouble(2).toFloat(), m.optInt(3) == 1)
                         }
                     }
                 } ?: emptyList(),

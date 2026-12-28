@@ -1548,15 +1548,17 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
                         shader.setFloatUniform("uTapSkew$i", com.graden.editor.skewFactor(tf.skew), Math.toRadians(tf.skewAxis.toDouble()).toFloat())
                     }
                 }
+                val ms = c.mirrors.sortedBy { it.imageSpace }.take(8)
                 for (i in 0 until 8) {
-                    val m = c.mirrors.getOrNull(i)
+                    val m = ms.getOrNull(i)
                     if (m == null) shader.setFloatUniform("uMirror$i", 0f, 0f, 1f, 0f)
                     else {
                         val r = Math.toRadians(m.angle.toDouble())
                         shader.setFloatUniform("uMirror$i", m.cx, m.cy, cos(r).toFloat(), sin(r).toFloat())
                     }
                 }
-                shader.setIntUniform("uMirrorCount", c.mirrors.size.coerceAtMost(8))
+                shader.setIntUniform("uMirrorCount", ms.size)
+                shader.setIntUniform("uMirrorOut", ms.count { !it.imageSpace })
                 renderEffect = android.graphics.RenderEffect
                     .createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
             } else {
@@ -1635,6 +1637,7 @@ uniform float4 uMirror5;
 uniform float4 uMirror6;
 uniform float4 uMirror7;
 uniform int uMirrorCount;
+uniform int uMirrorOut;
 
 float2 fold(float2 p, float4 m) {
     float2 c = float2(m.x * uAspect, m.y);
@@ -1653,14 +1656,14 @@ half4 main(float2 coord) {
     half4 orig = content.eval(coord);
     float2 uv = coord / uSize;
     float2 p = float2(uv.x * uAspect, uv.y);
-    if (uMirrorCount > 7) p = fold(p, uMirror7);
-    if (uMirrorCount > 6) p = fold(p, uMirror6);
-    if (uMirrorCount > 5) p = fold(p, uMirror5);
-    if (uMirrorCount > 4) p = fold(p, uMirror4);
-    if (uMirrorCount > 3) p = fold(p, uMirror3);
-    if (uMirrorCount > 2) p = fold(p, uMirror2);
-    if (uMirrorCount > 1) p = fold(p, uMirror1);
-    if (uMirrorCount > 0) p = fold(p, uMirror0);
+    if (uMirrorOut > 7) p = fold(p, uMirror7);
+    if (uMirrorOut > 6) p = fold(p, uMirror6);
+    if (uMirrorOut > 5) p = fold(p, uMirror5);
+    if (uMirrorOut > 4) p = fold(p, uMirror4);
+    if (uMirrorOut > 3) p = fold(p, uMirror3);
+    if (uMirrorOut > 2) p = fold(p, uMirror2);
+    if (uMirrorOut > 1) p = fold(p, uMirror1);
+    if (uMirrorOut > 0) p = fold(p, uMirror0);
     half4 acc = half4(0.0);
     float accCover = 0.0;
     float n = uTapCount > 0 ? float(uTapCount) : 1.0;
@@ -1694,6 +1697,14 @@ half4 main(float2 coord) {
         k.x -= tapSkew.x * k.y;
         r = float2(ca * k.x - sa * k.y, sa * k.x + ca * k.y);
         float2 s = float2(uPivot.x * uAspect, uPivot.y) + r / (tap.z * uFlip);
+        if (uMirrorCount > 7 && uMirrorOut <= 7) s = fold(s, uMirror7);
+        if (uMirrorCount > 6 && uMirrorOut <= 6) s = fold(s, uMirror6);
+        if (uMirrorCount > 5 && uMirrorOut <= 5) s = fold(s, uMirror5);
+        if (uMirrorCount > 4 && uMirrorOut <= 4) s = fold(s, uMirror4);
+        if (uMirrorCount > 3 && uMirrorOut <= 3) s = fold(s, uMirror3);
+        if (uMirrorCount > 2 && uMirrorOut <= 2) s = fold(s, uMirror2);
+        if (uMirrorCount > 1 && uMirrorOut <= 1) s = fold(s, uMirror1);
+        if (uMirrorCount > 0 && uMirrorOut <= 0) s = fold(s, uMirror0);
         float2 at = float2(s.x / uAspect, s.y);
         float cov = coverOf(at);
         acc += sampleCanvas(at) * cov;

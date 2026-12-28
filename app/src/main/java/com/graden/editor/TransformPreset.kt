@@ -174,7 +174,7 @@ data class TransformPreset(
             if (hasMirror) {
                 put("hm", true)
                 put("mir", JSONArray().apply {
-                    mirrors.forEach { m -> put(JSONArray().put(m.cx.toDouble()).put(m.cy.toDouble()).put(m.angle.toDouble())) }
+                    mirrors.forEach { m -> put(JSONArray().put(m.cx.toDouble()).put(m.cy.toDouble()).put(m.angle.toDouble()).put(if (m.imageSpace) 1 else 0)) }
                 })
             }
             if (hasCrop) {
@@ -241,7 +241,7 @@ data class TransformPreset(
                 mirrors = o.optJSONArray("mir")?.let { a ->
                     (0 until a.length()).mapNotNull { i ->
                         a.optJSONArray(i)?.takeIf { it.length() >= 3 }?.let { m ->
-                            Mirror(m.optDouble(0).toFloat(), m.optDouble(1).toFloat(), m.optDouble(2).toFloat())
+                            Mirror(m.optDouble(0).toFloat(), m.optDouble(1).toFloat(), m.optDouble(2).toFloat(), m.optInt(3) == 1)
                         }
                     }
                 } ?: emptyList(),

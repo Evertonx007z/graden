@@ -329,6 +329,11 @@ object PrFpset {
             val ignored = LinkedHashSet<String>()
             var shutterTune: Double? = null
             var supported = 0
+            // Transforms already seen in the chain, for converting a Mirror's line into image
+            // space: a static scale/move before the Mirror means the fold belongs on the
+            // picture's own edges, not on the output frame.
+            val tfSoFar = ArrayList<TransformData>()
+            var tfAnimatedSoFar = false
 
             for (elem in nodes.take(MAX_EFFECTS)) {
                 val fp = objects[elem.getAttribute("ObjectRef")]
@@ -375,6 +380,7 @@ object PrFpset {
                         val (data, notes) = transformData(kind, raws, anchorIn)
                         ignored += notes
                         if (kind == Kind.MOTION) motions += data else transforms += data
+                        if (data.isStaticScaleMove()) tfSoFar += data else tfAnimatedSoFar = true
                         data.opacity?.let { opacityTracks += it }
                         data.shutterTune?.let { shutterTune = it }
                     }
@@ -392,11 +398,12 @@ object PrFpset {
                         val (data, notes) = offsetData(raws, anchorIn)
                         ignored += notes
                         transforms += data
+                        if (data.isStaticScaleMove()) tfSoFar += data else tfAnimatedSoFar = true
                     }
                     Kind.MIRROR -> {
                         val (mirror, notes) = mirrorData(raws, anchorIn)
                         ignored += notes
-                        mirrors += mirror
+                        mirrors += if (tfAnimatedSoFar) mirror else mirrorToImageSpace(mirror, tfSoFar)
                     }
                 }
                 labels += label
@@ -554,6 +561,30 @@ object PrFpset {
                 imported = true,
             )
             return preset to ""
+        }
+
+        /** A transform that only scales and moves, the same at every time: safe to fold a Mirror through. */
+        private fun TransformData.isStaticScaleMove() =
+            position.keys.isEmpty() && scale.keys.isEmpty() && rotation.keys.isEmpty() &&
+                skew.keys.isEmpty() && skewAxis.keys.isEmpty() && anchor.keys.isEmpty() &&
+                rotation.at(0L, ::lerpDouble) == 0.0 && skew.at(0L, ::lerpDouble) == 0.0
+
+        /**
+         * The Mirror's line in the picture's own coordinates, undoing the static transforms
+         * before it in the chain. The shaders then fold after undoing the combined transform,
+         * which is where Premiere's chain puts the fold.
+         */
+        private fun mirrorToImageSpace(m: Mirror, before: List<TransformData>): Mirror {
+            var cx = m.cx.toDouble(); var cy = m.cy.toDouble()
+            for (td in before.asReversed()) {
+                val s = td.scale.at(0L, ::lerpDouble)
+                if (s == 0.0) return m
+                val a = td.anchor.at(0L, ::lerpPoint)
+                val p = td.position.at(0L, ::lerpPoint)
+                cx = a.first + (cx - p.first) / s
+                cy = a.second + (cy - p.second) / s
+            }
+            return m.copy(cx = cx.toFloat(), cy = cy.toFloat(), imageSpace = true)
         }
 
         /** Skews a vector along the axis, the same way the adjustment shaders undo it. */
