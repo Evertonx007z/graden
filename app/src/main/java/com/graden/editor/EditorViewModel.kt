@@ -4625,6 +4625,38 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         editTransformClip { it.copy(motionBlur = mb) }
     }
 
+    /** Opacity from the Transform page's Move tab: the keyframe's at the playhead, else the clip's. */
+    fun setTransformOpacity(v: Float) {
+        val c = transformClip() ?: return
+        if (c.keys.isNotEmpty() && (playheadUs < c.startUs || playheadUs >= c.endUs)) return
+        canvasEditStart()
+        editTransformClip { clip ->
+            if (clip.keys.isEmpty()) clip.copy(opacity = v.coerceIn(0f, 1f))
+            else clip.withKeyAt(playheadUs - clip.startUs) { it.copy(opacity = v.coerceIn(0f, 1f)) }
+        }
+    }
+
+    /** Crop from the Transform page's Crop tab, as part of the sheet's visit. */
+    fun setTransformCrop(f: (Tf) -> Tf) {
+        canvasEditStart()
+        editTransformClip { c ->
+            val tf = f(c.tf)
+            c.copy(tf = tf.copy(
+                cropL = tf.cropL.coerceIn(0f, 0.98f), cropT = tf.cropT.coerceIn(0f, 0.98f),
+                cropR = tf.cropR.coerceIn(0f, 0.98f), cropB = tf.cropB.coerceIn(0f, 0.98f),
+            ))
+        }
+    }
+
+    /** Keeps the Transform visit and opens the visual Crop page on the same clip. */
+    fun openCropFromTransform() {
+        val c = transformClip() ?: return
+        selectedClipId = c.id
+        if (playheadUs < c.startUs || playheadUs >= c.endUs) seek(c.startUs)
+        closeTransform(keep = true)
+        openCrop()
+    }
+
     /** The shader's Motion Blur uniforms for [c] at the playhead, or null when off or still. */
     fun motionBlurFor(c: Clip?): FloatArray? {
         if (c == null || !c.motionBlur.on) return null
@@ -4639,19 +4671,98 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Transform presets (kept across projects and restarts) ---------------------------
 
     private val transformPrefs get() = getApplication<Application>().getSharedPreferences("transforms", 0)
+    private val transformPresetFile get() = File(getApplication<Application>().filesDir, "transform-presets.json")
 
-    /** Saved Transform presets, newest first. */
+    /** Saved and imported Transform presets, newest first. */
     var transformPresets by mutableStateOf(loadTransformPresets())
         private set
 
+    /** The last `.prfpset` import's report, shown in the Presets panel until dismissed. */
+    var presetImportReport by mutableStateOf<String?>(null)
+        private set
+
+    fun clearPresetImportReport() { presetImportReport = null }
+
     private fun loadTransformPresets(): List<TransformPreset> = runCatching {
-        val a = org.json.JSONArray(getApplication<Application>().getSharedPreferences("transforms", 0).getString("presets", "[]"))
+        // Imported packs can be far larger than SharedPreferences should hold, so the library
+        // lives in a file now; the old preferences copy is read once, until the next save.
+        val file = transformPresetFile
+        val text = if (file.exists()) file.readText()
+        else getApplication<Application>().getSharedPreferences("transforms", 0).getString("presets", "[]")
+        val a = org.json.JSONArray(text)
         (0 until a.length()).map { TransformPreset.fromJson(a.getJSONObject(it)) }
     }.getOrDefault(emptyList())
 
     private fun storeTransformPresets(list: List<TransformPreset>) {
         transformPresets = list
-        transformPrefs.edit().putString("presets", org.json.JSONArray().apply { list.forEach { put(it.toJson()) } }.toString()).apply()
+        val text = org.json.JSONArray().apply { list.forEach { put(it.toJson()) } }.toString()
+        // Written straight away, in order: two quick saves must not land out of order on disk.
+        runCatching { transformPresetFile.writeText(text) }
+    }
+
+    /** Imports Premiere `.prfpset` files into the Transform preset library. */
+    fun importTransformPresets(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val presets = ArrayList<TransformPreset>()
+                    val skipped = ArrayList<String>()
+                    val warnings = ArrayList<String>()
+                    var failed = 0
+                    var firstError: Throwable? = null
+                    for (uri in uris) {
+                        try {
+                            val bytes = app.contentResolver.openInputStream(uri)?.use { input ->
+                                val out = java.io.ByteArrayOutputStream()
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    out.write(buf, 0, n)
+                                    require(out.size() <= PrFpset.MAX_BYTES) { "preset file is too large" }
+                                }
+                                out.toByteArray()
+                            } ?: error("could not open the file")
+                            val parsed = PrFpset.parse(bytes)
+                            presets += parsed.presets
+                            skipped += parsed.skipped
+                            warnings += parsed.warnings
+                        } catch (e: Throwable) {
+                            failed++
+                            if (firstError == null) firstError = e
+                        }
+                    }
+                    if (presets.isEmpty() && skipped.isEmpty() && firstError != null) throw firstError
+                    if (failed > 0) warnings += "$failed file${if (failed == 1) "" else "s"} could not be read"
+                    PrFpsetImportResult(presets, skipped, warnings)
+                }
+            }
+            val parsed = result.getOrElse {
+                presetImportReport = "That file isn't a Premiere .prfpset preset file."
+                tell("That file isn't a Premiere .prfpset")
+                return@launch
+            }
+            if (parsed.presets.isNotEmpty()) {
+                val names = parsed.presets.map { it.name }.toSet()
+                storeTransformPresets(parsed.presets + transformPresets.filter { it.name !in names })
+            }
+            val partial = parsed.presets.count { it.ignored.isNotEmpty() }
+            val head = when {
+                parsed.presets.isEmpty() -> "No supported presets found"
+                parsed.presets.size == 1 -> "1 preset imported"
+                else -> "${parsed.presets.size} presets imported"
+            }
+            val counts = listOfNotNull(
+                if (partial > 0) "$partial partial" else null,
+                if (parsed.skipped.isNotEmpty()) "${parsed.skipped.size} skipped" else null,
+            )
+            val details = (parsed.warnings + parsed.skipped).take(4)
+            presetImportReport = (listOf(head + if (counts.isEmpty()) "" else " · " + counts.joinToString(" · ")) + details)
+                .joinToString("\n")
+            tell(if (parsed.presets.isEmpty()) "No supported presets in that file" else head)
+        }
     }
 
     fun saveTransformPreset(name: String) {
@@ -4674,7 +4785,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // Os keyframes mudaram: aponta a aba Curve para o trecho novo, com o playhead de volta no clip.
         curveKeySrc = null
         prepareTransformCurve()
-        tell("Preset applied")
+        tell(if (p.ignored.isEmpty()) "Preset applied" else "Preset applied · Partial: ${p.ignored.take(2).joinToString(", ")}")
     }
 
     /** The clip the sheet works on, as it is now. */

@@ -1,0 +1,223 @@
+package com.graden.editor
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.util.zip.GZIPOutputStream
+
+class PrFpsetTest {
+    @Test fun parsesMotionOpacityCropAndReportsIgnored() {
+        val result = PrFpset.parse(SAMPLE.toByteArray())
+        assertEquals(1, result.presets.size)
+        assertTrue(result.skipped.isEmpty())
+        val p = result.presets.single()
+        assertEquals("Zooms ▸ Zoom Blur", p.name)
+        assertEquals("Motion · Opacity · Crop", p.summary)
+        assertEquals(listOf("Gaussian Blur"), p.ignored)
+        assertEquals(TransformPreset.ANCHOR_IN, p.anchorMode)
+        assertEquals(500_000L, p.durationUs)
+        assertEquals(2, p.keys.size)
+        assertEquals(1f, p.keys[0].scale, 1e-4f)
+        assertEquals(1.15f, p.keys[1].scale, 1e-4f)
+        assertEquals(0f, p.keys[0].opacity, 1e-4f)
+        assertEquals(1f, p.keys[1].opacity, 1e-4f)
+        assertNotNull(p.keys[0].scaleCurve)
+        assertEquals(0.10f, p.tf.cropL, 1e-4f)
+        assertEquals(0.05f, p.tf.cropT, 1e-4f)
+
+        val clip = Clip(id = 1L, assetId = 1, inUs = 2_000_000L, outUs = 6_000_000L)
+        val applied = p.applyTo(clip)
+        assertEquals(listOf(2_000_000L, 2_500_000L), applied.keys.map { it.srcUs })
+        assertEquals(0.10f, applied.tf.cropL, 1e-4f)
+        assertEquals(1f, applied.opacity, 1e-4f)
+    }
+
+    @Test fun parsesGzip() {
+        val out = ByteArrayOutputStream()
+        GZIPOutputStream(out).use { it.write(SAMPLE.toByteArray()) }
+        val result = PrFpset.parse(out.toByteArray())
+        assertEquals("Zooms ▸ Zoom Blur", result.presets.single().name)
+    }
+
+    @Test fun anchorOutAndCropOnly() {
+        val preset = TransformPreset(
+            name = "Out",
+            tf = Tf(cropL = 0.1f),
+            keys = listOf(Key(0L, scale = 1f), Key(500_000L, scale = 1.2f)),
+            blur = MotionBlur(),
+            hasCrop = true,
+            durationUs = 500_000L,
+            anchorMode = TransformPreset.ANCHOR_OUT,
+            imported = true,
+        )
+        val clip = Clip(id = 1L, assetId = 1, inUs = 2_000_000L, outUs = 6_000_000L)
+        assertEquals(listOf(5_500_000L, 6_000_000L), preset.applyTo(clip).keys.map { it.srcUs })
+
+        val cropOnly = preset.copy(hasTransform = false, keys = emptyList(), durationUs = 0L)
+        val placed = clip.copy(
+            tf = Tf(x = 0.2f, scale = 1.4f),
+            opacity = 0.7f,
+            keys = listOf(Key(2_000_000L, x = 0.2f, scale = 1.4f, opacity = 0.5f)),
+        )
+        val applied = cropOnly.applyTo(placed)
+        assertEquals(0.2f, applied.tf.x, 1e-4f)
+        assertEquals(0.1f, applied.tf.cropL, 1e-4f)
+        assertEquals(0.7f, applied.opacity, 1e-4f)
+        assertEquals(0.5f, applied.keys.single().opacity, 1e-4f)
+    }
+
+    @Test fun legacyPresetKeepsCropAndOpacity() {
+        val old = TransformPreset.fromJson(
+            org.json.JSONObject(
+                """{"n":"Old","x":0.1,"y":0,"s":1.2,"r":0,"px":0.5,"py":0.5,""" +
+                    """"k":[[0,0.1,0,1.2,0,0.5,1],[1000000,0.1,0,1.3,0,0.6,1]],"bt":0,"bp":true,"bs":true,"br":true}"""
+            )
+        )
+        val clip = Clip(
+            id = 1L, assetId = 1, inUs = 0L, outUs = 4_000_000L,
+            tf = Tf(cropL = 0.2f), opacity = 0.7f,
+        )
+        val applied = old.applyTo(clip)
+        assertEquals(0.2f, applied.tf.cropL, 1e-4f)
+        assertEquals(0.7f, applied.opacity, 1e-4f)
+        assertEquals(0.5f, applied.keys.first().opacity, 1e-4f)
+        assertEquals(listOf(0L, 4_000_000L), applied.keys.map { it.srcUs })
+    }
+
+    private companion object {
+        // One preset in a Zooms bin: Motion zoom 100→115 with bezier timing, Opacity 0→100,
+        // static Crop, and a Gaussian Blur this build must report as ignored. Anchor in, 0.5s.
+        val SAMPLE = """
+            <PremiereData>
+              <Tree ObjectID="1"><RootBin ObjectRef="2"/></Tree>
+              <BinTreeItem ObjectID="2">
+                <TreeItemBase><Name>Root</Name></TreeItemBase>
+                <Items><Item ObjectRef="3"/></Items>
+              </BinTreeItem>
+              <BinTreeItem ObjectID="3">
+                <TreeItemBase><Name>Presets</Name></TreeItemBase>
+                <Items><Item ObjectRef="4"/></Items>
+              </BinTreeItem>
+              <BinTreeItem ObjectID="4">
+                <TreeItemBase><Name>Zooms</Name></TreeItemBase>
+                <Items><Item ObjectRef="5"/></Items>
+              </BinTreeItem>
+              <TreeItem ObjectID="5">
+                <TreeItemBase><Name>Zoom Blur</Name><Data ObjectRef="6"/></TreeItemBase>
+              </TreeItem>
+              <FilterPresetItem ObjectID="6">
+                <FilterPresets>
+                  <FilterPreset ObjectRef="10"/>
+                  <FilterPreset ObjectRef="11"/>
+                  <FilterPreset ObjectRef="12"/>
+                  <FilterPreset ObjectRef="13"/>
+                </FilterPresets>
+              </FilterPresetItem>
+
+              <FilterPreset ObjectID="10">
+                <Type>1</Type>
+                <AnchorInPoint>254016000000</AnchorInPoint>
+                <AnchorOutPoint>381024000000</AnchorOutPoint>
+                <FilterMatchName>AE.ADBE Motion</FilterMatchName>
+                <Component ObjectRef="20"/>
+              </FilterPreset>
+              <FilterPreset ObjectID="11">
+                <Type>1</Type>
+                <AnchorInPoint>254016000000</AnchorInPoint>
+                <AnchorOutPoint>381024000000</AnchorOutPoint>
+                <FilterMatchName>AE.ADBE Opacity</FilterMatchName>
+                <Component ObjectRef="21"/>
+              </FilterPreset>
+              <FilterPreset ObjectID="12">
+                <Type>1</Type>
+                <AnchorInPoint>254016000000</AnchorInPoint>
+                <AnchorOutPoint>381024000000</AnchorOutPoint>
+                <FilterMatchName>AE.ADBE AECrop</FilterMatchName>
+                <Component ObjectRef="22"/>
+              </FilterPreset>
+              <FilterPreset ObjectID="13">
+                <Type>1</Type>
+                <AnchorInPoint>254016000000</AnchorInPoint>
+                <AnchorOutPoint>381024000000</AnchorOutPoint>
+                <FilterMatchName>AE.ADBE Gaussian Blur 2</FilterMatchName>
+                <Component ObjectRef="23"/>
+              </FilterPreset>
+
+              <VideoFilterComponent ObjectID="20">
+                <DisplayName>Motion</DisplayName><Bypass>false</Bypass>
+                <Params>
+                  <Param Index="0" ObjectRef="30"/>
+                  <Param Index="1" ObjectRef="31"/>
+                  <Param Index="2" ObjectRef="32"/>
+                  <Param Index="3" ObjectRef="33"/>
+                  <Param Index="4" ObjectRef="34"/>
+                  <Param Index="5" ObjectRef="35"/>
+                  <Param Index="6" ObjectRef="36"/>
+                </Params>
+              </VideoFilterComponent>
+              <VideoFilterComponent ObjectID="21">
+                <DisplayName>Opacity</DisplayName><Bypass>false</Bypass>
+                <Params>
+                  <Param Index="0" ObjectRef="40"/>
+                  <Param Index="1" ObjectRef="41"/>
+                </Params>
+              </VideoFilterComponent>
+              <VideoFilterComponent ObjectID="22">
+                <DisplayName>Crop</DisplayName><Bypass>false</Bypass>
+                <Params>
+                  <Param Index="0" ObjectRef="50"/>
+                  <Param Index="1" ObjectRef="51"/>
+                  <Param Index="2" ObjectRef="52"/>
+                  <Param Index="3" ObjectRef="53"/>
+                  <Param Index="4" ObjectRef="54"/>
+                  <Param Index="5" ObjectRef="55"/>
+                </Params>
+              </VideoFilterComponent>
+              <VideoFilterComponent ObjectID="23">
+                <DisplayName>Gaussian Blur</DisplayName><Bypass>false</Bypass>
+                <Params><Param Index="0" ObjectRef="60"/></Params>
+              </VideoFilterComponent>
+
+              <Param ObjectID="30"><ParameterID>1</ParameterID><Name>Position</Name>
+                <CurrentValue>0.5:0.5</CurrentValue><StartKeyframe>0,0.5:0.5,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="31"><ParameterID>2</ParameterID><Name>Scale</Name>
+                <CurrentValue>100</CurrentValue><StartKeyframe>0,100,0,0,0,0.333,0,0.333</StartKeyframe>
+                <Keyframes>254016000000,100,5,0,0,0.42,0,0.58;381024000000,115,5,0,0,0.42,0,0.58</Keyframes></Param>
+              <Param ObjectID="32"><ParameterID>3</ParameterID><Name>Scale Width</Name>
+                <CurrentValue>100</CurrentValue><StartKeyframe>0,100,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="33"><ParameterID>4</ParameterID><Name>Uniform Scale</Name>
+                <CurrentValue>true</CurrentValue><StartKeyframe>0,true,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="34"><ParameterID>5</ParameterID><Name>Rotation</Name>
+                <CurrentValue>-2</CurrentValue><StartKeyframe>0,-2,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="35"><ParameterID>6</ParameterID><Name>Anchor Point</Name>
+                <CurrentValue>0.5:0.5</CurrentValue><StartKeyframe>0,0.5:0.5,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="36"><ParameterID>7</ParameterID><Name>Anti-flicker Filter</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+
+              <Param ObjectID="40"><ParameterID>1</ParameterID><Name>Opacity</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe>
+                <Keyframes>254016000000,0,0,0,0,0.333,0,0.333;381024000000,100,0,0,0,0.333,0,0.333</Keyframes></Param>
+              <Param ObjectID="41"><ParameterID>2</ParameterID><Name>Blend Mode</Name>
+                <CurrentValue>18</CurrentValue><StartKeyframe>0,18,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+
+              <Param ObjectID="50"><ParameterID>1</ParameterID><Name>Left</Name>
+                <CurrentValue>10</CurrentValue><StartKeyframe>0,10,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="51"><ParameterID>2</ParameterID><Name>Top</Name>
+                <CurrentValue>5</CurrentValue><StartKeyframe>0,5,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="52"><ParameterID>3</ParameterID><Name>Right</Name>
+                <CurrentValue>10</CurrentValue><StartKeyframe>0,10,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="53"><ParameterID>4</ParameterID><Name>Bottom</Name>
+                <CurrentValue>5</CurrentValue><StartKeyframe>0,5,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="54"><ParameterID>5</ParameterID><Name>Zoom</Name>
+                <CurrentValue>false</CurrentValue><StartKeyframe>0,false,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="55"><ParameterID>6</ParameterID><Name>Edge Feather</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+
+              <Param ObjectID="60"><ParameterID>1</ParameterID><Name>Blurriness</Name>
+                <CurrentValue>20</CurrentValue><StartKeyframe>0,20,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+            </PremiereData>
+        """.trimIndent()
+    }
+}

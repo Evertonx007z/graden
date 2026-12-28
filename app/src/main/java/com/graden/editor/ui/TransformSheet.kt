@@ -2,8 +2,10 @@ package com.graden.editor.ui
 
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.AlertDialog
-import androidx.compose.foundation.layout.heightIn
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,15 +60,17 @@ import androidx.compose.ui.unit.sp
 import com.graden.editor.Clip
 import com.graden.editor.EditorViewModel
 import com.graden.editor.Tf
+import com.graden.editor.TransformPreset
 import kotlin.math.abs
 
 /**
- * Transform, on a page of its own like Trim: Move (a drag pad plus exact position, scale and rotation, with
- * keyframe add/remove and jumps), Pivot (the fixed anchor point the picture scales and turns about), Curve
- * (the stretch's timing, per property if picked) and Blur (Motion Blur from the keyframed movement). Move
- * goes through the same path as dragging on the preview, so on a clip with keyframes it sets the keyframe at
- * the playhead; the pivot is fixed for the whole clip and moving it compensates position so the picture stays
- * where it is. ✕ takes the visit back, Done keeps it as one undo step.
+ * Transform, on a page of its own like Trim: Move (a drag pad plus exact position, scale, rotation and
+ * opacity, with keyframe add/remove and jumps), Pivot (the fixed anchor point the picture scales and turns
+ * about), Crop, Curve (the stretch's timing, per property if picked) and Blur (Motion Blur from the keyframed
+ * movement). Presets opens a panel over the controls with the saved and imported library, including Premiere
+ * `.prfpset` import. Move goes through the same path as dragging on the preview, so on a clip with keyframes
+ * it sets the keyframe at the playhead; the pivot is fixed for the whole clip and moving it compensates
+ * position so the picture stays where it is. ✕ takes the visit back, Done keeps it as one undo step.
  */
 @Composable
 internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
@@ -76,88 +80,213 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     if (clip != null) last = clip
     val c = last ?: return
     var tab by remember(vm.transformClipId) { mutableIntStateOf(0) }
+    var presets by remember(vm.transformClipId) { mutableStateOf(false) }
     val tf = vm.shownTf(c)
     val inside = vm.playheadUs >= c.startUs && vm.playheadUs < c.endUs
     val locked = vm.locate(c.id)?.trackId in vm.lockedTracks
     val note = when {
         locked -> "Layer locked"
+        presets -> "Tap a preset to apply it to this clip"
         tab == 1 -> "Fixed for the whole clip · the picture stays put"
-        tab == 2 -> "Timing between keyframes, per property if picked"
-        tab == 3 -> "The shutter smears the keyframed movement"
+        tab == 2 -> "Cut the picture's edges, in percent"
+        tab == 3 -> "Timing between keyframes, per property if picked"
+        tab == 4 -> "The shutter smears the keyframed movement"
         !inside -> "Playhead is outside this clip"
         c.keys.isNotEmpty() -> "◆ Sets the keyframe at the playhead"
         else -> "Drag the pad, or set exact values"
     }
-    if (!(tab == 2 && vm.curveGraphOpen)) Row(
+    if (!(tab == 3 && vm.curveGraphOpen && !presets)) Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(note, color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
         val changed = when (tab) {
-            0 -> tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f
+            0 -> tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f || vm.shownOpacity(c) != 1f
             1 -> c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
-            3 -> c.motionBlur.tune > 0f
+            2 -> c.tf.cropped
+            4 -> c.motionBlur.tune > 0f
             else -> false
         }
-        var presets by remember { mutableStateOf(false) }
         Text(
-            "Presets", color = Palette.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            if (presets) "Close" else "Presets", color = Palette.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(end = 8.dp).clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
-                .clickable { presets = true }.padding(horizontal = 12.dp, vertical = 8.dp),
+                .clickable { presets = !presets }.padding(horizontal = 12.dp, vertical = 8.dp),
         )
-        if (presets) PresetDialog(vm) { presets = false }
-        if (changed && !locked) Text(
+        if (changed && !locked && !presets) Text(
             "Reset", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
                 .clickable {
                     when (tab) {
-                        0 -> vm.editTransform { it.copy(x = 0f, y = 0f, scale = 1f, rot = 0f) }
+                        0 -> {
+                            vm.editTransform { it.copy(x = 0f, y = 0f, scale = 1f, rot = 0f) }
+                            vm.setTransformOpacity(1f)
+                        }
                         1 -> vm.setPivot(0.5f, 0.5f)
+                        2 -> vm.setTransformCrop { it.copy(cropL = 0f, cropT = 0f, cropR = 0f, cropB = 0f) }
                         else -> vm.setMotionBlur(c.motionBlur.copy(tune = 0f))
                     }
                 }.padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
-    KSegmented(listOf("Move", "Pivot", "Curve", "Blur"), tab, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        tab = it
-        if (it == 2) vm.prepareTransformCurve()
-    }
-    when (tab) {
-        0 -> MoveTab(vm, c, tf, inside && !locked, locked, Modifier.weight(1f))
-        1 -> PivotTab(vm, c, !locked, Modifier.weight(1f))
-        2 -> CurveTab(vm, c, !locked)
-        else -> BlurTab(vm, c, !locked, Modifier.weight(1f))
+    if (presets) {
+        PresetPanel(vm, Modifier.weight(1f)) { presets = false }
+    } else {
+        KSegmented(listOf("Move", "Pivot", "Crop", "Curve", "Blur"), tab, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            tab = it
+            if (it == 3) vm.prepareTransformCurve()
+        }
+        when (tab) {
+            0 -> MoveTab(vm, c, tf, inside && !locked, locked, Modifier.weight(1f))
+            1 -> PivotTab(vm, c, !locked, Modifier.weight(1f))
+            2 -> CropTab(vm, c, !locked, Modifier.weight(1f))
+            3 -> CurveTab(vm, c, !locked)
+            else -> BlurTab(vm, c, !locked, Modifier.weight(1f))
+        }
     }
 }
 
-/** Saves the clip's Transform under a name, and puts a saved one on this clip. */
+/**
+ * The preset library over the Transform controls: search, save the current clip, import Premiere
+ * `.prfpset` files, and tap a preset to apply it. Imported presets keep their Premiere folder path,
+ * summary, anchor mode and a Partial marker for anything this build could not reproduce.
+ */
 @Composable
-private fun PresetDialog(vm: EditorViewModel, onClose: () -> Unit) {
+private fun PresetPanel(vm: EditorViewModel, modifier: Modifier, onClose: () -> Unit) {
+    var query by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Transform presets") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    name, { name = it }, label = { Text("Name (optional)") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.importTransformPresets(uris)
+    }
+    val shown = vm.transformPresets.filter { p ->
+        query.isBlank() || p.name.contains(query, true) || p.summary.contains(query, true) ||
+            p.ignored.any { it.contains(query, true) }
+    }
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Transform presets", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "Import .prfpset", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(CircleShape).background(Palette.Accent)
+                    .clickable { picker.launch(arrayOf("*/*")) }.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
+        OutlinedTextField(
+            query, { query = it }, label = { Text("Search presets") }, singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                name, { name = it }, label = { Text("Name (optional)") }, singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { vm.saveTransformPreset(name.trim()); name = "" }) {
+                Text("Save current", color = Palette.Accent)
+            }
+        }
+        vm.presetImportReport?.let { report ->
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp))
+                    .background(Kit.RaisedFill).border(1.dp, Kit.Rim, RoundedCornerShape(12.dp))
+                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(report, color = Palette.TextDim, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { vm.clearPresetImportReport() }) { Text("Dismiss", color = Palette.Accent) }
+            }
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            if (shown.isEmpty()) item {
+                Text(
+                    if (vm.transformPresets.isEmpty()) "No presets yet. Import a .prfpset or save the current clip."
+                    else "No preset matches the search.",
+                    color = Palette.TextDim, fontSize = 12.5.sp,
+                    modifier = Modifier.padding(vertical = 16.dp),
                 )
-                TextButton(onClick = { vm.saveTransformPreset(name.trim()); name = "" }) { Text("Save current", color = Palette.Accent) }
-                Column(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
-                    if (vm.transformPresets.isEmpty()) Text("No presets yet.", color = Palette.TextDim, fontSize = 12.sp)
-                    for (p in vm.transformPresets) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            p.name, color = Palette.Text, fontSize = 14.sp,
-                            modifier = Modifier.weight(1f).clickable { vm.applyTransformPreset(p); onClose() }.padding(vertical = 12.dp),
-                        )
-                        TextButton(onClick = { vm.deleteTransformPreset(p.name) }) { Text("Delete", color = Palette.TextDim) }
-                    }
+            }
+            itemsIndexed(shown, key = { i, p -> "$i-${p.name}" }) { _, p ->
+                PresetRow(vm, p) { vm.applyTransformPreset(p); onClose() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetRow(vm: EditorViewModel, p: TransformPreset, onApply: () -> Unit) {
+    val parts = p.name.split(" ▸ ")
+    val mode = when (p.anchorMode) {
+        TransformPreset.ANCHOR_IN -> "Anchor in"
+        TransformPreset.ANCHOR_OUT -> "Anchor out"
+        else -> if (p.durationUs > 0L) "Scale to clip" else "Saved"
+    }
+    val duration = if (p.durationUs > 0L) " · %.2fs".format(p.durationUs / 1_000_000.0) else ""
+    val summary = p.summary.ifBlank { if (p.imported) "Imported" else "Transform" }
+    Column {
+        Row(
+            Modifier.fillMaxWidth().clickable { onApply() }.padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(parts.last(), color = Palette.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                if (parts.size > 1) Text(
+                    parts.dropLast(1).joinToString(" ▸ "), color = Palette.TextDim, fontSize = 11.sp,
+                )
+                Text("$summary · $mode$duration", color = Palette.TextDim, fontSize = 11.5.sp)
+                if (p.ignored.isNotEmpty()) Text(
+                    "Ignored: ${p.ignored.take(3).joinToString(", ")}",
+                    color = Palette.TextDim, fontSize = 11.sp, lineHeight = 14.sp,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                if (p.ignored.isNotEmpty()) Text(
+                    "Partial", color = Palette.Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(CircleShape).border(1.dp, Palette.Accent, CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+                TextButton(onClick = { vm.deleteTransformPreset(p.name) }) {
+                    Text("Delete", color = Palette.TextDim, fontSize = 12.sp)
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Close", color = Palette.Accent) } },
-    )
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+    }
+}
+
+/** Crop values for the Transform clip; the visual Crop page is one tap away for the frame itself. */
+@Composable
+private fun CropTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Modifier) {
+    Column(
+        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("Crop", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Percent of the picture cut off each side. Imported Crop presets land here.",
+            color = Palette.TextDim, fontSize = 11.5.sp, lineHeight = 15.sp,
+        )
+        ValueSlider("Left", c.tf.cropL * 100f, 0f, 95f, "%.0f%%", enabled, 0f, 95f) { v ->
+            vm.setTransformCrop { it.copy(cropL = (v.coerceAtMost((0.98f - c.tf.cropR) * 100f) / 100f).coerceAtLeast(0f)) }
+        }
+        ValueSlider("Right", c.tf.cropR * 100f, 0f, 95f, "%.0f%%", enabled, 0f, 95f) { v ->
+            vm.setTransformCrop { it.copy(cropR = (v.coerceAtMost((0.98f - c.tf.cropL) * 100f) / 100f).coerceAtLeast(0f)) }
+        }
+        ValueSlider("Top", c.tf.cropT * 100f, 0f, 95f, "%.0f%%", enabled, 0f, 95f) { v ->
+            vm.setTransformCrop { it.copy(cropT = (v.coerceAtMost((0.98f - c.tf.cropB) * 100f) / 100f).coerceAtLeast(0f)) }
+        }
+        ValueSlider("Bottom", c.tf.cropB * 100f, 0f, 95f, "%.0f%%", enabled, 0f, 95f) { v ->
+            vm.setTransformCrop { it.copy(cropB = (v.coerceAtMost((0.98f - c.tf.cropT) * 100f) / 100f).coerceAtLeast(0f)) }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Open Crop page", color = Palette.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.alpha(if (enabled) 1f else 0.45f).clip(CircleShape).background(Kit.RaisedFill)
+                .border(1.dp, Kit.Rim, CircleShape)
+                .clickable(enabled = enabled) { vm.openCropFromTransform() }
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+        )
+    }
 }
 
 @Composable
@@ -188,6 +317,9 @@ private fun MoveTab(vm: EditorViewModel, c: Clip, tf: Tf, enabled: Boolean, lock
             }
             ValueSlider("Rotation", tf.rot, -180f, 180f, "%+.0f°", enabled, -720f, 720f) { v ->
                 vm.editTransform { it.copy(rot = v) }
+            }
+            ValueSlider("Opacity", vm.shownOpacity(c) * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v ->
+                vm.setTransformOpacity(v / 100f)
             }
             Text(
                 if (c.keys.isNotEmpty()) "Curve still shapes the stretch between keyframes." else "Add a keyframe, then Move writes the next one at the playhead.",
