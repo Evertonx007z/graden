@@ -86,6 +86,13 @@ data class Tf(
     val cropped: Boolean get() = cropL > 0f || cropT > 0f || cropR > 0f || cropB > 0f
 }
 
+/**
+ * One Premiere Mirror effect on an adjustment clip: reflect across the line through ([cx], [cy])
+ * (fractions of the canvas) whose outward normal points [angle] degrees (0 right, 90 down).
+ * Only the side the normal points to is folded back, as in Premiere.
+ */
+data class Mirror(val cx: Float, val cy: Float, val angle: Float)
+
 /** A trimmed range of an asset, sitting at [startUs] on its track. */
 data class Clip(
     val id: Long,
@@ -131,10 +138,19 @@ data class Clip(
     val link: Long = 0L,
     /** Shutter blur from the keyframed transform (AbsentMotion's Motion Blur); tune 0 is off. */
     val motionBlur: MotionBlur = MotionBlur(),
+    /**
+     * An adjustment layer ([assetId] is then [ADJUSTMENT_ASSET]): no file of its own; its transform,
+     * crop, opacity, Motion Blur and [mirrors] are applied to everything composited below it.
+     * Its source time is its timeline time ([inUs] 0, speed 1), so keyframes read as local times.
+     */
+    val adjustment: Boolean = false,
+    /** Premiere Mirror effects on an adjustment clip, in effect order; empty: none. */
+    val mirrors: List<Mirror> = emptyList(),
 ) {
     /** The beats it plays, as times on the timeline. */
     val beatTimes: List<Long> get() = if (beats.isEmpty()) beats else beats.filter { it in inUs until outUs }.map { startUs + localOfSrc(it) }
     val isCaption: Boolean get() = caption != null
+    val isAdjustment: Boolean get() = adjustment
     /** How long the clip lasts on the timeline. */
     val durationUs: Long get() = if (ramp.isEmpty()) ((outUs - inUs) / speed).toLong() else Ramp.table(ramp, outUs - inUs).last().toLong()
     /** How much of the source it uses. */
@@ -155,10 +171,17 @@ data class Clip(
  * One lane. Track id 0 is V0, the base video layer, which always exists. [name] ("V1", "A2"…) is
  * given when the lane is created and stays with it wherever it is moved. Clips never overlap.
  */
-/** A text layer ([captions]) is a visual lane of texts (captions and titles) only, drawn in its place among the others. */
-data class Track(val id: Int, val video: Boolean, val clips: List<Clip>, val name: String = if (id == 0) "V0" else "", val captions: Boolean = false) {
-    /** A lane of pictures (video, not captions). */
-    val pictures: Boolean get() = video && !captions
+/**
+ * A text layer ([captions]) is a visual lane of texts (captions and titles) only, drawn in its place among the others.
+ * An adjustment layer ([adjustment]) is a visual lane of adjustment clips only: each one transforms the
+ * composition below it, in its place in the stack.
+ */
+data class Track(
+    val id: Int, val video: Boolean, val clips: List<Clip>, val name: String = if (id == 0) "V0" else "",
+    val captions: Boolean = false, val adjustment: Boolean = false,
+) {
+    /** A lane of pictures (video, not captions, not adjustment). */
+    val pictures: Boolean get() = video && !captions && !adjustment
     val endUs: Long get() = clips.maxOfOrNull { it.endUs } ?: 0L
     fun clipAt(us: Long): Clip? = clips.firstOrNull { us >= it.startUs && us < it.endUs }
 
@@ -178,6 +201,28 @@ class Cue(val startUs: Long, val endUs: Long, val text: String, val kind: Int, v
 
 /** The asset id a caption clip carries: it has no file. */
 const val CAPTION_ASSET = -1
+
+/** The asset id an adjustment clip carries: it has no file. */
+const val ADJUSTMENT_ASSET = -2
+
+/**
+ * The project's frame grid, the same one export renders on (29.97 is 30000/1001): frame [n] starts
+ * at [us]. Adjustment layers are made and trimmed on this grid, so an 8-frame layer is exactly the
+ * 8 frames a Premiere tutorial means, at the project's own rate.
+ */
+class FrameGrid(fps: Float) {
+    private val ntsc = fps % 1f != 0f && kotlin.math.abs(fps * 1.001f - kotlin.math.round(fps * 1.001f)) < 0.01f
+    private val num: Long = if (ntsc) kotlin.math.round(fps * 1.001f) * 1000L else kotlin.math.round(fps * 1000f).toLong()
+    private val den: Long = if (ntsc) 1001L else 1000L
+    /** When frame [n] starts, in microseconds. */
+    fun us(n: Long): Long = n * 1_000_000L * den / num
+    /** The frame nearest [us]. */
+    fun frame(us: Long): Long = kotlin.math.round(us.toDouble() * num / (den * 1_000_000.0))
+    /** [us] pulled onto the nearest frame boundary. */
+    fun snap(us: Long): Long = us(frame(us))
+    /** How many frames [durationUs] spans, rounded. */
+    fun frames(durationUs: Long): Long = frame(durationUs)
+}
 
 /**
  * A text on the picture: a caption made from the sound, or a title, heading or any words added by hand. Captions and

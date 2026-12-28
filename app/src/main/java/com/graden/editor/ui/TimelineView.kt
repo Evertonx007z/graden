@@ -103,6 +103,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.graden.editor.EditorViewModel
+import com.graden.editor.EditorViewModel.Companion.NEW_ADJUSTMENT
 import com.graden.editor.EditorViewModel.Companion.NEW_AUDIO
 import com.graden.editor.EditorViewModel.Companion.NEW_VIDEO
 import com.graden.editor.EditorViewModel.Companion.V0
@@ -132,7 +133,7 @@ class Lane(val key: Int, val video: Boolean, val top: Float, val height: Float) 
  */
 fun layoutLanes(heightPx: Float, d: Density, tracks: List<Track>, ghost: Int, scale: Float = 1f, compact: Boolean = false): List<Lane> = with(d) {
     val rows = ArrayList<Pair<Int, Boolean>>()
-    if (ghost == NEW_VIDEO) rows += NEW_VIDEO to true
+    if (ghost == NEW_VIDEO || ghost == NEW_ADJUSTMENT) rows += ghost to true
     tracks.asReversed().forEach { rows += it.id to it.video }
     if (ghost == NEW_AUDIO) rows += NEW_AUDIO to false
     val gap = 1.dp.toPx()
@@ -361,7 +362,8 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
         val anims = lanes.map { lane ->
             key(lane.key) {
                 // A lane that replaces the ghost lane of the drop that created it is already open.
-                val open = lane.key == V0 || (lane.key > 0 && previousGhost[0] == (if (lane.video) NEW_VIDEO else NEW_AUDIO))
+                val open = lane.key == V0 || (lane.key > 0 && previousGhost[0] in
+                    if (lane.video) listOf(NEW_VIDEO, NEW_ADJUSTMENT) else listOf(NEW_AUDIO))
                 val top = remember { Animatable(lane.top) }
                 val height = remember { Animatable(if (open) lane.height else 0f) }
                 LaunchedEffect(lane.top) { top.animateTo(lane.top, spring(0.8f, 380f)) }
@@ -718,6 +720,12 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     val push = if (track.id == V0 && clip.startUs >= gapAt) gapPx
                     else if (track.id == pushLane.value && clip.id != moving && clip.id !in vm.multiSel && clip.startUs >= pushFrom.value) (pushUs / usPerPx).toFloat()
                     else 0f
+                    // An adjustment layer: a magenta bar with its length in frames.
+                    if (clip.isAdjustment) {
+                        if (clip.id == moving && !vm.isGlued(track.id)) continue
+                        drawAdjustmentBlock(g, vm.framesOf(clip), xOf(clip.startUs) + push, xOf(clip.endUs) - 2.5f * g.dp + push, top + 3 * g.dp, h - 6 * g.dp, clip.id == moving)
+                        continue
+                    }
                     // A text: its words on a coloured bar (caption, lyrics and music, or a text added by hand).
                     val cap = clip.caption
                     if (cap != null) {
@@ -1006,7 +1014,8 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     else centerX - w / 2
                     val bx1 = bx0 + w - 2.5f * g.dp
                     val cap = pc.caption
-                    if (cap != null) drawCaptionBlock(g, cap, bx0, bx1, by, bh, false)
+                    if (pc.isAdjustment) drawAdjustmentBlock(g, vm.framesOf(pc), bx0, bx1, by, bh, false)
+                    else if (cap != null) drawCaptionBlock(g, cap, bx0, bx1, by, bh, false)
                     else {
                         val pa = assets[pc.assetId]
                         val video = tracks.firstOrNull { it.id == picked.trackId }?.video ?: true
@@ -1023,7 +1032,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     drawRoundRect(Color.White, Offset(bx0, by), Size(bx1 - bx0, bh), CornerRadius(g.corner), style = Stroke(1.5f * g.dp))
                 } else {
                     // Sem destino (por exemplo, faixa travada): a etiqueta pequena de antes.
-                    val name = assets[pc.assetId]?.name ?: ""
+                    val name = if (pc.isAdjustment) "Adjustment · ${vm.framesOf(pc)}f" else assets[pc.assetId]?.name ?: ""
                     val shown = if (name.length > 18) name.take(17) + "…" else name
                     val tw = paints.name.measureText(shown)
                     val bw = tw + 20 * g.dp
@@ -1140,6 +1149,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
             ) {
                 val label = when (id) {
                     NEW_VIDEO -> vm.nextName(true)
+                    NEW_ADJUSTMENT -> vm.nextAdjustmentName()
                     NEW_AUDIO -> vm.nextName(false)
                     else -> vm.labelOf(id)
                 }
@@ -1156,7 +1166,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     Row(Modifier.weight(1f, fill = false).fillMaxWidth().height(19.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(label, color = ink, fontSize = 13.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace,
                             maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
-                        if (id >= 0) V0Mode(vm, id, la.lane.video)
+                        if (id >= 0 && vm.tracks.firstOrNull { it.id == id }?.adjustment != true) V0Mode(vm, id, la.lane.video)
                     }
                     if (id >= 0) LaneControls(vm, id, la.lane.video, sound, modifier = Modifier.weight(1f, fill = false).fillMaxWidth().height(19.dp))
                 } else Row(Modifier.fillMaxSize().padding(start = 8.dp, end = 1.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1235,7 +1245,8 @@ private fun LaneControls(vm: EditorViewModel, id: Int, visual: Boolean, sound: B
                 LaneSwitch(if (locked) Lucide.Lock else Lucide.LockOpen, if (locked) "Locked" else "Lock", locked) { vm.toggleLock(id) }
                 if (visual) LaneSwitch(if (hidden) Lucide.EyeOff else Lucide.Eye, if (hidden) "Hidden" else "Hide", hidden) { vm.toggleHidden(id) }
                 if (sound) LaneSwitch(if (muted) Lucide.VolumeX else Lucide.Volume, if (muted) "Muted" else "Mute", muted) { vm.toggleMute(id) }
-                LaneSwitch(null, if (vm.isGlued(id)) "Ripple" else "Free", vm.isGlued(id), glyph = { GlueIcon(vm.isGlued(id), it, Modifier.size(20.dp)) }) { vm.toggleGlue(id) }
+                if (vm.tracks.firstOrNull { it.id == id }?.adjustment != true)
+                    LaneSwitch(null, if (vm.isGlued(id)) "Ripple" else "Free", vm.isGlued(id), glyph = { GlueIcon(vm.isGlued(id), it, Modifier.size(20.dp)) }) { vm.toggleGlue(id) }
             }
         }
     }
@@ -1544,6 +1555,24 @@ private fun DrawScope.drawCaptionBlock(g: Geo, cap: com.graden.editor.Caption, x
         nc.save()
         nc.clipRect(x0 + 5 * g.dp, top, x1 - 4 * g.dp, top + h)
         nc.drawText((if (cap.kind == com.graden.editor.Caption.TEXT) "T  " else "") + cap.text.replace('\n', ' '), x0 + 6 * g.dp, top + h / 2 + ts * 0.35f, captionText)
+        nc.restore()
+    }
+}
+
+/** An adjustment clip: a magenta bar labelled with its length in project frames. */
+private fun DrawScope.drawAdjustmentBlock(g: Geo, frames: Long, x0: Float, x1: Float, top: Float, h: Float, lifted: Boolean) {
+    if (x1 - x0 < 1f) return
+    val base = Color(0xFF8E2A6B)
+    drawRoundRect(if (lifted) base.copy(alpha = 0.7f) else base, Offset(x0, top), Size(x1 - x0, h), CornerRadius(5 * g.dp))
+    drawRoundRect(Color.White.copy(alpha = 0.22f), Offset(x0, top), Size(x1 - x0, h), CornerRadius(5 * g.dp), style = Stroke(1 * g.dp))
+    if (x1 - x0 < 14 * g.dp) return
+    drawIntoCanvas { c ->
+        val nc = c.nativeCanvas
+        val ts = 11.5f * g.dp * (0.68f + 0.32f * ((h / g.dp - 12f) / 28f).coerceIn(0f, 1f))
+        captionText.textSize = ts
+        nc.save()
+        nc.clipRect(x0 + 5 * g.dp, top, x1 - 4 * g.dp, top + h)
+        nc.drawText("Adjustment · ${frames}f", x0 + 6 * g.dp, top + h / 2 + ts * 0.35f, captionText)
         nc.restore()
     }
 }

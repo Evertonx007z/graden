@@ -3,8 +3,11 @@ package com.graden.editor
 /** Cuts at the playhead that reach more than one clip. Plain list work: the view model commits the result. */
 object TimelineOps {
 
-    /** Whether a cut at [at] would leave two usable pieces of [c]. */
-    fun crosses(c: Clip, at: Long): Boolean = at - c.startUs >= MIN_CLIP_US && c.endUs - at >= MIN_CLIP_US
+    /** Whether a cut at [at] would leave two usable pieces of [c]. An adjustment clip can be a few frames long, so its pieces may be shorter. */
+    fun crosses(c: Clip, at: Long): Boolean {
+        val min = if (c.isAdjustment) 4_000L else MIN_CLIP_US
+        return at - c.startUs >= min && c.endUs - at >= min
+    }
 
     /** The timeline after the cut, and for each clip that was cut (by its id) the id of its right-hand piece. */
     class Split(val tracks: List<Track>, val rights: Map<Long, Long>)

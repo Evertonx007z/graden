@@ -93,6 +93,84 @@ class PrFpsetTest {
         assertEquals(listOf(0L, 4_000_000L), applied.keys.map { it.srcUs })
     }
 
+    @Test fun parsesMainPresetMirrorsAndSampling() {
+        val result = PrFpset.parse(MAIN_SAMPLE.toByteArray())
+        assertTrue(result.skipped.isEmpty())
+        val p = result.presets.single()
+        assertEquals("1. Main Preset", p.name)
+        assertEquals("Transform · Mirror ×4", p.summary)
+        assertTrue(p.ignored.isEmpty())
+        assertEquals(0.334f, p.tf.scale, 1e-4f)
+        assertTrue(p.hasMirror)
+        assertEquals(4, p.mirrors.size)
+        assertEquals(1f, p.mirrors[0].cx, 1e-4f)
+        assertEquals(0.6657407f, p.mirrors[0].cy, 1e-4f)
+        assertEquals(90f, p.mirrors[0].angle, 1e-4f)
+        assertEquals(-90f, p.mirrors[3].angle, 1e-4f)
+    }
+
+    @Test fun applyingPresetsKeepsAdjustmentLengthAndMirrors() {
+        val grid = FrameGrid(30f)
+        val start = grid.us(30)
+        val duration = grid.us(38) - start
+        val clip = Clip(
+            id = 7L, assetId = ADJUSTMENT_ASSET, inUs = 0L, outUs = duration,
+            startUs = start, adjustment = true,
+        )
+        val main = PrFpset.parse(MAIN_SAMPLE.toByteArray()).presets.single().applyTo(clip)
+        assertEquals(start, main.startUs)
+        assertEquals(duration, main.durationUs)
+        assertEquals(8L, grid.frames(main.durationUs))
+        assertEquals(4, main.mirrors.size)
+
+        // A transition preset without Mirror stretches to the layer the user made and
+        // leaves the Main Preset's mirrors in place.
+        val transition = TransformPreset(
+            name = "Shake",
+            tf = Tf(scale = 3f),
+            keys = listOf(Key(0L, scale = 3f), Key(266_667L, scale = 3f)),
+            blur = MotionBlur(),
+            opacity = 1f,
+            hasOpacity = true,
+            durationUs = 266_667L,
+            anchorMode = TransformPreset.ANCHOR_SCALE,
+            imported = true,
+        )
+        val applied = transition.applyTo(main)
+        assertEquals(start, applied.startUs)
+        assertEquals(duration, applied.durationUs)
+        assertEquals(listOf(0L, duration), applied.keys.map { it.srcUs })
+        assertEquals(3f, applied.keys.first().scale, 1e-4f)
+        assertEquals(main.mirrors, applied.mirrors)
+    }
+
+    @Test fun presetJsonRoundTripsMirrors() {
+        val preset = TransformPreset(
+            name = "Main",
+            tf = Tf(scale = 0.334f),
+            keys = emptyList(),
+            blur = MotionBlur(),
+            mirrors = listOf(Mirror(1f, 0.6657407f, 90f), Mirror(0.3333333f, 0.5f, 180f)),
+            hasMirror = true,
+            imported = true,
+        )
+        val back = TransformPreset.fromJson(preset.toJson())
+        assertTrue(back.hasMirror)
+        assertEquals(preset.mirrors, back.mirrors)
+    }
+
+    @Test fun frameGridKeepsExactFrameSpans() {
+        val grid = FrameGrid(30f)
+        assertEquals(266_666L, grid.us(8) - grid.us(0))
+        assertEquals(266_667L, grid.us(9) - grid.us(1))
+        assertEquals(8L, grid.frames(grid.us(9) - grid.us(1)))
+        assertEquals(grid.us(9), grid.snap(grid.us(9) + 1_000L))
+        val ntsc = FrameGrid(29.97f)
+        assertEquals(33_366L, ntsc.us(1))
+        assertEquals(266_933L, ntsc.us(8))
+        assertEquals(8L, ntsc.frames(ntsc.us(8)))
+    }
+
     private companion object {
         // One preset in a Zooms bin: Motion zoom 100→115 with bezier timing, Opacity 0→100,
         // static Crop, a Gaussian Blur this build must report as ignored, an Offset slide and
@@ -295,6 +373,128 @@ class PrFpsetTest {
               <Param ObjectID="90"><ParameterID>10</ParameterID><Name>Shutter Angle</Name>
                 <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe>
                 <Keyframes>254016000000,359,0,0,0,0.333,0,0.333;381024000000,0,0,0,0,0.333,0,0.333</Keyframes></Param>
+            </PremiereData>
+        """.trimIndent()
+
+        // The Finzar base layer: Transform at 33.4% (uniform, Sampling present) plus the
+        // four Mirror effects that fill the frame around the shrunken picture.
+        val MAIN_SAMPLE = """
+            <PremiereData>
+              <Tree ObjectID="1"><RootBin ObjectRef="2"/></Tree>
+              <BinTreeItem ObjectID="2">
+                <TreeItemBase><Name>Root</Name></TreeItemBase>
+                <Items><Item ObjectRef="3"/></Items>
+              </BinTreeItem>
+              <BinTreeItem ObjectID="3">
+                <TreeItemBase><Name>Presets</Name></TreeItemBase>
+                <Items><Item ObjectRef="4"/></Items>
+              </BinTreeItem>
+              <TreeItem ObjectID="4">
+                <TreeItemBase><Name>1. Main Preset</Name><Data ObjectRef="5"/></TreeItemBase>
+              </TreeItem>
+              <FilterPresetItem ObjectID="5">
+                <FilterPresets>
+                  <FilterPreset ObjectRef="10"/>
+                  <FilterPreset ObjectRef="11"/>
+                  <FilterPreset ObjectRef="12"/>
+                  <FilterPreset ObjectRef="13"/>
+                  <FilterPreset ObjectRef="14"/>
+                </FilterPresets>
+              </FilterPresetItem>
+
+              <FilterPreset ObjectID="10">
+                <Type>0</Type>
+                <AnchorInPoint>0</AnchorInPoint>
+                <AnchorOutPoint>33784128000</AnchorOutPoint>
+                <FilterMatchName>AE.ADBE Geometry2</FilterMatchName>
+                <Component ObjectRef="20"/>
+              </FilterPreset>
+              <FilterPreset ObjectID="11">
+                <Type>0</Type><AnchorInPoint>0</AnchorInPoint><AnchorOutPoint>33784128000</AnchorOutPoint>
+                <FilterMatchName>AE.ADBE Mirror</FilterMatchName><Component ObjectRef="21"/>
+              </FilterPreset>
+              <FilterPreset ObjectID="12">
+                <Type>0</Type><AnchorInPoint>0</AnchorInPoint><AnchorOutPoint>33784128000</AnchorOutPoint>
+                <FilterMatchName>AE.ADBE Mirror</FilterMatchName><Component ObjectRef="22"/>
+              </FilterPreset>
+              <FilterPreset ObjectID="13">
+                <Type>0</Type><AnchorInPoint>0</AnchorInPoint><AnchorOutPoint>33784128000</AnchorOutPoint>
+                <FilterMatchName>AE.ADBE Mirror</FilterMatchName><Component ObjectRef="23"/>
+              </FilterPreset>
+              <FilterPreset ObjectID="14">
+                <Type>0</Type><AnchorInPoint>0</AnchorInPoint><AnchorOutPoint>33784128000</AnchorOutPoint>
+                <FilterMatchName>AE.ADBE Mirror</FilterMatchName><Component ObjectRef="24"/>
+              </FilterPreset>
+
+              <VideoFilterComponent ObjectID="20">
+                <DisplayName>Transform</DisplayName><Bypass>false</Bypass>
+                <Params>
+                  <Param Index="0" ObjectRef="30"/><Param Index="1" ObjectRef="31"/>
+                  <Param Index="2" ObjectRef="32"/><Param Index="3" ObjectRef="33"/>
+                  <Param Index="4" ObjectRef="34"/><Param Index="5" ObjectRef="35"/>
+                  <Param Index="6" ObjectRef="36"/><Param Index="7" ObjectRef="37"/>
+                  <Param Index="8" ObjectRef="38"/><Param Index="9" ObjectRef="39"/>
+                  <Param Index="10" ObjectRef="40"/><Param Index="11" ObjectRef="41"/>
+                </Params>
+              </VideoFilterComponent>
+              <VideoFilterComponent ObjectID="21">
+                <DisplayName>Mirror</DisplayName><Bypass>false</Bypass>
+                <Params><Param Index="0" ObjectRef="50"/><Param Index="1" ObjectRef="51"/></Params>
+              </VideoFilterComponent>
+              <VideoFilterComponent ObjectID="22">
+                <DisplayName>Mirror</DisplayName><Bypass>false</Bypass>
+                <Params><Param Index="0" ObjectRef="52"/><Param Index="1" ObjectRef="53"/></Params>
+              </VideoFilterComponent>
+              <VideoFilterComponent ObjectID="23">
+                <DisplayName>Mirror</DisplayName><Bypass>false</Bypass>
+                <Params><Param Index="0" ObjectRef="54"/><Param Index="1" ObjectRef="55"/></Params>
+              </VideoFilterComponent>
+              <VideoFilterComponent ObjectID="24">
+                <DisplayName>Mirror</DisplayName><Bypass>false</Bypass>
+                <Params><Param Index="0" ObjectRef="56"/><Param Index="1" ObjectRef="57"/></Params>
+              </VideoFilterComponent>
+
+              <Param ObjectID="30"><ParameterID>1</ParameterID><Name>Anchor Point</Name>
+                <CurrentValue>0.5:0.5</CurrentValue><StartKeyframe>0,0.5:0.5,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="31"><ParameterID>2</ParameterID><Name>Position</Name>
+                <CurrentValue>0.5:0.5</CurrentValue><StartKeyframe>0,0.5:0.5,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="32"><ParameterID>11</ParameterID><Name></Name>
+                <CurrentValue>true</CurrentValue><StartKeyframe>0,true,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="33"><ParameterID>3</ParameterID><Name>Scale Height</Name>
+                <CurrentValue>33.4</CurrentValue><StartKeyframe>0,33.4,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="34"><ParameterID>4</ParameterID><Name>Scale Width</Name>
+                <CurrentValue>100</CurrentValue><StartKeyframe>0,100,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="35"><ParameterID>5</ParameterID><Name>Skew</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="36"><ParameterID>6</ParameterID><Name>Skew Axis</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="37"><ParameterID>7</ParameterID><Name>Rotation</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="38"><ParameterID>8</ParameterID><Name>Opacity</Name>
+                <CurrentValue>100</CurrentValue><StartKeyframe>0,100,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="39"><ParameterID>9</ParameterID><Name></Name>
+                <CurrentValue>false</CurrentValue><StartKeyframe>0,false,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="40"><ParameterID>10</ParameterID><Name>Shutter Angle</Name>
+                <CurrentValue>360</CurrentValue><StartKeyframe>0,360,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="41"><ParameterID>12</ParameterID><Name>Sampling</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+
+              <Param ObjectID="50"><ParameterID>1</ParameterID><Name>Reflection Center</Name>
+                <CurrentValue>1:0.6657407283782959</CurrentValue><StartKeyframe>0,1:0.6657407283782959,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="51"><ParameterID>2</ParameterID><Name>Reflection Angle</Name>
+                <CurrentValue>90</CurrentValue><StartKeyframe>0,90,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="52"><ParameterID>1</ParameterID><Name>Reflection Center</Name>
+                <CurrentValue>0.3333333432674408:0.5</CurrentValue><StartKeyframe>0,0.3333333432674408:0.5,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="53"><ParameterID>2</ParameterID><Name>Reflection Angle</Name>
+                <CurrentValue>180</CurrentValue><StartKeyframe>0,180,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="54"><ParameterID>1</ParameterID><Name>Reflection Center</Name>
+                <CurrentValue>0.66614586114883423:0.5</CurrentValue><StartKeyframe>0,0.66614586114883423:0.5,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="55"><ParameterID>2</ParameterID><Name>Reflection Angle</Name>
+                <CurrentValue>0</CurrentValue><StartKeyframe>0,0,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="56"><ParameterID>1</ParameterID><Name>Reflection Center</Name>
+                <CurrentValue>1:0.3342592716217041</CurrentValue><StartKeyframe>0,1:0.3342592716217041,0,0,0,0.333,0,0.333</StartKeyframe></Param>
+              <Param ObjectID="57"><ParameterID>2</ParameterID><Name>Reflection Angle</Name>
+                <CurrentValue>-90</CurrentValue><StartKeyframe>0,-90,0,0,0,0.333,0,0.333</StartKeyframe></Param>
             </PremiereData>
         """.trimIndent()
     }

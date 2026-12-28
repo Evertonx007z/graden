@@ -66,6 +66,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         /** Drop targets that create a track. */
         const val NEW_VIDEO = -1
         const val NEW_AUDIO = -2
+        const val NEW_ADJUSTMENT = -3
         /** The media box's folder views besides the folders themselves: every file, or the files in no folder. */
         const val FOLDER_ALL = "__all__"
         const val FOLDER_ROOT = "__root__"
@@ -508,6 +509,18 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val n = (among.filter { it.video == video }.mapNotNull { it.name.drop(1).toIntOrNull() }.maxOrNull() ?: 0) + 1
         return (if (video) "V" else "A") + n
     }
+
+    /** The name a new adjustment lane would get: ADJ1, ADJ2… */
+    fun nextAdjustmentName(among: List<Track> = tracks): String {
+        val n = (among.filter { it.adjustment }.mapNotNull { it.name.removePrefix("ADJ").toIntOrNull() }.maxOrNull() ?: 0) + 1
+        return "ADJ" + n
+    }
+
+    /** The project's frame grid: adjustment layers are made and trimmed on it. */
+    fun frameGrid(): FrameGrid = FrameGrid(fps)
+
+    /** How many project frames [c] lasts, rounded: an 8-frame adjustment layer reads 8. */
+    fun framesOf(c: Clip): Long = frameGrid().frames(c.durationUs).coerceAtLeast(1L)
 
     fun locate(clipId: Long): Located? {
         for (t in tracks) t.clips.firstOrNull { it.id == clipId }?.let { return Located(t.id, it, it.startUs) }
@@ -1758,7 +1771,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         lastDropLane = target
         lastDropSlot = slotId
         // Free: cai exatamente onde a linha do magnet está; o que estiver ali é sobrescrito, nada é empurrado.
-        val (start, push) = if (isGlued(target)) landing(others, snapped, durationUs) else Pair<Long, Pair<Long, Long>?>(snapped, null)
+        val adjustmentLane = tracks.firstOrNull { it.id == target }?.adjustment == true
+        val (start, push) = if (isGlued(target) && !adjustmentLane) landing(others, snapped, durationUs) else Pair<Long, Pair<Long, Long>?>(snapped, null)
         if (push != null && push.second > 0L && (lastPushFrom != push.first)) hapticTick++
         lastPushFrom = push?.first ?: -1L
         return DropTarget(target, start, durationUs, pushFromUs = push?.first ?: 0L, pushUs = push?.second ?: 0L)
@@ -1909,8 +1923,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         var i = list.indexOfFirst { it.id == trackId }
         if (i < 0) {
             // A new video layer goes on top of the existing ones; a new audio lane at the bottom of the stack.
-            i = if (video) list.indexOfLast { it.pictures } + 1 else 0
-            list.add(i, Track(nextTrackId++, video, emptyList(), nextName(video, list)))
+            // A new adjustment layer goes above the pictures and adjustments, below any text.
+            i = when {
+                clip.isAdjustment -> list.indexOfLast { it.pictures || it.adjustment } + 1
+                video -> list.indexOfLast { it.pictures } + 1
+                else -> 0
+            }
+            list.add(i, if (clip.isAdjustment) Track(nextTrackId++, true, emptyList(), nextAdjustmentName(list), adjustment = true)
+                else Track(nextTrackId++, video, emptyList(), nextName(video, list)))
         }
         val t = list[i]
         val others = t.clips.filter { it.id != clip.id }
@@ -1940,7 +1960,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             c.startUs < fromUs -> listOf(halves(c, fromUs - c.startUs).first)
             else -> listOf(halves(c, toUs - c.startUs).second.copy(id = c.id))
         }
-        kept.filter { it.durationUs >= MIN_CLIP_US }
+        kept.filter { it.durationUs >= MIN_CLIP_US || (it.isAdjustment && it.durationUs > 0L) }
     }
 
     /** Modo Free: [clip] vai exatamente em [startUs] na faixa [trackId] (criada se for NEW_VIDEO / NEW_AUDIO), sobrescrevendo o que estiver ali. */
@@ -1950,8 +1970,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val list = ts.toMutableList()
         var i = list.indexOfFirst { it.id == trackId }
         if (i < 0) {
-            i = if (video) list.indexOfLast { it.pictures } + 1 else 0
-            list.add(i, Track(nextTrackId++, video, emptyList(), nextName(video, list)))
+            i = when {
+                clip.isAdjustment -> list.indexOfLast { it.pictures || it.adjustment } + 1
+                video -> list.indexOfLast { it.pictures } + 1
+                else -> 0
+            }
+            list.add(i, if (clip.isAdjustment) Track(nextTrackId++, true, emptyList(), nextAdjustmentName(list), adjustment = true)
+                else Track(nextTrackId++, video, emptyList(), nextName(video, list)))
         }
         val t = list[i]
         list[i] = t.copy(clips = carve(t.clips.filter { it.id != clip.id }, at, placed.endUs) + placed)
@@ -2002,12 +2027,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         tracks.map { t -> if (t.clips.none { it.id == clipId }) t else t.copy(clips = t.clips.flatMap { if (it.id == clipId) f(it) else listOf(it) }) }
 
     /** What is selected, which decides which tools and pages make sense to offer. */
-    enum class Selection { NONE, VIDEO, SILENT_VIDEO, PICTURE, AUDIO, CAPTION }
+    enum class Selection { NONE, VIDEO, SILENT_VIDEO, PICTURE, AUDIO, CAPTION, ADJUSTMENT }
 
     val selection: Selection
         get() {
             val l = selectedClipId?.let(::locate) ?: return Selection.NONE
             if (l.clip.isCaption) return Selection.CAPTION
+            if (l.clip.isAdjustment) return Selection.ADJUSTMENT
             val a = assets[l.clip.assetId] ?: return Selection.NONE
             return when {
                 tracks.firstOrNull { it.id == l.trackId }?.video != true -> Selection.AUDIO
@@ -2022,7 +2048,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val sel = selectedClipId?.let(::locate)?.takeIf { playheadUs > it.startUs && playheadUs < it.clip.endUs }
         val target = sel ?: topVideoAt(playheadUs) ?: return null
         val local = playheadUs - target.clip.startUs
-        return target.takeIf { it.trackId !in lockedTracks && local >= MIN_CLIP_US && local <= it.clip.durationUs - MIN_CLIP_US }
+        val min = if (target.clip.isAdjustment) 4_000L else MIN_CLIP_US
+        return target.takeIf { it.trackId !in lockedTracks && local >= min && local <= it.clip.durationUs - min }
     }
 
     /** False when the playhead is in a gap, on a locked lane, or too close to a clip's edge to leave two usable pieces. */
@@ -2035,7 +2062,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // Ligados cortam juntos no playhead (quem o playhead não atravessa fica como está);
         // as metades da direita formam um grupo novo, as da esquerda mantêm o grupo.
         val group = linkedIds(c.id).mapNotNull(::locate)
-            .filter { it.trackId !in lockedTracks && playheadUs - it.clip.startUs >= MIN_CLIP_US && playheadUs - it.clip.startUs <= it.clip.durationUs - MIN_CLIP_US }
+            .filter { it.trackId !in lockedTracks && TimelineOps.crosses(it.clip, playheadUs) }
         if (group.size < 2) {
             val (left, right) = halves(c, local)
             commit(withClip(c.id) { listOf(left, right) })
@@ -2565,7 +2592,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 val copy = g.clip.copy(id = nextClipId++, transition = null, link = newLink)
                 copies += copy.id
                 if (g.clip.id == l.clip.id) mainCopy = copy.id
-                list.add(gi + 1, Track(nextTrackId++, src.video, listOf(copy), nextName(src.video, list), src.captions))
+                list.add(gi + 1, Track(nextTrackId++, src.video, listOf(copy),
+                    if (src.adjustment) nextAdjustmentName(list) else nextName(src.video, list), src.captions, src.adjustment))
             }
             commit(list)
             selectedClipId = mainCopy
@@ -2577,7 +2605,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // A transition belongs to the cut it sits on; the copy has no cut, so it starts plain.
         val copy = l.clip.copy(id = nextClipId++, transition = null, link = 0L)
         val list = tracks.toMutableList()
-        list.add(idx + 1, Track(nextTrackId++, src.video, listOf(copy), nextName(src.video, list), src.captions))
+        list.add(idx + 1, Track(nextTrackId++, src.video, listOf(copy),
+            if (src.adjustment) nextAdjustmentName(list) else nextName(src.video, list), src.captions, src.adjustment))
         commit(list)
         selectedClipId = copy.id
     }
@@ -2654,7 +2683,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // Which lane here each copied lane goes to; null: a new one.
         val taken = HashSet<Int>()
         val dest: Map<Int, Track?> = lanes.associate { s ->
-            fun fits(d: Track) = d.video == s.video && d.captions == s.captions && d.id !in taken
+            fun fits(d: Track) = d.video == s.video && d.captions == s.captions && d.adjustment == s.adjustment && d.id !in taken
             val d = tracks.firstOrNull { it.name == s.name && fits(it) }
             d?.let { taken += it.id }
             s.id to d
@@ -2716,9 +2745,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             if (lane == null) {
                 // Não há faixa igual aqui: vai para uma nova do mesmo tipo.
                 val list = ts.toMutableList()
-                val slot = if (src.video) list.indexOfLast { if (src.captions) it.video else it.pictures } + 1 else 0
-                val name = src.name.takeIf { n -> list.none { it.name == n } && n != "V0" } ?: nextName(src.video, list)
-                list.add(slot, Track(nextTrackId++, src.video, clips, name, src.captions))
+                val slot = if (src.video) list.indexOfLast { if (src.captions) it.video else if (src.adjustment) it.pictures || it.adjustment else it.pictures } + 1 else 0
+                val name = src.name.takeIf { n -> list.none { it.name == n } && n != "V0" }
+                    ?: if (src.adjustment) nextAdjustmentName(list) else nextName(src.video, list)
+                list.add(slot, Track(nextTrackId++, src.video, clips, name, src.captions, src.adjustment))
                 ts = list
             } else if (lane.id == V0 && v0Ripple) {
                 val index = lane.clips.count { it.startUs < at }
@@ -2739,7 +2769,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val pasted = fresh.values.flatten()
         if (pasted.size == 1) { selectedClipId = pasted[0].id; multiSel = emptySet() }
         else { selectedClipId = null; multiSel = pasted.map { it.id }.toSet() }
-        val missing = pasted.count { !it.isCaption && assets[it.assetId]?.offline == true }
+        val missing = pasted.count { !it.isCaption && !it.isAdjustment && assets[it.assetId]?.offline == true }
         if (missing > 0) tell("$missing pasted clip${if (missing == 1) "" else "s"} offline: import the media to relink")
     }
 
@@ -2869,7 +2899,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // Lane colada não tem espaços entre clips: o normalize fecha qualquer vão que uma edição abra
         // (delete, trim, mover para fora). A V0 cola desde o zero; as outras mantêm onde o primeiro clip está.
         return list.map { t ->
-            if (isGlued(t.id)) t.copy(clips = pack(t.clips, if (t.id == V0) 0L else t.clips.firstOrNull()?.startUs ?: 0L)) else t
+            // Adjustment lanes never pack: their clips keep their exact frame places.
+            if (isGlued(t.id) && !t.adjustment) t.copy(clips = pack(t.clips, if (t.id == V0) 0L else t.clips.firstOrNull()?.startUs ?: 0L)) else t
         }
     }
 
@@ -2886,9 +2917,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             layerActive.remove(it)
         }
         for (id in ids) if (id !in layers) {
+            val lane = tracks.first { it.id == id }
+            if (lane.adjustment) continue
             layerActive[id] = 0
-            val video = tracks.first { it.id == id }.video
-            layers[id] = LayerPlayer(getApplication(), audioOnly = !video, probeName = "T$id") { active -> layerActive[id] = active }
+            layers[id] = LayerPlayer(getApplication(), audioOnly = !lane.video, probeName = "T$id") { active -> layerActive[id] = active }
         }
         syncLayers(true)
         canUndo = undo.isNotEmpty() || visitUndo.isNotEmpty()
@@ -3834,7 +3866,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** A caption has no file: it trims as a still picture does, either edge out as far as its neighbours allow. */
     private val captionAsset = MediaAsset(CAPTION_ASSET, "", "Caption", 0L, 1920, 1080, 30f, false, false, "image/x-caption")
-    private fun assetOf(c: Clip): MediaAsset? = assets[c.assetId] ?: if (c.isCaption) captionAsset else null
+    private fun assetOf(c: Clip): MediaAsset? = assets[c.assetId] ?: when {
+        c.isCaption -> captionAsset
+        // An adjustment clip trims like a still of the canvas's own shape, with no source length.
+        c.isAdjustment -> MediaAsset(ADJUSTMENT_ASSET, "", "Adjustment", 0L, meta.width, meta.height, fps, false, false, "image/x-adjustment")
+        else -> null
+    }
 
     /**
      * Aplica aos companheiros ligados o mesmo deslocamento de bordas do clip aparado: cada um estende
@@ -3867,9 +3904,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 else -> rightDelta
             }
             var updated = c
+            val minUs = if (c.isAdjustment) frameGrid().us(1L) else MIN_CLIP_US
             if (effLeft != 0L) {
                 updated = if (a.isImage) {
-                    val newStart = (c.startUs + effLeft).coerceIn(floor, c.endUs - MIN_CLIP_US)
+                    val newStart = (c.startUs + effLeft).coerceIn(floor, c.endUs - minUs)
                     c.copy(startUs = newStart, outUs = c.inUs + (c.endUs - newStart))
                 } else {
                     val room = c.startUs - floor
@@ -3880,7 +3918,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             if (effRight != 0L) {
                 val u = updated
                 updated = if (a.isImage) {
-                    val newEnd = (u.endUs + effRight).coerceIn(u.startUs + MIN_CLIP_US, ceiling ?: Long.MAX_VALUE)
+                    val newEnd = (u.endUs + effRight).coerceIn(u.startUs + minUs, ceiling ?: Long.MAX_VALUE)
                     u.copy(outUs = u.inUs + (newEnd - u.startUs))
                 } else {
                     val maxOut = if (ceiling == null) a.durationUs else minOf(a.durationUs, u.outUs + ((ceiling - u.endUs) * u.speed).toLong())
@@ -3919,13 +3957,19 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // The magnet: the edge under the finger is pulled onto a nearby edge (another clip's, the playhead where it is
         // now, the start). The timeline never moves for a trim (except the edge auto-scroll), so these stay put while
         // the finger looks for them. A V0 end moves the clips after it along, so it snaps against the other lanes only.
-        val deltaUs = run {
+        val rawDeltaUs = run {
             val v0Right = l.trackId == V0 && !trimLeft && v0Ripple
             val moving = if (trimLeft) orig.startUs + fingerUs else orig.endUs + fingerUs
             val edge = nearEdge(moving, orig.id, exceptLane = if (v0Right) V0 else null, reachPx = pullPx)
             guide(edge)
             if (edge == null) fingerUs else edge - (if (trimLeft) orig.startUs else orig.endUs)
         }
+        // An adjustment clip's edges live on the project's frame grid: 8 frames stays 8 frames.
+        val deltaUs = if (orig.isAdjustment) {
+            val grid = frameGrid()
+            val edge = if (trimLeft) orig.startUs + rawDeltaUs else orig.endUs + rawDeltaUs
+            grid.snap(edge) - (if (trimLeft) orig.startUs else orig.endUs)
+        } else rawDeltaUs
         val sp = orig.speed
         // The finger moves in timeline time; the source moves at the clip's speed.
         val srcDelta = (deltaUs * sp).toLong()
@@ -3952,13 +3996,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val others = tracks.first { it.id == l.trackId }.clips.filter { it.id != orig.id }
         val updated = if (a.isImage) {
             // Rule 3: a picture has no source length, so either edge can be pulled out as far as its neighbours allow.
+            val minUs = if (orig.isAdjustment) frameGrid().us(1L) else MIN_CLIP_US
             if (trimLeft) {
                 val floor = others.filter { it.endUs <= orig.startUs }.maxOfOrNull { it.endUs } ?: 0L
-                val newStart = (orig.startUs + deltaUs).coerceIn(floor, orig.endUs - MIN_CLIP_US)
+                val newStart = (orig.startUs + deltaUs).coerceIn(floor, orig.endUs - minUs)
                 orig.copy(startUs = newStart, outUs = orig.inUs + (orig.endUs - newStart))
             } else {
                 val ceiling = others.filter { it.startUs >= orig.endUs }.minOfOrNull { it.startUs } ?: Long.MAX_VALUE
-                orig.copy(outUs = orig.inUs + ((orig.endUs + deltaUs).coerceIn(orig.startUs + MIN_CLIP_US, ceiling) - orig.startUs))
+                orig.copy(outUs = orig.inUs + ((orig.endUs + deltaUs).coerceIn(orig.startUs + minUs, ceiling) - orig.startUs))
             }
         } else if (trimLeft) {
             // Not past the start of the source, not past the start of the timeline, not into the clip before.
@@ -4379,7 +4424,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     // ---- keyframes and opacity ---------------------------------------
 
     /** The picture clip the motion tools act on: the selected one. */
-    fun motionClip(): Clip? = selectedClipId?.let(::locate)?.clip?.takeIf { !it.isCaption && assets[it.assetId]?.isAudio == false }
+    fun motionClip(): Clip? = selectedClipId?.let(::locate)?.clip?.takeIf {
+        it.isAdjustment || (!it.isCaption && assets[it.assetId]?.isAudio == false)
+    }
 
     private fun editMotion(live: Boolean = false, f: (Clip) -> Clip) {
         val c = motionClip() ?: return
@@ -4651,6 +4698,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** Keeps the Transform visit and opens the visual Crop page on the same clip. */
     fun openCropFromTransform() {
         val c = transformClip() ?: return
+        if (c.isAdjustment) return
         selectedClipId = c.id
         if (playheadUs < c.startUs || playheadUs >= c.endUs) seek(c.startUs)
         closeTransform(keep = true)
@@ -4660,6 +4708,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** The shader's Motion Blur uniforms for [c] at the playhead, or null when off or still. */
     fun motionBlurFor(c: Clip?): FloatArray? {
         if (c == null || !c.motionBlur.on) return null
+        if (c.isAdjustment) return c.motionBlurUniforms(
+            playheadUs - c.startUs, (1_000_000f / fps.coerceAtLeast(1f)).toLong(),
+            meta.aspect, meta.aspect, false, 1f,
+        )
         val a = assets[c.assetId] ?: return null
         val aspect = if (a.width > 0 && a.height > 0) a.width.toFloat() / a.height else 16f / 9f
         return c.motionBlurUniforms(
@@ -4786,7 +4838,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // Os keyframes mudaram: aponta a aba Curve para o trecho novo, com o playhead de volta no clip.
         curveKeySrc = null
         prepareTransformCurve()
-        tell(if (p.ignored.isEmpty()) "Preset applied" else "Preset applied · Partial: ${p.ignored.take(2).joinToString(", ")}")
+        val kept = if (c.isAdjustment) " · ${framesOf(c)}f kept" else ""
+        tell((if (p.ignored.isEmpty()) "Preset applied" else "Preset applied · Partial: ${p.ignored.take(2).joinToString(", ")}") + kept)
     }
 
     /** The clip the sheet works on, as it is now. */
@@ -4821,9 +4874,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val nx = px.coerceIn(0f, 1f)
         val ny = py.coerceIn(0f, 1f)
         editTransformClip { c ->
-            val a = assets[c.assetId] ?: return@editTransformClip c
+            val a = assetOf(c) ?: return@editTransformClip c
             val ca = meta.aspect.coerceAtLeast(0.1f)
-            val base = CanvasGeoMath.base(ca, 1f, a.width.toFloat() / a.height.coerceAtLeast(1), meta.scaling == "Fill")
+            val base = CanvasGeoMath.base(ca, 1f, a.width.toFloat() / a.height.coerceAtLeast(1), !c.isAdjustment && meta.scaling == "Fill")
             val dx = (nx - c.tf.pivotX) * base.first
             val dy = (ny - c.tf.pivotY) * base.second
             val k = centreScaleOf(c)
@@ -6120,6 +6173,55 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         openText(clip.id, 0)
     }
 
+    /**
+     * Adds an adjustment layer of exactly [frames] project frames at the playhead (snapped to the
+     * frame grid): on the top adjustment lane where it is free there, else on a new one above the
+     * pictures. It opens in Transform, ready for a preset; applying one keeps this length.
+     */
+    fun addAdjustment(frames: Int) {
+        val grid = frameGrid()
+        val startFrame = grid.frame(playheadUs).coerceAtLeast(0L)
+        val start = grid.us(startFrame)
+        val duration = grid.us(startFrame + frames.coerceAtLeast(1)) - start
+        val list = tracks.toMutableList()
+        val free = list.lastOrNull { t ->
+            t.adjustment && t.id !in lockedTracks && t.id !in hiddenTracks &&
+                t.clips.none { it.startUs < start + duration && it.endUs > start }
+        }
+        val clip = Clip(nextClipId++, ADJUSTMENT_ASSET, 0L, duration, start, adjustment = true)
+        if (free != null) list[list.indexOf(free)] = free.copy(clips = free.clips + clip)
+        else list.add(list.indexOfLast { it.pictures || it.adjustment } + 1,
+            Track(nextTrackId++, true, listOf(clip), nextAdjustmentName(list), adjustment = true))
+        commit(list)
+        mediaBoxOpen = false
+        selectedClipId = clip.id
+        seek(start)
+        openTransform()
+        tell("Adjustment layer · ${frames.coerceAtLeast(1)}f")
+    }
+
+    /**
+     * Sets the Transform clip's length to exactly [frames] project frames (adjustment layers only),
+     * keeping its start on the frame grid and stopping at the next clip on its lane. Part of the
+     * Transform visit, so ✕ takes it back. Keyframes already applied do not rescale: reapply the
+     * preset after changing the length, as in Premiere.
+     */
+    fun setAdjustmentFrames(frames: Int) {
+        val c = transformClip()?.takeIf { it.isAdjustment } ?: return
+        val l = locate(c.id) ?: return
+        if (l.trackId in lockedTracks) return
+        val grid = frameGrid()
+        val startFrame = grid.frame(c.startUs).coerceAtLeast(0L)
+        val start = grid.us(startFrame)
+        val want = grid.us(startFrame + frames.coerceAtLeast(1)) - start
+        val ceiling = tracks.first { it.id == l.trackId }.clips
+            .filter { it.id != c.id && it.startUs >= c.endUs }.minOfOrNull { it.startUs }
+        val duration = if (ceiling == null) want else want.coerceAtMost((ceiling - start).coerceAtLeast(grid.us(1L)))
+        if (start == c.startUs && duration == c.durationUs) return
+        canvasEditStart()
+        editTransformClip { it.copy(startUs = start, inUs = 0L, outUs = duration) }
+    }
+
     /** A text from the media box is dragged over lane [laneKey] (null: outside the timeline), its left edge at [timeUs]. */
     fun hoverText(laneKey: Int?, timeUs: Long) {
         if (laneKey == null) { clearDrop(); return }
@@ -6950,8 +7052,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             heldGrabFrac = ((fingerUs - (l.clip.startUs + deltaUs)).toFloat() / l.clip.durationUs).coerceIn(0f, 1f)
         val video = tracks.first { it.id == l.trackId }.video
         // A caption stays on caption layers: its own, or another one it is dragged over.
-        val target = if (l.clip.isCaption) tracks.firstOrNull { it.id == laneKey && it.captions && it.id !in lockedTracks }?.id ?: l.trackId
-            else if (laneKey == null) l.trackId else targetLane(video, laneKey, l.clip.id)
+        // An adjustment clip stays on adjustment layers, or opens a new one above the top.
+        val target = when {
+            l.clip.isCaption -> tracks.firstOrNull { it.id == laneKey && it.captions && it.id !in lockedTracks }?.id ?: l.trackId
+            l.clip.isAdjustment -> tracks.firstOrNull { it.id == laneKey && it.adjustment && it.id !in lockedTracks }?.id
+                ?: if (laneKey == NEW_VIDEO) NEW_ADJUSTMENT else l.trackId
+            laneKey == null -> l.trackId
+            else -> targetLane(video, laneKey, l.clip.id)
+        }
         // Centro sobre um corte da faixa: a linha branca acende no corte e soltar insere empurrando.
         val cut = if (target == V0 && v0Ripple) null
             else cutUnderCenter(target, shapeCenterUs(l.clip.startUs + deltaUs, l.clip.durationUs, video), setOf(l.clip.id))
@@ -6960,8 +7068,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             if (drop?.insertCut != true || drop?.startUs != cut) hapticTick++
             drop = DropTarget(target, cut, l.clip.durationUs, pushFromUs = cut, pushUs = l.clip.durationUs, insertCut = true)
         } else {
-            val want = l.clip.startUs + deltaUs
-            val dest = compactSnap(shapeCenterUs(want, l.clip.durationUs, video), l.clip.durationUs, video, setOf(l.clip.id),
+            // An adjustment clip lands on the frame grid, magnet or not.
+            val want = if (l.clip.isAdjustment) frameGrid().snap((l.clip.startUs + deltaUs).coerceAtLeast(0L))
+                else l.clip.startUs + deltaUs
+            val dest = if (l.clip.isAdjustment) want else compactSnap(shapeCenterUs(want, l.clip.durationUs, video), l.clip.durationUs, video, setOf(l.clip.id),
                 l.clip.beatTimes.map { it - l.clip.startUs })
             drop = when {
                 dest != null -> slot(target, dest, l.clip.durationUs, l.clip.id, preSnapped = dest)
@@ -6995,7 +7105,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             ts = insertV0(ts, c, d.index)
             if (l.trackId != V0) ts = ripple(ts, v0.take(d.index).sumOf { it.durationUs }, c.durationUs)
         } else {
-            ts = if (isGlued(d.trackId)) insert(pushed(ts, d, c.id), c, d.trackId, video, d.startUs)
+            ts = if (isGlued(d.trackId) && !c.isAdjustment) insert(pushed(ts, d, c.id), c, d.trackId, video, d.startUs)
                  else overwrite(ts, c, d.trackId, video, d.startUs)
             if (l.trackId == V0 && v0Ripple) ts = ripple(ts, c.endUs, -c.durationUs)
         }
@@ -7086,30 +7196,44 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             heldGrabFrac = ((fingerUs - (picked.startUs + deltaUs)).toFloat() / picked.clip.durationUs).coerceIn(0f, 1f)
         if (picked != null && laneKey != null) {
             val pickedTrack = tracks.first { it.id == picked.trackId }
-            val dest = if (picked.clip.isCaption) tracks.firstOrNull { it.id == laneKey && it.captions && it.id !in lockedTracks }?.id ?: picked.trackId
-                else targetLane(pickedTrack.video, laneKey, picked.clip.id)
-            val kindLanes = tracks.filter { it.video == pickedTrack.video && it.captions == pickedTrack.captions }
+            val dest = when {
+                picked.clip.isCaption -> tracks.firstOrNull { it.id == laneKey && it.captions && it.id !in lockedTracks }?.id ?: picked.trackId
+                picked.clip.isAdjustment -> tracks.firstOrNull { it.id == laneKey && it.adjustment && it.id !in lockedTracks }?.id
+                    ?: if (laneKey == NEW_VIDEO) NEW_ADJUSTMENT else picked.trackId
+                else -> targetLane(pickedTrack.video, laneKey, picked.clip.id)
+            }
+            val kindLanes = tracks.filter {
+                it.video == pickedTrack.video && it.captions == pickedTrack.captions && it.adjustment == pickedTrack.adjustment
+            }
             val pickedIdx = kindLanes.indexOfFirst { it.id == picked.trackId }
             val destIdx = when (dest) {
-                NEW_VIDEO -> -1
+                NEW_VIDEO, NEW_ADJUSTMENT -> -1
                 NEW_AUDIO -> kindLanes.size
                 else -> kindLanes.indexOfFirst { it.id == dest }
             }
             val steps = destIdx - pickedIdx
             groupTargetTracks = g.mapNotNull { l ->
                 val lt = tracks.first { it.id == l.trackId }
-                if (lt.video != pickedTrack.video || lt.captions != pickedTrack.captions) return@mapNotNull null
+                if (lt.video != pickedTrack.video || lt.captions != pickedTrack.captions || lt.adjustment != pickedTrack.adjustment) return@mapNotNull null
                 val idx = kindLanes.indexOfFirst { it.id == l.trackId } + steps
                 val d = when {
-                    idx < 0 -> NEW_VIDEO
-                    idx >= kindLanes.size -> if (pickedTrack.video) V0 else NEW_AUDIO
+                    idx < 0 -> if (pickedTrack.adjustment) NEW_ADJUSTMENT else NEW_VIDEO
+                    idx >= kindLanes.size -> when {
+                        pickedTrack.adjustment -> kindLanes.last().id
+                        pickedTrack.video -> V0
+                        else -> NEW_AUDIO
+                    }
                     else -> kindLanes[idx].id
                 }
                 l.clip.id to d
             }.toMap()
         }
         // V0 colada: o bloco entra em cortes e não há ímã; nos demais casos o ímã puxa pelas pontas dos clipes marcados.
-        val delta = if (v0Ripple && g.any { it.trackId == V0 }) { guide(null); deltaUs } else groupSnap(g, deltaUs)
+        val snapped = if (v0Ripple && g.any { it.trackId == V0 }) { guide(null); deltaUs } else groupSnap(g, deltaUs)
+        // A group carrying an adjustment clip lands it on the frame grid.
+        val delta = g.firstOrNull { it.clip.isAdjustment }?.let { adj ->
+            frameGrid().snap((adj.startUs + snapped).coerceAtLeast(0L)) - adj.startUs
+        } ?: snapped
         groupDelta = delta
         val p = groupPlan(delta)
         groupShiftUs = p.shiftUs
@@ -7129,7 +7253,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     groupInsertCutUs = cut
                     val onLane = g.filter { (groupTargetTracks[it.clip.id] ?: it.trackId) == destLane }
                     groupInsertPushUs = onLane.maxOf { it.clip.endUs } - onLane.minOf { it.startUs }
-                    groupShiftUs = cut - picked.startUs
+                    groupShiftUs = if (picked.clip.isAdjustment) frameGrid().snap(cut) - picked.startUs else cut - picked.startUs
                     groupDelta = groupShiftUs
                     guide(cut)
                 } else {
@@ -7139,7 +7263,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                         picked.clip.durationUs, pickedVideo, g.map { it.clip.id }.toSet(),
                         picked.clip.beatTimes.map { it - picked.clip.startUs })
                     if (dest != null) {
-                        groupShiftUs = dest - picked.startUs
+                        groupShiftUs = if (picked.clip.isAdjustment) frameGrid().snap(dest) - picked.startUs else dest - picked.startUs
                         groupDelta = groupShiftUs
                     }
                 }
@@ -7222,7 +7346,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             ts = when {
                 insertLane != null -> insert(ts, c, dest, video, to)
                 dest == V0 && v0Ripple && l.trackId != V0 -> insertV0(ts, c, ts.first { it.id == V0 }.clips.count { it.endUs <= to })
-                isGlued(dest) -> insert(pushed(ts, DropTarget(dest, to, c.durationUs, pushFromUs = to, pushUs = c.durationUs), null), c, dest, video, to)
+                isGlued(dest) && !c.isAdjustment -> insert(pushed(ts, DropTarget(dest, to, c.durationUs, pushFromUs = to, pushUs = c.durationUs), null), c, dest, video, to)
                 else -> overwrite(ts, c, dest, video, to)
             }
             if (dest0 < 0 && dest0 !in created) ts.firstOrNull { it.id !in beforeIds }?.let { created[dest0] = it.id }

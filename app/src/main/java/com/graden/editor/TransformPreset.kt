@@ -10,8 +10,9 @@ import kotlin.math.roundToLong
  *
  * Older graden presets only carried place, scale, turn, pivot, keyframes and Motion Blur, with
  * keyframe times kept as a share of the clip. Imported Premiere presets can also carry opacity and
- * crop, a real duration, and Premiere's keyframe anchoring: scale to the clip, anchor to its start,
- * or anchor to its end. The [hasTransform], [hasOpacity], [hasCrop] and [hasBlur] flags say which
+ * crop, Mirror effects, a real duration, and Premiere's keyframe anchoring: scale to the clip, anchor
+ * to its start, or anchor to its end. The [hasTransform], [hasOpacity], [hasCrop], [hasBlur] and
+ * [hasMirror] flags say which
  * parts applying the preset should touch, so a Crop-only or Opacity-only preset does not reset the
  * rest of the clip.
  */
@@ -26,6 +27,9 @@ data class TransformPreset(
     val hasOpacity: Boolean = false,
     val hasCrop: Boolean = false,
     val hasBlur: Boolean = true,
+    /** Premiere Mirror effects, in order; only touched when [hasMirror]. */
+    val mirrors: List<Mirror> = emptyList(),
+    val hasMirror: Boolean = false,
     /** Premiere preset duration in microseconds; 0 is an old graden preset stretched to the clip. */
     val durationUs: Long = 0L,
     val anchorMode: Int = ANCHOR_SCALE,
@@ -118,6 +122,7 @@ data class TransformPreset(
             keys = outKeys,
             opacity = outOpacity,
             motionBlur = if (hasBlur) blur else c.motionBlur,
+            mirrors = if (hasMirror) mirrors else c.mirrors,
         )
     }
 
@@ -155,6 +160,12 @@ data class TransformPreset(
         .apply {
             opacity?.let { put("op", it.toDouble()) }
             put("ht", hasTransform).put("ho", hasOpacity).put("hc", hasCrop).put("hb", hasBlur)
+            if (hasMirror) {
+                put("hm", true)
+                put("mir", JSONArray().apply {
+                    mirrors.forEach { m -> put(JSONArray().put(m.cx.toDouble()).put(m.cy.toDouble()).put(m.angle.toDouble())) }
+                })
+            }
             if (hasCrop) {
                 put("cl", tf.cropL.toDouble()).put("ct", tf.cropT.toDouble())
                     .put("cr", tf.cropR.toDouble()).put("cb", tf.cropB.toDouble())
@@ -191,7 +202,9 @@ data class TransformPreset(
                 hasOpacity = true,
                 hasCrop = true,
                 hasBlur = true,
-                summary = "Transform · Crop · Opacity",
+                mirrors = c.mirrors,
+                hasMirror = true,
+                summary = if (c.mirrors.isEmpty()) "Transform · Crop · Opacity" else "Transform · Crop · Opacity · Mirror",
             )
         }
 
@@ -213,6 +226,14 @@ data class TransformPreset(
                 hasOpacity = o.optBoolean("ho", false),
                 hasCrop = o.optBoolean("hc", false),
                 hasBlur = o.optBoolean("hb", true),
+                mirrors = o.optJSONArray("mir")?.let { a ->
+                    (0 until a.length()).mapNotNull { i ->
+                        a.optJSONArray(i)?.takeIf { it.length() >= 3 }?.let { m ->
+                            Mirror(m.optDouble(0).toFloat(), m.optDouble(1).toFloat(), m.optDouble(2).toFloat())
+                        }
+                    }
+                } ?: emptyList(),
+                hasMirror = o.optBoolean("hm", false),
                 durationUs = o.optLong("dur", 0L),
                 anchorMode = o.optInt("am", ANCHOR_SCALE),
                 summary = o.optString("sum", ""),

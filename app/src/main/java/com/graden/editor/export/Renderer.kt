@@ -644,14 +644,16 @@ class Compositor(private val context: Context, private val project: ExportProjec
         val t0 = System.nanoTime()
         val used = HashSet<Long>()
         val pics = ArrayList<Pair<Int?, List<Pic>>>()
-        // Bottom to top: each lane's pictures, or (a text lane) its text, in the order they are drawn.
-        val stack = ArrayList<Pair<Track, Pair<Int?, List<Pic>>?>>()
+        // Bottom to top: each lane's pictures, its text, or its adjustment clip, in drawing order.
+        class StackItem(val track: Track, val lp: Pair<Int?, List<Pic>>?, val adj: Clip?)
+        val stack = ArrayList<StackItem>()
         for (t in project.tracks) {
             if (!t.video || t.id in project.hidden) continue
-            if (t.captions) { stack += t to null; continue }
+            if (t.captions) { stack += StackItem(t, null, null); continue }
+            if (t.adjustment) { t.clipAt(us)?.let { stack += StackItem(t, null, it) }; continue }
             val lp = lanePictures(project, t, us)
             pics += lp
-            stack += t to lp
+            stack += StackItem(t, lp, null)
             for (p in lp.second) used += p.clip.id
         }
         // Every lane's decoder moves to its frame at once, each on its own thread; then the frames are taken on this one.
@@ -687,7 +689,8 @@ class Compositor(private val context: Context, private val project: ExportProjec
         lastStabilised = pics.any { (_, list) -> list.any { project.stabs.containsKey(it.clip.id) } }
         // Edges only need the 4× buffer (and its copy, about 11 ms a 4K frame on Adreno and Mali) when a picture is turned
         // by other than a quarter turn; upright pictures have straight pixel-aligned edges.
-        val smooth = pics.any { (_, list) -> list.any { p -> ((p.clip.tfAt(us - p.clip.startUs).rot + (p.look?.rot ?: 0f)) % 90f).let { abs(it) > 0.01f && abs(it) < 89.99f } } }
+        val smooth = pics.any { (_, list) -> list.any { p -> ((p.clip.tfAt(us - p.clip.startUs).rot + (p.look?.rot ?: 0f)) % 90f).let { abs(it) > 0.01f && abs(it) < 89.99f } } } ||
+            stack.any { item -> item.adj?.let { c -> (c.tfAt(us - c.startUs).rot % 90f).let { abs(it) > 0.01f && abs(it) < 89.99f } } == true }
         drawFbo = if (smooth) msaaFbo else resolveFbo
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, drawFbo)
         GLES20.glViewport(0, 0, outW, outH)
@@ -698,10 +701,16 @@ class Compositor(private val context: Context, private val project: ExportProjec
         GLES20.glScissor(canvas[0], outH - canvas[1] - canvas[3], canvas[2], canvas[3])
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-        for ((t, lp) in stack) {
-            if (lp == null) { drawTexts(t, us); continue }
-            lp.first?.let { fill(it) }
-            for (p in lp.second) if (p.clip.blend == com.graden.editor.Blend.NORMAL) drawPicture(p, us) else drawBlended(p, us, smooth)
+        for (item in stack) {
+            val lp = item.lp
+            when {
+                item.adj != null -> drawAdjustment(item.adj, us)
+                lp == null -> drawTexts(item.track, us)
+                else -> {
+                    lp.first?.let { fill(it) }
+                    for (p in lp.second) if (p.clip.blend == com.graden.editor.Blend.NORMAL) drawPicture(p, us) else drawBlended(p, us, smooth)
+                }
+            }
         }
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
         GLES20.glDisable(GLES20.GL_BLEND)
@@ -978,6 +987,74 @@ class Compositor(private val context: Context, private val project: ExportProjec
         GLES20.glUniform1i(GLES20.glGetUniformLocation(blendProg, "uMode"), p.clip.blend)
         drawQuad(blendProg)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
+    }
+
+    // ---- adjustment layers --------------------------------------------------------------------------------------
+    // An adjustment clip transforms everything composited below it: the frame so far is copied, then
+    // drawn back through the clip's transform, Mirror folds, crop, opacity and Motion Blur.
+    private var adjTex = 0
+    private var adjFbo = 0
+    private var adjProg = 0
+
+    private fun adjBuffers() {
+        if (adjFbo != 0) return
+        val colour = if (tenBit) GLES30.GL_RGBA16F else GLES30.GL_RGBA8
+        val ids = IntArray(1)
+        GLES20.glGenTextures(1, ids, 0); adjTex = ids[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, adjTex)
+        GLES30.glTexStorage2D(GLES20.GL_TEXTURE_2D, 1, colour, outW, outH)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES30.glGenFramebuffers(1, ids, 0); adjFbo = ids[0]
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, adjFbo)
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, adjTex, 0)
+        adjProg = link(COPY_VERTEX, ADJ_FRAGMENT)
+    }
+
+    private fun drawAdjustment(c: Clip, us: Long) {
+        val local = us - c.startUs
+        val tf = c.tfAt(local)
+        val opacity = c.opacityAt(local).coerceIn(0f, 1f)
+        if (opacity <= 0.001f || abs(tf.scale) < 1e-4f) return
+        adjBuffers()
+        val main = drawFbo
+        // Copy the composition so far (the blit resolves the multisampled buffer, as for blend).
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+        blit(main, adjFbo)
+        GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, main)
+        GLES20.glViewport(0, 0, outW, outH)
+        val wasBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glUseProgram(adjProg)
+        fun u(n: String) = GLES20.glGetUniformLocation(adjProg, n)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, adjTex)
+        GLES20.glUniform1i(u("uSrc"), 0)
+        GLES20.glUniform4f(u("uRect"), canvas[0].toFloat() / outW, canvas[1].toFloat() / outH,
+            canvas[2].toFloat() / outW, canvas[3].toFloat() / outH)
+        GLES20.glUniform1f(u("uAspect"), project.meta.aspect)
+        GLES20.glUniform4f(u("uTf"), tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
+        GLES20.glUniform2f(u("uPivot"), tf.pivotX, tf.pivotY)
+        GLES20.glUniform2f(u("uFlip"), if (tf.flipH) -1f else 1f, if (tf.flipV) -1f else 1f)
+        GLES20.glUniform4f(u("uCrop"), tf.cropL, tf.cropT, tf.cropR, tf.cropB)
+        GLES20.glUniform1f(u("uOpacity"), opacity)
+        val mb = c.motionBlurUniforms(local, (1_000_000f / project.meta.fps.coerceAtLeast(1f)).toLong(),
+            project.meta.aspect, project.meta.aspect, false, 1f)
+        GLES20.glUniform4fv(u("uMB"), 2, mb ?: FloatArray(8), 0)
+        val mirrors = c.mirrors.take(8)
+        val packed = FloatArray(32)
+        mirrors.forEachIndexed { i, m ->
+            val r = Math.toRadians(m.angle.toDouble())
+            packed[i * 4] = m.cx; packed[i * 4 + 1] = m.cy
+            packed[i * 4 + 2] = cos(r).toFloat(); packed[i * 4 + 3] = sin(r).toFloat()
+        }
+        GLES20.glUniform4fv(u("uMirrors"), 8, packed, 0)
+        GLES20.glUniform1i(u("uMirrorCount"), mirrors.size)
+        drawQuad(adjProg)
         if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
     }
 
@@ -1327,6 +1404,85 @@ void main() {
 """
         }
 
+
+        /**
+         * An adjustment clip over the composition below it. Canvas coordinates are 0..1, y down;
+         * the work is done in aspect-corrected space so rotation and Mirror angles are true.
+         * Forward order is Transform then Mirrors, so sampling folds the Mirrors back first
+         * (last effect first), then undoes the transform. Opacity and crop blend the effected
+         * picture with the composition as it was, as an adjustment layer does in Premiere.
+         */
+        const val ADJ_FRAGMENT = """
+#extension GL_OES_standard_derivatives : enable
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D uSrc;
+uniform vec4 uRect;
+uniform float uAspect;
+uniform vec4 uTf;
+uniform vec2 uPivot;
+uniform vec2 uFlip;
+uniform vec4 uCrop;
+uniform float uOpacity;
+uniform vec4 uMB[2];
+uniform vec4 uMirrors[8];
+uniform int uMirrorCount;
+
+vec3 sampleCanvas(vec2 uv) {
+    vec2 o = uRect.xy + uv * uRect.zw;
+    return texture2D(uSrc, vec2(o.x, 1.0 - o.y)).rgb;
+}
+float coverOf(vec2 uv) {
+    float aa = max(length(fwidth(uv)), 1e-5);
+    float d = min(min(uv.x - uCrop.x, 1.0 - uCrop.z - uv.x), min(uv.y - uCrop.y, 1.0 - uCrop.w - uv.y));
+    return clamp(d / aa + 0.5, 0.0, 1.0);
+}
+void main() {
+    vec4 orig = texture2D(uSrc, vUv);
+    vec2 outUv = vec2(vUv.x, 1.0 - vUv.y);
+    vec2 uv = (outUv - uRect.xy) / uRect.zw;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { gl_FragColor = orig; return; }
+    vec2 p = vec2(uv.x * uAspect, uv.y);
+    for (int i = 7; i >= 0; i--) {
+        if (i >= uMirrorCount) continue;
+        vec4 m = uMirrors[i];
+        vec2 c = vec2(m.x * uAspect, m.y);
+        float d = dot(p - c, m.zw);
+        if (d > 0.0) p -= 2.0 * d * m.zw;
+    }
+    vec2 q = p - vec2(uAspect * 0.5, 0.5) - vec2(uTf.x * uAspect, uTf.y);
+    float cr = cos(uTf.w);
+    float sr = sin(uTf.w);
+    vec2 r = vec2(cr * q.x + sr * q.y, -sr * q.x + cr * q.y);
+    vec2 s = vec2(uPivot.x * uAspect, uPivot.y) + r / (uTf.z * uFlip);
+    vec2 srcUv = vec2(s.x / uAspect, s.y);
+    vec3 acc = vec3(0.0);
+    float accCover = 0.0;
+    float n = 1.0;
+    if (uMB[1].w > 0.5) {
+        vec2 rel = srcUv - uMB[1].xy;
+        vec2 relA = rel * vec2(uAspect, 1.0);
+        vec2 dispA = uMB[0].xy * vec2(uAspect, 1.0) + relA * uMB[0].z + vec2(-relA.y, relA.x) * uMB[0].w;
+        vec2 disp = dispA / vec2(uAspect, 1.0);
+        n = clamp(uMB[1].z, 2.0, 16.0);
+        for (int i = 0; i < 16; i++) {
+            if (float(i) >= n) break;
+            float t = (float(i) + 0.5) / n - 0.5;
+            vec2 at = srcUv - disp * t;
+            float cov = coverOf(at);
+            acc += sampleCanvas(at) * cov;
+            accCover += cov;
+        }
+    } else {
+        float cov = coverOf(srcUv);
+        acc = sampleCanvas(srcUv) * cov;
+        accCover = cov;
+    }
+    vec3 effected = acc / max(accCover, 1e-5);
+    float mixAmt = uOpacity * accCover / n;
+    gl_FragColor = vec4(mix(orig.rgb, effected, mixAmt), 1.0);
+}
+"""
 
         const val COPY_VERTEX = """
 attribute vec2 aPos;

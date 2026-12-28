@@ -172,7 +172,7 @@ object PrFpset {
         }
     }
 
-    private enum class Kind { MOTION, TRANSFORM, OPACITY, CROP, OFFSET }
+    private enum class Kind { MOTION, TRANSFORM, OPACITY, CROP, OFFSET, MIRROR }
 
     private class TransformData(
         val position: Track<Pair<Double, Double>>,
@@ -321,6 +321,7 @@ object PrFpset {
             val transforms = ArrayList<TransformData>()
             val opacityTracks = ArrayList<Track<Double>>()
             val crops = ArrayList<CropData>()
+            val mirrors = ArrayList<Mirror>()
             val labels = ArrayList<String>()
             val ignored = LinkedHashSet<String>()
             var shutterTune: Double? = null
@@ -364,6 +365,7 @@ object PrFpset {
                     Kind.OPACITY -> "Opacity"
                     Kind.CROP -> "Crop"
                     Kind.OFFSET -> "Offset"
+                    Kind.MIRROR -> "Mirror"
                 }
                 when (kind) {
                     Kind.MOTION, Kind.TRANSFORM -> {
@@ -387,6 +389,11 @@ object PrFpset {
                         val (data, notes) = offsetData(raws, anchorIn)
                         ignored += notes
                         transforms += data
+                    }
+                    Kind.MIRROR -> {
+                        val (mirror, notes) = mirrorData(raws, anchorIn)
+                        ignored += notes
+                        mirrors += mirror
                     }
                 }
                 labels += label
@@ -476,9 +483,13 @@ object PrFpset {
                 hasOpacity = opacityTracks.isNotEmpty(),
                 hasCrop = crops.isNotEmpty(),
                 hasBlur = shutterTune != null,
+                mirrors = mirrors,
+                hasMirror = mirrors.isNotEmpty(),
                 durationUs = durationUs,
                 anchorMode = mode,
-                summary = labels.distinct().joinToString(" · "),
+                summary = labels.distinct().joinToString(" · ") { l ->
+                    if (l == "Mirror" && mirrors.size > 1) "Mirror ×${mirrors.size}" else l
+                },
                 ignored = ignored.toList(),
                 imported = true,
             )
@@ -559,6 +570,8 @@ object PrFpset {
                     setOf("usecompositionsshutterangle", "usarangulodoobturadordacomposicao", "shutteroverride"), 8))
                 val shutterAngleRaw = finder.find(Spec("shutterAngle", setOf(10),
                     setOf("shutterangle", "angulodoobturador"), 9))
+                // Sampling (nearest/bilinear) has no graden equivalent and changes nothing here.
+                finder.find(Spec("sampling", setOf(12), setOf("sampling", "amostragem"), 11))
                 if (shutterFlagRaw != null) {
                     val value = parseBool(shutterFlagRaw.staticText())
                     // Premiere stores "Use Composition's Shutter Angle": true means no override.
@@ -699,6 +712,27 @@ object PrFpset {
             ) to notes.toList()
         }
 
+        /**
+         * Premiere's Mirror: fold the picture across the line through Reflection Center whose
+         * outward normal is Reflection Angle. On an adjustment layer this is what fills the frame
+         * around a shrunken picture (the Finzar Main Preset's four mirrors).
+         */
+        private fun mirrorData(raws: List<RawParam>, anchorIn: Long): Pair<Mirror, List<String>> {
+            val notes = LinkedHashSet<String>()
+            val finder = Finder(raws)
+            val centerRaw = finder.find(Spec("center", setOf(1),
+                setOf("reflectioncenter", "reflectioncentre", "centrodereflexao"), 0))
+            val angleRaw = finder.find(Spec("angle", setOf(2),
+                setOf("reflectionangle", "angulodereflexao"), 1))
+            val center = pointTrack(centerRaw, 0.5 to 0.5, anchorIn)
+            val angle = floatTrack(angleRaw, 0.0, anchorIn) { it }
+            if (center.animated || angle.animated) notes += "Mirror animado"
+            for (raw in finder.unused()) if (raw.name.isNotBlank()) notes += "Mirror: ${raw.name.trim()}"
+            val c = center.keys.firstOrNull()?.value ?: center.staticValue
+            val a = angle.keys.firstOrNull()?.value ?: angle.staticValue
+            return Mirror(c.first.toFloat(), c.second.toFloat(), a.toFloat()) to notes.toList()
+        }
+
         // -------------------------------------------------------------- parameters
 
         private fun rawParams(component: Element): List<RawParam> {
@@ -793,6 +827,7 @@ object PrFpset {
                 "ae.adbe geometry2", "ae.adbe geometry" -> return Kind.TRANSFORM
                 "ae.adbe aecrop" -> return Kind.CROP
                 "ae.adbe offset" -> return Kind.OFFSET
+                "ae.adbe mirror" -> return Kind.MIRROR
             }
             if (match.contains("geometry")) return Kind.TRANSFORM
             if (match.endsWith("aecrop")) return Kind.CROP
@@ -802,6 +837,7 @@ object PrFpset {
                 "transform", "transformar" -> Kind.TRANSFORM
                 "crop", "cortar", "recortar" -> Kind.CROP
                 "offset", "deslocamento" -> Kind.OFFSET
+                "mirror", "espelho" -> Kind.MIRROR
                 else -> null
             }
         }

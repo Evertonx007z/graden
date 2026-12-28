@@ -86,7 +86,9 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     val locked = vm.locate(c.id)?.trackId in vm.lockedTracks
     val note = when {
         locked -> "Layer locked"
+        presets && c.isAdjustment -> "Adjustment layer · ${vm.framesOf(c)}f · applying keeps its length"
         presets -> "Tap a preset to apply it to this clip"
+        c.isAdjustment -> "Adjustment layer · transforms everything below it"
         tab == 1 -> "Fixed for the whole clip · the picture stays put"
         tab == 2 -> "Cut the picture's edges, in percent"
         tab == 3 -> "Timing between keyframes, per property if picked"
@@ -127,6 +129,31 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
                     }
                 }.padding(horizontal = 12.dp, vertical = 8.dp),
         )
+    }
+    if (c.isAdjustment && !presets) Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Length", color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        for (n in listOf(8, 16)) Text(
+            "${n}f", color = if (vm.framesOf(c) == n.toLong()) Color.White else Palette.Text,
+            fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clip(CircleShape)
+                .background(if (vm.framesOf(c) == n.toLong()) Palette.Accent else Kit.RaisedFill)
+                .border(1.dp, Kit.Rim, CircleShape)
+                .clickable(enabled = !locked) { vm.setAdjustmentFrames(n) }
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+        )
+        Text("−", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
+                .clickable(enabled = !locked) { vm.setAdjustmentFrames((vm.framesOf(c) - 1).toInt().coerceAtLeast(1)) }
+                .padding(horizontal = 12.dp, vertical = 5.dp))
+        Text("${vm.framesOf(c)}f", color = Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text("+", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
+                .clickable(enabled = !locked) { vm.setAdjustmentFrames((vm.framesOf(c) + 1).toInt()) }
+                .padding(horizontal = 12.dp, vertical = 5.dp))
     }
     if (presets) {
         PresetPanel(vm, Modifier.weight(1f)) { presets = false }
@@ -279,7 +306,7 @@ private fun CropTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Mo
             vm.setTransformCrop { it.copy(cropB = (v.coerceAtMost((0.98f - c.tf.cropT) * 100f) / 100f).coerceAtLeast(0f)) }
         }
         Spacer(Modifier.height(4.dp))
-        Text(
+        if (!c.isAdjustment) Text(
             "Open Crop page", color = Palette.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier.alpha(if (enabled) 1f else 0.45f).clip(CircleShape).background(Kit.RaisedFill)
                 .border(1.dp, Kit.Rim, CircleShape)

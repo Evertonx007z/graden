@@ -51,7 +51,7 @@ class ProjectStore(private val dir: File) {
         })
         root.put("folders", JSONArray().apply { for (f in folders) put(JSONObject().put("id", f.id).put("name", f.name)) })
         root.put("tracks", JSONArray().apply {
-            for (t in tracks) put(JSONObject().put("id", t.id).put("video", t.video).put("name", t.name).put("clips", clipsJson(t.clips)).apply { if (t.captions) put("cap", true) })
+            for (t in tracks) put(JSONObject().put("id", t.id).put("video", t.video).put("name", t.name).put("clips", clipsJson(t.clips)).apply { if (t.captions) put("cap", true); if (t.adjustment) put("adj", true) })
         })
         fun ids(set: Set<Int>) = JSONArray().apply { set.forEach { put(it) } }
         root.put(
@@ -95,6 +95,10 @@ class ProjectStore(private val dir: File) {
                     if (c.motionBlur != MotionBlur()) put("mb", JSONObject().put("t", c.motionBlur.tune.toDouble())
                         .put("p", c.motionBlur.position).put("s", c.motionBlur.scale).put("r", c.motionBlur.rotation))
                 }
+                .apply { if (c.adjustment) put("adj", true) }
+                .putOpt("mir", if (c.mirrors.isEmpty()) null else JSONArray().apply {
+                    c.mirrors.forEach { m -> put(JSONArray().put(m.cx.toDouble()).put(m.cy.toDouble()).put(m.angle.toDouble())) }
+                })
                 .putOpt("snd", if (c.snd.isDefault) null else JSONObject().put("v", c.snd.volume.toDouble()).put("m", c.snd.muted)
                     .put("n", c.snd.normalize).put("fi", c.snd.fadeInUs).put("fo", c.snd.fadeOutUs).put("p", c.snd.pan.toDouble())
                     .put("b", c.snd.bass.toDouble()).put("mi", c.snd.mid.toDouble()).put("t", c.snd.treble.toDouble()).put("pi", c.snd.pitch.toDouble())
@@ -131,6 +135,14 @@ class ProjectStore(private val dir: File) {
                 o.optJSONObject("mb")?.let { j ->
                     MotionBlur(j.optDouble("t", 0.0).toFloat().coerceIn(0f, 4f), j.optBoolean("p", true), j.optBoolean("s", true), j.optBoolean("r", true))
                 } ?: MotionBlur(),
+                o.optBoolean("adj"),
+                o.optJSONArray("mir")?.let { a ->
+                    (0 until a.length()).mapNotNull { i ->
+                        a.optJSONArray(i)?.takeIf { it.length() >= 3 }?.let { m ->
+                            Mirror(m.optDouble(0).toFloat(), m.optDouble(1).toFloat(), m.optDouble(2).toFloat())
+                        }
+                    }
+                } ?: emptyList(),
             )
         }
 
@@ -162,7 +174,7 @@ class ProjectStore(private val dir: File) {
     }.getOrNull()
 
     private fun tracksJson(tracks: List<Track>) = JSONArray().apply {
-        for (t in tracks) put(JSONObject().put("id", t.id).put("video", t.video).put("name", t.name).put("clips", clipsJson(t.clips)).apply { if (t.captions) put("cap", true) })
+        for (t in tracks) put(JSONObject().put("id", t.id).put("video", t.video).put("name", t.name).put("clips", clipsJson(t.clips)).apply { if (t.captions) put("cap", true); if (t.adjustment) put("adj", true) })
     }
 
     /** The undo and redo steps, kept beside the project so they survive closing the app. */
@@ -187,7 +199,7 @@ class ProjectStore(private val dir: File) {
             val a = root.optJSONArray(key) ?: return emptyList()
             return (0 until a.length()).map { i ->
                 val ta = a.getJSONArray(i)
-                (0 until ta.length()).map { ta.getJSONObject(it) }.map { o -> Track(o.getInt("id"), o.getBoolean("video"), readClips(o.getJSONArray("clips")), o.optString("name", ""), o.optBoolean("cap")) }
+                (0 until ta.length()).map { ta.getJSONObject(it) }.map { o -> Track(o.getInt("id"), o.getBoolean("video"), readClips(o.getJSONArray("clips")), o.optString("name", ""), o.optBoolean("cap"), o.optBoolean("adj")) }
             }
         }
         return steps("undo") to steps("redo")
@@ -218,10 +230,10 @@ class ProjectStore(private val dir: File) {
                     offline = o.optBoolean("offline"),
                 )
             }
-            fun clips(ca: JSONArray) = readClips(ca).filter { it.assetId in assets || it.isCaption }
+            fun clips(ca: JSONArray) = readClips(ca).filter { it.assetId in assets || it.isCaption || it.isAdjustment }
             val ta = root.optJSONArray("tracks") ?: JSONArray()
             val tracks = (0 until ta.length()).map { ta.getJSONObject(it) }
-                .map { o -> Track(o.getInt("id"), o.getBoolean("video"), clips(o.getJSONArray("clips")), o.optString("name", ""), o.optBoolean("cap")) }
+                .map { o -> Track(o.getInt("id"), o.getBoolean("video"), clips(o.getJSONArray("clips")), o.optString("name", ""), o.optBoolean("cap"), o.optBoolean("adj")) }
             // Older projects kept V1 as a gapless list: lay those clips end to end as track 0.
             val legacy = root.optJSONArray("clips")?.let(::clips) ?: emptyList()
             var at = 0L

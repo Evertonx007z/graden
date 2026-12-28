@@ -78,6 +78,7 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.getValue
@@ -1105,7 +1106,15 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
         // Text lanes in their place among the pictures. Those above the top picture's lane are drawn after its
         // full-quality frame (below), so they stay over it.
         val topLane by remember { derivedStateOf { vm.topClip?.let { c -> vm.tracks.indexOfFirst { t -> t.clips.any { it.id == c.id } } } ?: -1 } }
-        for ((i, t) in vm.tracks.withIndex()) {
+        // With an adjustment lane in the project the stack is emitted recursively, so everything
+        // below an adjustment clip sits inside its group (identity while no clip is active) and
+        // the players never move house as the playhead crosses the clip's edges.
+        val hasAdjustment = vm.tracks.any { it.adjustment }
+        val adjustmentActive by remember { derivedStateOf {
+            vm.tracks.any { t -> t.adjustment && t.id !in vm.hiddenTracks && t.clipAt(vm.playheadUs) != null }
+        } }
+        if (hasAdjustment) PreviewStack(vm, vm.tracks.size, topLane, adjustmentActive)
+        else for ((i, t) in vm.tracks.withIndex()) {
             if (t.pictures) key(t.id) { LaneLayers(vm, t) }
             else if (t.captions && i < topLane) key(t.id) { TextLayer(vm, t) }
         }
@@ -1119,7 +1128,9 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
         val topAspect = topAsset?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: (16f / 9f)
         AndroidView(
             modifier = Modifier.fillMaxSize().graphicsLayer {
-                val on = vm.stillVisible
+                // The still frame is the top picture unadjusted: while an adjustment clip is
+                // active it would draw over the adjusted composition, so it steps aside.
+                val on = vm.stillVisible && !adjustmentActive
                 alpha = if (on) 1f else 0.004f
                 if (!on) {
                     scaleX = HIDDEN_SCALE
@@ -1144,7 +1155,7 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
                     // The scrub frame stands in for the clip on top, so it sits where that clip has been placed.
                     val tf = vm.scrubTf
                     // And as see-through as its keyframes have it there.
-                    alpha = if (vm.showProxy) (vm.scrubClip?.let { c -> if (c.keys.isEmpty()) c.opacity else c.opacityAt(vm.playheadUs - c.startUs) } ?: 1f).coerceAtLeast(0.004f) else 0f
+                    alpha = if (vm.showProxy && !adjustmentActive) (vm.scrubClip?.let { c -> if (c.keys.isEmpty()) c.opacity else c.opacityAt(vm.playheadUs - c.startUs) } ?: 1f).coerceAtLeast(0.004f) else 0f
                     val sc = vm.scrubClip?.let(vm::centreScaleOf) ?: 1f
                     scaleX = sc * tf.scale * (if (tf.flipH) -1f else 1f)
                     scaleY = sc * tf.scale * (if (tf.flipV) -1f else 1f)
@@ -1175,7 +1186,8 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
             },
         )
         // Texts over the top picture, drawn as the export draws them (same size against the frame).
-        for ((i, t) in vm.tracks.withIndex()) if (t.captions && i > topLane) key(t.id) { TextLayer(vm, t) }
+        // While an adjustment clip is active they are already in the stack, in their place.
+        if (!adjustmentActive) for ((i, t) in vm.tracks.withIndex()) if (t.captions && i > topLane) key(t.id) { TextLayer(vm, t) }
         // The picture being graded feeds the scopes.
         val scopeKey by remember { derivedStateOf { vm.scopeKey() } }
         SideEffect { GradeGl.scopeTag = scopeKey }
@@ -1388,6 +1400,188 @@ private fun WipeLine(vm: EditorViewModel) {
  * One picture lane of the preview: its two players (on screen and parked), shaped by any transition, and its native
  * frame at rest. A composable of its own, so what changes on one lane (a cut, a transition) recomposes only that lane.
  */
+/**
+ * The preview stack, bottom to top, for a project with adjustment lanes: lanes below an
+ * adjustment lane are emitted inside its group, so the adjustment clip transforms the whole
+ * composition under it. Captions keep their stack place while an adjustment clip is active;
+ * otherwise those above the top picture are drawn after the still/scrub overlays, as usual.
+ */
+@Composable
+private fun PreviewStack(vm: EditorViewModel, endExclusive: Int, topLane: Int, adjustmentActive: Boolean) {
+    if (endExclusive <= 0) return
+    val index = endExclusive - 1
+    val t = vm.tracks.getOrNull(index) ?: return
+    if (t.adjustment) {
+        key(t.id) { AdjustmentGroup(vm, t) { PreviewStack(vm, index, topLane, adjustmentActive) } }
+    } else {
+        PreviewStack(vm, index, topLane, adjustmentActive)
+        if (t.pictures) key(t.id) { LaneLayers(vm, t) }
+        else if (t.captions && (adjustmentActive || index < topLane)) key(t.id) { TextLayer(vm, t) }
+    }
+}
+
+/**
+ * Everything below one adjustment lane, as one group. While an adjustment clip is active the
+ * group carries its transform: plainly, as a graphics layer, or — when the clip has Mirror
+ * effects or Motion Blur, which must sample the composition — through an AGSL shader over the
+ * group (Android 13+; below that the group still transforms, without Mirror/Motion Blur).
+ * Inactive, the group is the identity, so the players inside keep their surfaces.
+ */
+@Composable
+private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, content: @Composable () -> Unit) {
+    val activeId by remember(t.id) { derivedStateOf {
+        if (t.id in vm.hiddenTracks) null
+        else vm.tracks.firstOrNull { it.id == t.id }?.clipAt(vm.playheadUs)?.id
+    } }
+    val clip = activeId?.let { id -> t.clips.firstOrNull { it.id == id } }
+    val shaderWanted = clip != null && Build.VERSION.SDK_INT >= 33 &&
+        (clip.mirrors.isNotEmpty() || clip.motionBlur.on)
+    val shader = remember(clip?.id, shaderWanted) {
+        if (shaderWanted) runCatching { android.graphics.RuntimeShader(ADJUSTMENT_AGSL) }.getOrNull() else null
+    }
+    Box(
+        Modifier.fillMaxSize().graphicsLayer {
+            alpha = 1f
+            scaleX = 1f
+            scaleY = 1f
+            rotationZ = 0f
+            translationX = 0f
+            translationY = 0f
+            clip = false
+            shape = androidx.compose.ui.graphics.RectangleShape
+            renderEffect = null
+            // Read at draw time, like the lanes: the transform follows the playhead every frame
+            // without recomposing, and stops exactly at the clip's edges.
+            if (t.id in vm.hiddenTracks) return@graphicsLayer
+            val c = vm.tracks.firstOrNull { it.id == t.id }?.clipAt(vm.playheadUs) ?: return@graphicsLayer
+            val local = vm.playheadUs - c.startUs
+            val tf = c.tfAt(local)
+            val opacity = c.opacityAt(local).coerceIn(0f, 1f)
+            if (shader != null && c.id == clip?.id) {
+                val mb = vm.motionBlurFor(c) ?: FloatArray(8)
+                shader.setFloatUniform("uSize", size.width.toFloat(), size.height.toFloat())
+                shader.setFloatUniform("uAspect", vm.meta.aspect)
+                shader.setFloatUniform("uTf", tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
+                shader.setFloatUniform("uPivot", tf.pivotX, tf.pivotY)
+                shader.setFloatUniform("uFlip", if (tf.flipH) -1f else 1f, if (tf.flipV) -1f else 1f)
+                shader.setFloatUniform("uCrop", tf.cropL, tf.cropT, tf.cropR, tf.cropB)
+                shader.setFloatUniform("uOpacity", opacity)
+                shader.setFloatUniform("uMB0", mb[0], mb[1], mb[2], mb[3])
+                shader.setFloatUniform("uMB1", mb[4], mb[5], mb[6], mb[7])
+                for (i in 0 until 8) {
+                    val m = c.mirrors.getOrNull(i)
+                    if (m == null) shader.setFloatUniform("uMirror$i", 0f, 0f, 1f, 0f)
+                    else {
+                        val r = Math.toRadians(m.angle.toDouble())
+                        shader.setFloatUniform("uMirror$i", m.cx, m.cy, cos(r).toFloat(), sin(r).toFloat())
+                    }
+                }
+                shader.setIntUniform("uMirrorCount", c.mirrors.size.coerceAtMost(8))
+                renderEffect = android.graphics.RenderEffect
+                    .createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
+            } else {
+                // A trace of opacity stays, as with hidden players, so the decoders below keep
+                // taking frames while the adjustment has the composition faded out.
+                alpha = opacity.coerceAtLeast(0.004f)
+                scaleX = tf.scale * (if (tf.flipH) -1f else 1f)
+                scaleY = tf.scale * (if (tf.flipV) -1f else 1f)
+                rotationZ = tf.rot
+                val tr = pivotTranslation(tf, vm.meta.aspect, false, size.width.toFloat(), size.height.toFloat(), scaleX, scaleY, rotationZ)
+                translationX = tr.x
+                translationY = tr.y
+                if (tf.cropped) {
+                    clip = true
+                    shape = CropShape(vm.meta.aspect, false, tf)
+                }
+            }
+        },
+    ) { content() }
+}
+
+/**
+ * An adjustment clip over the composition below it, in AGSL: the same inverse mapping the
+ * export shader uses (Mirror folds last-effect-first, then undo the transform), with crop,
+ * opacity and Motion Blur taps blended against the composition as it was.
+ */
+private const val ADJUSTMENT_AGSL = """
+uniform shader content;
+uniform float2 uSize;
+uniform float uAspect;
+uniform float4 uTf;
+uniform float2 uPivot;
+uniform float2 uFlip;
+uniform float4 uCrop;
+uniform float uOpacity;
+uniform float4 uMB0;
+uniform float4 uMB1;
+uniform float4 uMirror0;
+uniform float4 uMirror1;
+uniform float4 uMirror2;
+uniform float4 uMirror3;
+uniform float4 uMirror4;
+uniform float4 uMirror5;
+uniform float4 uMirror6;
+uniform float4 uMirror7;
+uniform int uMirrorCount;
+
+float2 fold(float2 p, float4 m) {
+    float2 c = float2(m.x * uAspect, m.y);
+    float d = dot(p - c, m.zw);
+    return d > 0.0 ? p - 2.0 * d * m.zw : p;
+}
+float coverOf(float2 uv) {
+    float aa = max(length(float2(1.0 / uSize.x, 1.0 / uSize.y)), 0.00001);
+    float d = min(min(uv.x - uCrop.x, 1.0 - uCrop.z - uv.x), min(uv.y - uCrop.y, 1.0 - uCrop.w - uv.y));
+    return clamp(d / aa + 0.5, 0.0, 1.0);
+}
+half4 sampleCanvas(float2 uv) {
+    return content.eval(uv * uSize);
+}
+half4 main(float2 coord) {
+    half4 orig = content.eval(coord);
+    float2 uv = coord / uSize;
+    float2 p = float2(uv.x * uAspect, uv.y);
+    if (uMirrorCount > 7) p = fold(p, uMirror7);
+    if (uMirrorCount > 6) p = fold(p, uMirror6);
+    if (uMirrorCount > 5) p = fold(p, uMirror5);
+    if (uMirrorCount > 4) p = fold(p, uMirror4);
+    if (uMirrorCount > 3) p = fold(p, uMirror3);
+    if (uMirrorCount > 2) p = fold(p, uMirror2);
+    if (uMirrorCount > 1) p = fold(p, uMirror1);
+    if (uMirrorCount > 0) p = fold(p, uMirror0);
+    float2 q = p - float2(uAspect * 0.5, 0.5) - float2(uTf.x * uAspect, uTf.y);
+    float cr = cos(uTf.w);
+    float sr = sin(uTf.w);
+    float2 r = float2(cr * q.x + sr * q.y, -sr * q.x + cr * q.y);
+    float2 s = float2(uPivot.x * uAspect, uPivot.y) + r / (uTf.z * uFlip);
+    float2 srcUv = float2(s.x / uAspect, s.y);
+    half4 acc = half4(0.0);
+    float accCover = 0.0;
+    float n = 1.0;
+    if (uMB1.w > 0.5) {
+        float2 rel = srcUv - uMB1.xy;
+        float2 relA = rel * float2(uAspect, 1.0);
+        float2 dispA = uMB0.xy * float2(uAspect, 1.0) + relA * uMB0.z + float2(-relA.y, relA.x) * uMB0.w;
+        float2 disp = dispA / float2(uAspect, 1.0);
+        n = clamp(uMB1.z, 2.0, 16.0);
+        for (int i = 0; i < 16; i++) {
+            if (float(i) >= n) break;
+            float tt = (float(i) + 0.5) / n - 0.5;
+            float2 at = srcUv - disp * tt;
+            float cov = coverOf(at);
+            acc += sampleCanvas(at) * cov;
+            accCover += cov;
+        }
+    } else {
+        float cov = coverOf(srcUv);
+        acc = sampleCanvas(srcUv) * cov;
+        accCover = cov;
+    }
+    half4 effected = accCover > 0.00001 ? acc / accCover : half4(0.0);
+    return mix(orig, effected, uOpacity * accCover / n);
+}
+"""
+
 @OptIn(UnstableApi::class)
 /** The captions showing at the playhead, over the canvas. */
 /** Lane [t]'s text at the playhead, with its animation, drawn as the export draws it. */
@@ -2238,6 +2432,21 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     val video = kind == Selection.VIDEO || kind == Selection.SILENT_VIDEO
     val picture = video || kind == Selection.PICTURE
     val sound = kind == Selection.AUDIO || kind == Selection.VIDEO
+    if (kind == Selection.ADJUSTMENT) {
+        // An adjustment layer: Transform (with presets), split, delete, duplicate and copy.
+        // Its length in frames is set in Transform; its edges trim on the timeline.
+        Tool(Lucide.Move, "Transform", width = 64.dp, tinted = true) { vm.openTransform() }
+        val canSplit by remember { derivedStateOf { vm.canSplit } }
+        Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
+        CutTools(vm, canSplit)
+        Tool(Lucide.Trash, "Delete", color = Palette.Danger) { vm.deleteSelected() }
+        Tool(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
+        Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
+        Tool(Lucide.Scissors, "Cut clip", width = 60.dp) { vm.cutSelected() }
+        if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
+        if (vm.selectedLinked) Tool(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
+        return
+    }
     if (kind == Selection.CAPTION) {
         // A text (caption or title): its words, font, look and animation; split, delete and copy; its length by
         // its handles on the timeline, its place on the picture by dragging it there.
@@ -2340,8 +2549,8 @@ private fun Tool(icon: ImageVector, label: String, enabled: Boolean = true, tint
  */
 @Composable
 private fun BottomNav(kind: Selection, onEdit: () -> Unit, soon: (String) -> Unit) {
-    val hasPicture = kind != Selection.AUDIO
-    val hasSound = kind != Selection.PICTURE && kind != Selection.SILENT_VIDEO
+    val hasPicture = kind != Selection.AUDIO && kind != Selection.ADJUSTMENT
+    val hasSound = kind != Selection.PICTURE && kind != Selection.SILENT_VIDEO && kind != Selection.ADJUSTMENT
     Column(Modifier.fillMaxWidth().background(Color(0xFF111217))) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
         Row(Modifier.fillMaxWidth()) {
