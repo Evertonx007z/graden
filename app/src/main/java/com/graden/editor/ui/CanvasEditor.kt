@@ -51,6 +51,7 @@ import com.graden.editor.CanvasGeoMath
 import com.graden.editor.Clip
 import com.graden.editor.EditorViewModel
 import com.graden.editor.Tf
+import com.graden.editor.tfAt
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
