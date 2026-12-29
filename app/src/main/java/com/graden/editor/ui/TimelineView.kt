@@ -327,6 +327,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                             marqueeA.value = marqueeA.value - Offset(us / 1e6f * vm.pxPerSec, 0f)
                             marqueeRefresh[0]?.invoke()
                         }
+                        Mode.KEY -> vm.keyMoveDrag(travel[0] + scrolled[0])
                         else -> vm.trimDrag(travel[0] + scrolled[0])
                     }
                 }
@@ -530,7 +531,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                         val ev = awaitPointerEvent()
                         val pressed = ev.changes.count { it.pressed }
                         if (pressed == 0) break
-                        if (pressed >= 2 && mode != Mode.TRIM && mode != Mode.MOVE && mode != Mode.REORDER && mode != Mode.MARQUEE) {
+                        if (pressed >= 2 && mode != Mode.TRIM && mode != Mode.MOVE && mode != Mode.REORDER && mode != Mode.MARQUEE && mode != Mode.KEY) {
                             if (mode == Mode.NONE) vm.scrubStart()
                             mode = Mode.ZOOM
                             zoomed = true
@@ -553,7 +554,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                             total += dx
                             totalY += dy
                             val travelUs = ((ch.position.x - down.position.x) / vm.pxPerSec * 1e6f).toLong()
-                            if (mode == Mode.TRIM || mode == Mode.MOVE || mode == Mode.MARQUEE) {
+                            if (mode == Mode.TRIM || mode == Mode.MOVE || mode == Mode.MARQUEE || mode == Mode.KEY) {
                                 travel[0] = travelUs
                                 dragMode[0] = mode
                                 val speed = if (canAutoScroll) edgeScrollSpeed(ch.position.x, g.headerW, size.width.toFloat(), 64 * g.dp, g.dp) else 0f
