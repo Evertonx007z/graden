@@ -507,7 +507,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                                     val now = android.os.SystemClock.uptimeMillis()
                                     if (now - timeTap[0] < 350L) { timeTap[0] = 0L; vm.toggleMarker(); haptics.performHapticFeedback(HapticFeedbackType.LongPress) } else timeTap[0] = now
                                 }
-                                else if (junction != null) vm.openFx(junction, if (vm.locate(junction)?.clip?.isAdjustment == true) EditorViewModel.FxSlot.IN else EditorViewModel.FxSlot.TRANSITION)
+                                else if (junction != null) vm.openFx(junction, EditorViewModel.FxSlot.TRANSITION)
                                 // A tap on an empty part of a lane is a tap on nothing (it deselects); on a header it does nothing.
                                 else if (!overHeader) { if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit) }
                                 return@awaitEachGesture
@@ -611,7 +611,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                                     val now = android.os.SystemClock.uptimeMillis()
                                     if (now - timeTap[0] < 350L) { timeTap[0] = 0L; vm.toggleMarker(); haptics.performHapticFeedback(HapticFeedbackType.LongPress) } else timeTap[0] = now
                                 }
-                            else if (junction != null) vm.openFx(junction, if (vm.locate(junction)?.clip?.isAdjustment == true) EditorViewModel.FxSlot.IN else EditorViewModel.FxSlot.TRANSITION) else if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit)
+                            else if (junction != null) vm.openFx(junction, EditorViewModel.FxSlot.TRANSITION) else if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit)
                         Mode.MARQUEE -> {
                             vm.marqueeEnd()
                             marqueeRefresh[0] = null

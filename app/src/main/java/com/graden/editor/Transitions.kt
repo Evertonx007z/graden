@@ -257,3 +257,25 @@ fun Tf.withLook(look: Look?): Tf = if (look == null) this else copy(
     cropL = maxOf(cropL, look.left), cropT = maxOf(cropT, look.top),
     cropR = maxOf(cropR, 1f - look.right), cropB = maxOf(cropB, 1f - look.bottom),
 )
+
+/**
+ * The two looks of a junction transition between adjustment clips at [us], or null outside it.
+ * Only alpha and mask carry over: moving the whole composition twice would show it duplicated,
+ * so a slide between adjustment layers crossfades the effect instead.
+ */
+fun Track.adjustmentTransitionAt(us: Long): Triple<Clip, Clip, Pair<Look, Look>>? {
+    for (c in clips) {
+        if (!c.isAdjustment) continue
+        val tr = c.transition ?: continue
+        val prev = clips.firstOrNull { it.endUs == c.startUs && it.isAdjustment } ?: continue
+        val start = c.startUs - tr.durationUs / 2
+        if (us < start || us >= start + tr.durationUs) continue
+        val def = Transitions.byId[tr.type] ?: continue
+        val prog = (us - start).toFloat() / tr.durationUs
+        fun masked(l: Look) = Look().also {
+            it.alpha = l.alpha; it.left = l.left; it.top = l.top; it.right = l.right; it.bottom = l.bottom
+        }
+        return Triple(prev, c, masked(Look().also { def.out(it, prog) }) to masked(Look().also { def.into(it, prog) }))
+    }
+    return null
+}

@@ -119,6 +119,7 @@ import com.graden.editor.opacityAt
 import com.graden.editor.tfAt
 import com.graden.editor.lookAt
 import com.graden.editor.withLook
+import com.graden.editor.adjustmentTransitionAt
 import com.graden.editor.EditorViewModel.Selection
 import com.graden.editor.timecode
 import kotlin.math.min
@@ -1509,11 +1510,61 @@ private fun PreviewStack(vm: EditorViewModel, endExclusive: Int, topLane: Int, a
  * layer, without Mirror/Motion Blur and revealing black where the effect uncovers the frame.
  * Inactive, the group is the identity, so the players inside keep their surfaces.
  */
+
+/** One adjustment clip as a render effect over the composition below it. */
+@androidx.annotation.RequiresApi(33)
+private fun adjEffect(
+    shader: android.graphics.RuntimeShader, efxPreview: EfxPreview?, vm: EditorViewModel,
+    c: com.graden.editor.Clip, look: com.graden.editor.Look?, w: Float, h: Float,
+): android.graphics.RenderEffect {
+    val local = (vm.playheadUs - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
+    val tf = c.tfAt(local).withLook(look)
+    val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
+    val taps = vm.shutterTapsFor(c)
+    shader.setFloatUniform("uSize", w, h)
+    shader.setFloatUniform("uAspect", vm.meta.aspect)
+    shader.setFloatUniform("uTf", tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
+    shader.setFloatUniform("uPivot", tf.pivotX, tf.pivotY)
+    shader.setFloatUniform("uSkew", com.graden.editor.skewFactor(tf.skew), Math.toRadians(tf.skewAxis.toDouble()).toFloat())
+    shader.setFloatUniform("uFlip", if (tf.flipH) -1f else 1f, if (tf.flipV) -1f else 1f)
+    shader.setFloatUniform("uCrop", tf.cropL, tf.cropT, tf.cropR, tf.cropB)
+    shader.setFloatUniform("uOpacity", opacity)
+    shader.setIntUniform("uTapCount", (taps?.size ?: 0) / 6)
+    for (i in 0 until 16) {
+        if (taps != null && i * 6 + 5 < taps.size) {
+            shader.setFloatUniform("uTap$i", taps[i * 6], taps[i * 6 + 1], taps[i * 6 + 2], taps[i * 6 + 3])
+            shader.setFloatUniform("uTapSkew$i", taps[i * 6 + 4], taps[i * 6 + 5])
+        } else {
+            shader.setFloatUniform("uTap$i", tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
+            shader.setFloatUniform("uTapSkew$i", com.graden.editor.skewFactor(tf.skew), Math.toRadians(tf.skewAxis.toDouble()).toFloat())
+        }
+    }
+    val ms = c.mirrors.sortedBy { it.imageSpace }.take(8)
+    for (i in 0 until 8) {
+        val m = ms.getOrNull(i)
+        if (m == null) shader.setFloatUniform("uMirror$i", 0f, 0f, 1f, 0f)
+        else {
+            val r = Math.toRadians(m.angle.toDouble())
+            shader.setFloatUniform("uMirror$i", m.cx, m.cy, cos(r).toFloat(), sin(r).toFloat())
+        }
+    }
+    shader.setIntUniform("uMirrorCount", ms.size)
+    shader.setIntUniform("uMirrorOut", ms.count { !it.imageSpace })
+    var effect = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
+    if (efxPreview != null && c.efx.active) {
+        effect = efxPreview.apply(effect, c.efx, opacity, w, h)
+    }
+    return effect
+}
+
 @Composable
 private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, content: @Composable () -> Unit) {
     val activeId by remember(t.id) { derivedStateOf {
         if (t.id in vm.hiddenTracks) null
-        else vm.tracks.firstOrNull { it.id == t.id }?.clipAt(vm.playheadUs)?.takeIf { it.isAdjustment }?.id
+        else vm.tracks.firstOrNull { it.id == t.id }?.let { tr ->
+            tr.adjustmentTransitionAt(vm.playheadUs)?.second?.id
+                ?: tr.clipAt(vm.playheadUs)?.takeIf { it.isAdjustment }?.id
+        }
     } }
     val adjClip = activeId?.let { id -> t.clips.firstOrNull { it.id == id } }
     val shaderWanted = adjClip != null && Build.VERSION.SDK_INT >= 33
@@ -1521,6 +1572,13 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
         if (shaderWanted) runCatching { android.graphics.RuntimeShader(ADJUSTMENT_AGSL) }.getOrNull() else null
     }
     val efxPreview = remember(adjClip?.id, shaderWanted) {
+        if (shaderWanted && Build.VERSION.SDK_INT >= 33) runCatching { EfxPreview() }.getOrNull() else null
+    }
+    // A second pair for the other side of a junction transition between adjustment clips.
+    val shader2 = remember(adjClip?.id, shaderWanted) {
+        if (shaderWanted) runCatching { android.graphics.RuntimeShader(ADJUSTMENT_AGSL) }.getOrNull() else null
+    }
+    val efxPreview2 = remember(adjClip?.id, shaderWanted) {
         if (shaderWanted && Build.VERSION.SDK_INT >= 33) runCatching { EfxPreview() }.getOrNull() else null
     }
     Box(
@@ -1537,27 +1595,21 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
             // Read at draw time, like the lanes: the transform follows the playhead every frame
             // without recomposing, and stops exactly at the clip's edges.
             if (t.id in vm.hiddenTracks) return@graphicsLayer
-            val c = vm.tracks.firstOrNull { it.id == t.id }?.clipAt(vm.playheadUs)?.takeIf { it.isAdjustment } ?: return@graphicsLayer
-            val local = vm.playheadUs - c.startUs
-            val look = c.lookAt(local)
+            val track = vm.tracks.firstOrNull { it.id == t.id } ?: return@graphicsLayer
+            val adjTrans = track.adjustmentTransitionAt(vm.playheadUs)
+            val c = adjTrans?.second ?: track.clipAt(vm.playheadUs)?.takeIf { it.isAdjustment } ?: return@graphicsLayer
+            val local = (vm.playheadUs - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
+            val look = adjTrans?.third?.second ?: c.lookAt(local)
             val tf = c.tfAt(local).withLook(look)
             val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
             if (shader != null && c.id == adjClip?.id) {
-                val taps = vm.shutterTapsFor(c)
-                shader.setFloatUniform("uSize", size.width.toFloat(), size.height.toFloat())
-                shader.setFloatUniform("uAspect", vm.meta.aspect)
-                shader.setFloatUniform("uTf", tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
-                shader.setFloatUniform("uPivot", tf.pivotX, tf.pivotY)
-                shader.setFloatUniform("uSkew", com.graden.editor.skewFactor(tf.skew), Math.toRadians(tf.skewAxis.toDouble()).toFloat())
-                shader.setFloatUniform("uFlip", if (tf.flipH) -1f else 1f, if (tf.flipV) -1f else 1f)
-                shader.setFloatUniform("uCrop", tf.cropL, tf.cropT, tf.cropR, tf.cropB)
-                shader.setFloatUniform("uOpacity", opacity)
-                shader.setIntUniform("uTapCount", (taps?.size ?: 0) / 6)
-                for (i in 0 until 16) {
-                    if (taps != null && i * 6 + 5 < taps.size) {
-                        shader.setFloatUniform("uTap$i", taps[i * 6], taps[i * 6 + 1], taps[i * 6 + 2], taps[i * 6 + 3])
-                        shader.setFloatUniform("uTapSkew$i", taps[i * 6 + 4], taps[i * 6 + 5])
-                    } else {
+                var effect = adjEffect(shader, efxPreview, vm, c, look, size.width.toFloat(), size.height.toFloat())
+                if (adjTrans != null && shader2 != null) {
+                    val first = adjEffect(shader2, efxPreview2, vm, adjTrans.first, adjTrans.third.first, size.width.toFloat(), size.height.toFloat())
+                    effect = android.graphics.RenderEffect.createChainEffect(effect, first)
+                }
+                renderEffect = effect.asComposeRenderEffect()
+            } else {
                         shader.setFloatUniform("uTap$i", tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
                         shader.setFloatUniform("uTapSkew$i", com.graden.editor.skewFactor(tf.skew), Math.toRadians(tf.skewAxis.toDouble()).toFloat())
                     }

@@ -37,6 +37,7 @@ import com.graden.editor.opacityAt
 import com.graden.editor.tfAt
 import com.graden.editor.lookAt
 import com.graden.editor.withLook
+import com.graden.editor.adjustmentTransitionAt
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -649,7 +650,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
         val used = HashSet<Long>()
         val pics = ArrayList<Pair<Int?, List<Pic>>>()
         // Bottom to top: each lane's pictures, its text, or its adjustment clip, in drawing order.
-        class StackItem(val track: Track, val lp: Pair<Int?, List<Pic>>?, val adj: Clip?)
+        class StackItem(val track: Track, val lp: Pair<Int?, List<Pic>>?, val adj: Clip?, val adjLook: Look? = null)
         val stack = ArrayList<StackItem>()
         for (t in project.tracks) {
             if (!t.video || t.id in project.hidden) continue
@@ -660,7 +661,11 @@ class Compositor(private val context: Context, private val project: ExportProjec
             stack += StackItem(t, lp, null)
             for (p in lp.second) used += p.clip.id
             stack += StackItem(t, null, null)
-            t.clipAt(us)?.takeIf { it.isAdjustment }?.let { stack += StackItem(t, null, it) }
+            val adjTrans = t.adjustmentTransitionAt(us)
+            if (adjTrans != null) {
+                stack += StackItem(t, null, adjTrans.first, adjTrans.third.first)
+                stack += StackItem(t, null, adjTrans.second, adjTrans.third.second)
+            } else t.clipAt(us)?.takeIf { it.isAdjustment }?.let { stack += StackItem(t, null, it) }
         }
         // Every lane's decoder moves to its frame at once, each on its own thread; then the frames are taken on this one.
         val jobs = ArrayList<java.util.concurrent.Future<*>>()
@@ -710,7 +715,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
         for (item in stack) {
             val lp = item.lp
             when {
-                item.adj != null -> drawAdjustment(item.adj, us)
+                item.adj != null -> drawAdjustment(item.adj, us, item.adjLook)
                 lp == null -> drawTexts(item.track, us)
                 else -> {
                     lp.first?.let { fill(it) }
@@ -1025,9 +1030,9 @@ class Compositor(private val context: Context, private val project: ExportProjec
         adjProg = link(COPY_VERTEX, ADJ_FRAGMENT)
     }
 
-    private fun drawAdjustment(c: Clip, us: Long) {
-        val local = us - c.startUs
-        val look = c.lookAt(local)
+    private fun drawAdjustment(c: Clip, us: Long, junctionLook: Look? = null) {
+        val local = (us - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
+        val look = junctionLook ?: c.lookAt(local)
         val tf = c.tfAt(local).withLook(look)
         val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
         if (opacity <= 0.001f || abs(tf.scale) < 1e-4f) return
