@@ -789,7 +789,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     drawAnimMarks(g, clip, xOf(clip.startUs), xOf(clip.endUs) - 2.5f * g.dp, top + 3 * g.dp, h - 6 * g.dp, usPerPx)
                     val prev = laneClips.getOrNull(ci - 1)?.takeIf { it.endUs == clip.startUs } ?: continue
                     // A transition already there always shows; the bare "+" is put away while editing (see cutMarksHidden).
-                    if (vm.cutMarksHidden && clip.transition == null) continue
+                    if (vm.cutMarksHidden && clip.transition == null && !clip.isAdjustment) continue
                     val box = junctionBox(g, clip, prev, top, h, xOf(clip.startUs), usPerPx) ?: continue
                     junctions.add(box to clip.transition)
                 }
@@ -1643,7 +1643,9 @@ private fun junctionBox(g: Geo, c: Clip, prev: Clip, laneTop: Float, laneH: Floa
         val half = max(10 * g.dp, (tr.durationUs / 2 / usPerPx).toFloat())
         return Rect(cutX - half, blockTop - 2 * g.dp, cutX + half, blockTop + min(15 * g.dp, laneH * 0.42f))
     }
-    val s = min(min(19 * g.dp, laneH * 0.55f), (min(prev.durationUs, c.durationUs) / usPerPx).toFloat() * 0.3f)
+    var s = min(min(19 * g.dp, laneH * 0.55f), (min(prev.durationUs, c.durationUs) / usPerPx).toFloat() * 0.3f)
+    // Adjustment layers are short; their "+" stays tappable even when the layer is narrow.
+    if (c.isAdjustment) s = max(s, min(19 * g.dp, laneH * 0.55f))
     if (s < 9 * g.dp) return null
     return Rect(cutX - s / 2, blockTop - s * 0.3f, cutX + s / 2, blockTop + s * 0.7f)
 }
@@ -1712,7 +1714,7 @@ private fun hitJunction(vm: EditorViewModel, g: Geo, lanes: List<Lane>, cx: Floa
         val track = vm.tracks.firstOrNull { it.id == lane.key } ?: continue
         for (c in track.clips) {
             val prev = track.clips.firstOrNull { it.endUs == c.startUs } ?: continue
-            if (vm.cutMarksHidden && c.transition == null) continue
+            if (vm.cutMarksHidden && c.transition == null && !c.isAdjustment) continue
             val box = junctionBox(g, c, prev, lane.top, lane.height, cx + ((c.startUs - vm.playheadUs) / usPerPx).toFloat(), usPerPx) ?: continue
             if (box.inflate(slack).contains(p)) return c.id
         }

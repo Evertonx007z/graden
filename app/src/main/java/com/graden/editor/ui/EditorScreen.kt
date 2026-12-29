@@ -120,6 +120,7 @@ import com.graden.editor.tfAt
 import com.graden.editor.lookAt
 import com.graden.editor.withLook
 import com.graden.editor.adjustmentTransitionAt
+import com.graden.editor.masked
 import com.graden.editor.EditorViewModel.Selection
 import com.graden.editor.timecode
 import kotlin.math.min
@@ -1599,7 +1600,7 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
             val adjTrans = track.adjustmentTransitionAt(vm.playheadUs)
             val c = adjTrans?.second ?: track.clipAt(vm.playheadUs)?.takeIf { it.isAdjustment } ?: return@graphicsLayer
             val local = (vm.playheadUs - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
-            val look = adjTrans?.third?.second ?: c.lookAt(local)
+            val look = adjTrans?.third?.second ?: c.lookAt(local)?.masked()
             val tf = c.tfAt(local).withLook(look)
             val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
             if (shader != null && c.id == adjClip?.id) {

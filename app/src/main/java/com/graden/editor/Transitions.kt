@@ -272,10 +272,13 @@ fun Track.adjustmentTransitionAt(us: Long): Triple<Clip, Clip, Pair<Look, Look>>
         if (us < start || us >= start + tr.durationUs) continue
         val def = Transitions.byId[tr.type] ?: continue
         val prog = (us - start).toFloat() / tr.durationUs
-        fun masked(l: Look) = Look().also {
-            it.alpha = l.alpha; it.left = l.left; it.top = l.top; it.right = l.right; it.bottom = l.bottom
-        }
-        return Triple(prev, c, masked(Look().also { def.out(it, prog) }) to masked(Look().also { def.into(it, prog) }))
+        return Triple(prev, c, Look().also { def.out(it, prog) }.masked() to Look().also { def.into(it, prog) }.masked())
     }
     return null
+}
+
+/** Only alpha and mask of this look: an adjustment layer must not move the whole composition
+ *  over itself, or the picture shows duplicated while it slides. */
+fun Look.masked(): Look = Look().also {
+    it.alpha = alpha; it.left = left; it.top = top; it.right = right; it.bottom = bottom
 }
