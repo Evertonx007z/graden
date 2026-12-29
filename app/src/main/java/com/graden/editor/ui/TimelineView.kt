@@ -507,7 +507,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                                     val now = android.os.SystemClock.uptimeMillis()
                                     if (now - timeTap[0] < 350L) { timeTap[0] = 0L; vm.toggleMarker(); haptics.performHapticFeedback(HapticFeedbackType.LongPress) } else timeTap[0] = now
                                 }
-                                else if (junction != null) vm.openFx(junction, EditorViewModel.FxSlot.TRANSITION)
+                                else if (junction != null) vm.openFx(junction, if (vm.locate(junction)?.clip?.isAdjustment == true) EditorViewModel.FxSlot.IN else EditorViewModel.FxSlot.TRANSITION)
                                 // A tap on an empty part of a lane is a tap on nothing (it deselects); on a header it does nothing.
                                 else if (!overHeader) { if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit) }
                                 return@awaitEachGesture
@@ -611,7 +611,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                                     val now = android.os.SystemClock.uptimeMillis()
                                     if (now - timeTap[0] < 350L) { timeTap[0] = 0L; vm.toggleMarker(); haptics.performHapticFeedback(HapticFeedbackType.LongPress) } else timeTap[0] = now
                                 }
-                            else if (junction != null) vm.openFx(junction, EditorViewModel.FxSlot.TRANSITION) else if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit)
+                            else if (junction != null) vm.openFx(junction, if (vm.locate(junction)?.clip?.isAdjustment == true) EditorViewModel.FxSlot.IN else EditorViewModel.FxSlot.TRANSITION) else if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit)
                         Mode.MARQUEE -> {
                             vm.marqueeEnd()
                             marqueeRefresh[0] = null
@@ -783,7 +783,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     }
                 }
                 // On every cut of a video lane: a "+" to add a transition, or the transition that is there.
-                if (track.pictures && moving == null) for (ci in ordered.firstEndingAfter(laneClips, tL) until laneClips.size) {
+                if (track.video && moving == null) for (ci in ordered.firstEndingAfter(laneClips, tL) until laneClips.size) {
                     val clip = laneClips[ci]
                     if (clip.startUs > tR + 5_000_000L) break
                     drawAnimMarks(g, clip, xOf(clip.startUs), xOf(clip.endUs) - 2.5f * g.dp, top + 3 * g.dp, h - 6 * g.dp, usPerPx)

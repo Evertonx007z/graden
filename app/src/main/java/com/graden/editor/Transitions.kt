@@ -227,8 +227,25 @@ fun Clip.lookAt(localUs: Long): Look? {
     animOut?.let { fx ->
         val def = Transitions.byId[fx.type]
         val left = durationUs - localUs
-        if (def != null && fx.durationUs > 0 && left < fx.durationUs)
-            look = (look ?: Look()).also { def.out(it, 1f - left.toFloat() / fx.durationUs) }
+        if (def != null && fx.durationUs > 0 && left < fx.durationUs) {
+            val out = Look().also { def.out(it, 1f - left.toFloat() / fx.durationUs) }
+            val into = look
+            look = if (into == null) out else Look().also { m ->
+                // IN and OUT compose where they overlap (a short clip, a long animation):
+                // alpha and scale multiply, movement and turn add, masks take the tighter edge.
+                m.alpha = into.alpha * out.alpha
+                m.tx = into.tx + out.tx; m.ty = into.ty + out.ty
+                m.sx = into.sx * out.sx; m.sy = into.sy * out.sy
+                m.rot = into.rot + out.rot
+                m.left = maxOf(into.left, out.left); m.top = maxOf(into.top, out.top)
+                m.right = minOf(into.right, out.right); m.bottom = minOf(into.bottom, out.bottom)
+                m.circle = when {
+                    into.circle < 0f -> out.circle
+                    out.circle < 0f -> into.circle
+                    else -> minOf(into.circle, out.circle)
+                }
+            }
+        }
     }
     return look
 }

@@ -4126,8 +4126,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openFx(clipId: Long, slot: FxSlot) {
         val l = locate(clipId) ?: return
-        // Transitions and animations act on pictures, so only clips on video layers have them.
-        if (tracks.firstOrNull { it.id == l.trackId }?.pictures != true) return
+        // Transitions and animations act on pictures and on adjustment layers (the effect
+        // arrives and leaves with them), so only clips on video layers have them.
+        if (tracks.firstOrNull { it.id == l.trackId }?.video != true) return
         if (l.trackId in lockedTracks || (slot == FxSlot.TRANSITION && clipBefore(l.clip) == null)) return
         pause()
         fxBefore = tracks
