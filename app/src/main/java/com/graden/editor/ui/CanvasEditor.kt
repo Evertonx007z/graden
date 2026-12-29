@@ -133,7 +133,8 @@ fun BoxScope.CanvasOverlay(vm: EditorViewModel) {
                 val text = vm.textAt(down.position, w, h)
                 if (text != null) {
                     val area = com.graden.editor.CaptionRender.videoRect(vm.tracks, vm.assets, vm.hiddenTracks, vm.playheadUs, w, h, fill)
-                    val b0 = text.caption?.let { com.graden.editor.CaptionRender.bounds(it, area) }
+                    val textTf = text.tfAt(vm.playheadUs - text.startUs)
+                    val b0 = text.caption?.let { com.graden.editor.CaptionRender.bounds(it, area, textTf) }
                     var cx = b0?.centerX() ?: area.centerX(); var cy = b0?.centerY() ?: area.centerY()
                     var rawRot = text.caption?.rot ?: 0f
                     var started = false
@@ -165,8 +166,10 @@ fun BoxScope.CanvasOverlay(vm: EditorViewModel) {
                         val nx = if (snapX) area.centerX() else cx
                         val ny = if (snapY) area.centerY() else cy
                         val rot = if (snapR) square else rawRot
+                        // The finger moves the transformed text; its own place is the inverse of that.
+                        val home = com.graden.editor.CaptionRender.untransform(nx, ny, area, textTf)
                         vm.styleText(text.id) {
-                            it.copy(x = (nx - area.left) / area.width(), y = (ny - area.top) / area.height(), scale = (it.scale * zoom).coerceIn(0.2f, 8f), rot = rot)
+                            it.copy(x = (home.x - area.left) / area.width(), y = (home.y - area.top) / area.height(), scale = (it.scale * zoom).coerceIn(0.2f, 8f), rot = rot)
                         }
                         ev.changes.forEach { it.consume() }
                     }
@@ -288,7 +291,7 @@ fun BoxScope.CanvasOverlay(vm: EditorViewModel) {
         // Derived: the overlay redraws when the clip under the playhead changes, not on every frame of a scrub.
         val sel by remember { derivedStateOf { if (vm.isPlaying) null else vm.canvasClip()?.clip } }
         val selText by remember { derivedStateOf {
-            if (vm.isPlaying) null else vm.selectedClipId?.let(vm::locate)?.takeIf { l -> l.clip.caption != null && vm.playheadUs >= l.clip.startUs && vm.playheadUs < l.clip.endUs }?.clip?.caption
+            if (vm.isPlaying) null else vm.selectedClipId?.let(vm::locate)?.takeIf { l -> l.clip.caption != null && vm.playheadUs >= l.clip.startUs && vm.playheadUs < l.clip.endUs }?.clip
         } }
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
@@ -299,10 +302,12 @@ fun BoxScope.CanvasOverlay(vm: EditorViewModel) {
             if (!guideX.isNaN()) drawLine(Palette.Accent, Offset(gx, 0f), Offset(gx, h), 1.5.dp.toPx(), pathEffect = dash)
             if (!guideY.isNaN()) drawLine(Palette.Accent, Offset(0f, gy), Offset(w, gy), 1.5.dp.toPx(), pathEffect = dash)
             // The selected text, framed where it is.
-            selText?.let { cap ->
+            selText?.let { clip ->
+                val cap = clip.caption ?: return@let
+                val tf = clip.tfAt(vm.playheadUs - clip.startUs)
                 val area = com.graden.editor.CaptionRender.videoRect(vm.tracks, vm.assets, vm.hiddenTracks, vm.playheadUs, w, h, fill)
-                com.graden.editor.CaptionRender.bounds(cap, area)?.let { b ->
-                    rotate(cap.rot, Offset(b.centerX(), b.centerY())) {
+                com.graden.editor.CaptionRender.bounds(cap, area, tf)?.let { b ->
+                    rotate(cap.rot + tf.rot, Offset(b.centerX(), b.centerY())) {
                         drawRoundRect(Color.Black.copy(alpha = 0.35f), Offset(b.left, b.top), Size(b.width(), b.height()),
                             androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()), style = Stroke(3.dp.toPx()))
                         drawRoundRect(Palette.Accent, Offset(b.left, b.top), Size(b.width(), b.height()),

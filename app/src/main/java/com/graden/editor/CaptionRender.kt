@@ -102,11 +102,47 @@ object CaptionRender {
         return Laid(fill, edge, size, cx, cy, bw.toFloat(), bh)
     }
 
-    /** Where [cap] is drawn on [area] (not turned), with room for its box and decoration: for touching it. */
-    fun bounds(cap: Caption, area: RectF): RectF? {
+    /**
+     * Where [cap] is drawn on [area] under the clip's Transform [tf], with room for its box and decoration:
+     * for touching it. The rect is unturned; the caller turns it by cap.rot + tf.rot about its centre.
+     */
+    fun bounds(cap: Caption, area: RectF, tf: Tf = Tf()): RectF? {
         val d = lay(cap, area, 1f) ?: return null
         val pad = d.size * 0.5f
-        return RectF(d.cx - d.w / 2 - pad, d.cy - d.h / 2 - pad, d.cx + d.w / 2 + pad, d.cy + d.h / 2 + pad)
+        val c = transform(d.cx, d.cy, area, tf)
+        val hw = (d.w / 2 + pad) * tf.scale
+        val hh = (d.h / 2 + pad) * tf.scale
+        return RectF(c.x - hw, c.y - hh, c.x + hw, c.y + hh)
+    }
+
+    /** A point of the untransformed picture, where the Transform puts it on [area]. */
+    fun transform(x: Float, y: Float, area: RectF, tf: Tf): android.graphics.PointF {
+        if (tf.isIdentity) return android.graphics.PointF(x, y)
+        val px = area.left + tf.pivotX * area.width()
+        val py = area.top + tf.pivotY * area.height()
+        val sx = (x - px) * tf.scale * if (tf.flipH) -1f else 1f
+        val sy = (y - py) * tf.scale * if (tf.flipV) -1f else 1f
+        val r = Math.toRadians(tf.rot.toDouble())
+        return android.graphics.PointF(
+            (area.centerX() + tf.x * area.width() + sx * kotlin.math.cos(r) - sy * kotlin.math.sin(r)).toFloat(),
+            (area.centerY() + tf.y * area.height() + sx * kotlin.math.sin(r) + sy * kotlin.math.cos(r)).toFloat(),
+        )
+    }
+
+    /** The inverse of [transform]: where a finger on the transformed text is in the untransformed picture. */
+    fun untransform(x: Float, y: Float, area: RectF, tf: Tf): android.graphics.PointF {
+        if (tf.isIdentity) return android.graphics.PointF(x, y)
+        val dx = x - (area.centerX() + tf.x * area.width())
+        val dy = y - (area.centerY() + tf.y * area.height())
+        val r = Math.toRadians(-tf.rot.toDouble())
+        val ux = (dx * kotlin.math.cos(r) - dy * kotlin.math.sin(r)).toFloat()
+        val uy = (dx * kotlin.math.sin(r) + dy * kotlin.math.cos(r)).toFloat()
+        val px = area.left + tf.pivotX * area.width()
+        val py = area.top + tf.pivotY * area.height()
+        return android.graphics.PointF(
+            px + ux / tf.scale * if (tf.flipH) -1f else 1f,
+            py + uy / tf.scale * if (tf.flipV) -1f else 1f,
+        )
     }
 
     /** Draws [cap] through [c] on the video at [area] (pixels of the canvas [c] draws on), [t] µs into its [durUs]. */

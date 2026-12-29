@@ -6361,12 +6361,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun textAt(p: androidx.compose.ui.geometry.Offset, w: Float, h: Float): Clip? {
         val area = CaptionRender.videoRect(tracks, assets, hiddenTracks, playheadUs, w, h, meta.scaling == "Fill")
         for (t in tracks.asReversed()) {
-            if (!t.captions || t.id in hiddenTracks) continue
+            if (!t.video || t.id in hiddenTracks) continue
             val c = t.clipAt(playheadUs) ?: continue
             val cap = c.caption ?: continue
-            val b = CaptionRender.bounds(cap, area) ?: continue
-            // Undo its turn, so a turned text is touched where it shows.
-            val r = Math.toRadians(-cap.rot.toDouble())
+            val tf = c.tfAt(playheadUs - c.startUs)
+            val b = CaptionRender.bounds(cap, area, tf) ?: continue
+            // Undo its turn (its own and the Transform's), so a turned text is touched where it shows.
+            val r = Math.toRadians(-(cap.rot + tf.rot).toDouble())
             val dx = p.x - b.centerX(); val dy = p.y - b.centerY()
             val lx = (dx * kotlin.math.cos(r) - dy * kotlin.math.sin(r)).toFloat() + b.centerX()
             val ly = (dx * kotlin.math.sin(r) + dy * kotlin.math.cos(r)).toFloat() + b.centerY()
