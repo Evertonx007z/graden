@@ -3,6 +3,7 @@ package com.graden.editor
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -38,6 +39,15 @@ object TextAnim {
         Kind("stretch", "Stretch"),
         Kind("elastic", "Elastic"),
         Kind("glide", "Glide"),
+        Kind("slam", "Slam"),
+        Kind("flip", "Flip sideways"),
+        Kind("unfold", "Unfold"),
+        Kind("heartbeat", "Heartbeat"),
+        Kind("shake", "Shake"),
+        Kind("jelly", "Jelly"),
+        Kind("spring", "Spring"),
+        Kind("roll", "Roll in"),
+        Kind("glitch", "Glitch"),
     )
     private val names = ALL.associate { it.id to it.name }
     fun name(id: String) = names[id] ?: "None"
@@ -97,6 +107,24 @@ object TextAnim {
             "stretch" -> { s.alpha = e; s.sx = 1.8f - 0.8f * e; s.sy = 0.6f + 0.4f * e }
             "elastic" -> { s.alpha = min(1f, p * 4f); s.scale = max(0.01f, 1f - (exp(-5f * p) * cos(p * 3.5f * PI.toFloat())).toFloat() * (1f - p)) }
             "glide" -> { s.alpha = e; s.dx = (1f - e) * 6f }
+            "slam" -> { s.alpha = min(1f, p * 4f); s.scale = 1f + 2.5f * (1f - p).pow(3) }
+            "flip" -> { s.alpha = min(1f, p * 3f); s.sx = max(0.01f, back(p)) }
+            "unfold" -> { s.alpha = min(1f, p * 3f); s.sy = max(0.01f, back(p)) }
+            "heartbeat" -> { s.alpha = min(1f, p * 3f); s.scale = 1f + sin(p * 4f * PI.toFloat()) * 0.25f * (1f - p) }
+            "shake" -> { s.alpha = min(1f, p * 3f); s.dx = sin(p * 14f * PI.toFloat()) * 0.5f * (1f - p) }
+            "jelly" -> {
+                s.alpha = min(1f, p * 4f)
+                val w = sin(p * 5f * PI.toFloat()) * 0.35f * (1f - p)
+                s.sx = 1f + w; s.sy = 1f - w
+            }
+            "spring" -> { s.alpha = min(1f, p * 3f); s.dy = (1f - back(p)) * 1.5f }
+            "roll" -> { s.alpha = e; s.dx = -(1f - e) * 5f; s.rot = -(1f - e) * 360f }
+            "glitch" -> {
+                val n = floor(p * 12f)
+                s.dx = sin(n * 12.9898f) * 0.8f * (1f - p)
+                s.dy = sin(n * 78.233f) * 0.25f * (1f - p)
+                s.alpha = if (n.toInt() % 3 == 1) 0.3f else 1f
+            }
         }
     }
 }

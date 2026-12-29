@@ -2,6 +2,9 @@ package com.graden.editor
 
 import androidx.compose.ui.graphics.Color
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.pow
 import kotlin.math.sin
 
@@ -88,6 +91,14 @@ object Transitions {
 
     private fun wipe(id: String, name: String, edge: Look.(Float) -> Unit) = Transition(id, name, "Wipe", into = { p -> edge(ease(p)) })
 
+    /** Old TV switching off: the picture flattens to a line, then the line closes. [q]: 0 whole, 1 gone. */
+    private fun Look.tv(q: Float) {
+        sy = (1f - q / 0.6f).coerceAtLeast(0.006f)
+        sx = (1f - (q - 0.6f) / 0.4f).coerceIn(0.001f, 1f)
+    }
+    /** A sideways jump that changes in steps, not smoothly. */
+    private fun jolt(p: Float) = sin(floor(p * 14f) * 12.9898f) * 0.15f
+
     val all: List<Transition> = listOf(
         // Basic
         Transition("fade", "Fade", "Basic", out = { p -> alpha = 1f - ease(p) }, into = { p -> alpha = ease(p) }),
@@ -170,6 +181,35 @@ object Transitions {
             out = { p -> tx = 0.04f * sin(p * 40f) * p; alpha = 1f - ease(p) }, into = { p -> tx = 0.04f * sin(p * 40f) * (1f - p); alpha = ease(p) }),
         Transition("float_up", "Float away", "Motion", outOnTop = true,
             out = { p -> ty = -ease(p); alpha = 1f - ease(p); scale = 1f - 0.1f * abs(ease(p)) }, into = {}),
+
+        // New
+        Transition("circle_black", "Circle through black", "Wipe", backdrop = Color.Black,
+            out = { p -> circle = (1f - 2f * p).coerceIn(0f, 1f) }, into = { p -> circle = (2f * p - 1f).coerceIn(0f, 1f) }),
+        Transition("warp_zoom", "Warp zoom", "Zoom",
+            out = { p -> scale = 1f + 2f * ease(p); alpha = 1f - ease(p) },
+            into = { p -> scale = 2.5f - 1.5f * ease(p); alpha = ease(p) }),
+        Transition("slam", "Slam", "Zoom", out = { p -> alpha = 1f - ease(p); scale = 1f - 0.1f * ease(p) },
+            into = { p -> scale = 1f + 2f * (1f - p).pow(4); alpha = (p * 4f).coerceAtMost(1f) }),
+        Transition("elastic", "Elastic", "Zoom", out = { p -> alpha = 1f - ease(p) },
+            into = { p -> scale = (1f - exp(-6f * p) * cos(p * 12f) * (1f - p)).coerceAtLeast(0.001f); alpha = (p * 4f).coerceAtMost(1f) }),
+        Transition("pulse", "Pulse", "Zoom",
+            out = { p -> scale = 1f + 0.12f * abs(sin(p * 9.4248f)); alpha = 1f - ease(p) },
+            into = { p -> scale = 1f + 0.12f * abs(sin(p * 9.4248f)) * (1f - p); alpha = ease(p) }),
+        Transition("squeeze", "Squeeze", "Motion",
+            out = { p -> val e = ease(p); sx = (1f - e).coerceAtLeast(0.001f); tx = -e / 2f },
+            into = { p -> val e = ease(p); sx = e.coerceAtLeast(0.001f); tx = (1f - e) / 2f }),
+        Transition("card_throw", "Card throw", "Motion", outOnTop = true,
+            out = { p -> val e = ease(p); tx = -1.5f * e; rot = -20f * e },
+            into = { p -> scale = 0.9f + 0.1f * ease(p) }),
+        Transition("fall_off", "Fall off", "Motion", outOnTop = true,
+            out = { p -> ty = 1.4f * p * p; rot = 30f * p; alpha = 1f - p.pow(4) },
+            into = { p -> scale = 0.92f + 0.08f * ease(p) }),
+        Transition("tv_off", "TV off", "Motion", backdrop = Color.Black,
+            out = { p -> tv((2f * p).coerceIn(0f, 1f)); alpha = if (p < 0.5f) 1f else 0f },
+            into = { p -> tv((2f - 2f * p).coerceIn(0f, 1f)); alpha = if (p < 0.5f) 0f else 1f }),
+        Transition("glitch_jump", "Glitch jump", "Motion",
+            out = { p -> tx = jolt(p) * p; alpha = if (p < 0.5f) 1f else 0f },
+            into = { p -> tx = jolt(p) * (1f - p); alpha = if (p < 0.5f) 0f else 1f }),
     )
 
     val byId: Map<String, Transition> = all.associateBy { it.id }

@@ -213,7 +213,7 @@ fun edgeScrollSpeed(x: Float, left: Float, right: Float, zone: Float, dpPx: Floa
 }
 
 internal val RULER_STEPS = floatArrayOf(0.1f, 0.25f, 0.5f, 1f, 2f, 5f, 10f, 15f, 30f, 60f, 120f, 300f, 600f, 1800f, 3600f)
-private enum class Mode { NONE, SCROLL, LANES, ZOOM, TRIM, MOVE, REORDER, MARQUEE }
+private enum class Mode { NONE, SCROLL, LANES, ZOOM, TRIM, MOVE, REORDER, MARQUEE, KEY }
 
 /**
  * After a touch lands on something that can be picked up: null if the finger held still long
@@ -472,7 +472,11 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     } else if (headerLane != null || hit != null || marqueeOk) {
                         // Hold still on a lane's header or on a clip to pick it up; move first and it is a scroll.
                         when (holdOrMove(down.position)) {
-                            null -> if (headerLane != null) {
+                            null -> if (keyAt != null && vm.keyMoveStart(keyAt)) {
+                                // Holding a keyframe diamond picks the keyframe up, not the clip.
+                                mode = Mode.KEY
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            } else if (headerLane != null) {
                                 if (vm.reorderStart(headerLane)) {
                                     mode = Mode.REORDER
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -558,6 +562,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                             }
                             when (mode) {
                                 Mode.TRIM -> vm.trimDrag(travelUs + scrolled[0])
+                                Mode.KEY -> vm.keyMoveDrag(travelUs + scrolled[0])
                                 Mode.MOVE -> {
                                     // The lane under the finger, measured on the layout without the preview lane so it cannot chase itself.
                                     val rows = layoutLanes(size.height.toFloat(), this, vm.tracks, 0, vm.laneScale, vm.timelineCompact)
@@ -596,6 +601,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     pick.value = Offset.Unspecified
                     when (mode) {
                         Mode.TRIM -> vm.trimEnd()
+                        Mode.KEY -> vm.keyMoveEnd()
                         Mode.MOVE -> vm.moveEnd()
                         Mode.NONE -> if (keyAt != null) { vm.seek(keyAt); haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                                 else if (beatAt != null || flagAt != null) markTap(beatAt, flagAt)

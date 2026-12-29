@@ -4485,6 +4485,48 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** The keyframe at the playhead on the selected clip, if there is one. */
     fun keyHere(): Key? = motionClip()?.let { c -> if (playheadUs < c.startUs || playheadUs >= c.endUs) null else c.keyNear(c.srcAt(playheadUs - c.startUs)) }
 
+    // ---- moving a keyframe along the clip -------------------------------------------------
+    private var keyMoveOrig: Triple<Long, Long, Long>? = null // clip id, current srcUs, local time when picked up
+
+    /** Picks up the selected clip's keyframe at timeline time [atUs] to drag it along the clip. */
+    fun keyMoveStart(atUs: Long): Boolean {
+        val c = selectedClipId?.let(::locate)?.clip ?: return false
+        if (locate(c.id)?.trackId in lockedTracks) return false
+        val kf = c.keys.minByOrNull { kotlin.math.abs(c.startUs + c.localOf(it) - atUs) } ?: return false
+        keyMoveOrig = Triple(c.id, kf.srcUs, c.localOf(kf))
+        canvasEditStart()
+        pause()
+        seek(c.startUs + c.localOf(kf))
+        return true
+    }
+
+    /** Drags the picked-up keyframe by [deltaUs] of timeline time, between its neighbours. */
+    fun keyMoveDrag(deltaUs: Long) {
+        val (clipId, origSrc, origLocal) = keyMoveOrig ?: return
+        val c = locate(clipId)?.clip ?: return
+        val sorted = c.keys.sortedBy { it.srcUs }
+        val i = sorted.indexOfFirst { it.srcUs == origSrc }
+        val kf = sorted.getOrNull(i) ?: return
+        val frame = (1_000_000f / fps.coerceAtLeast(1f)).toLong().coerceAtLeast(1L)
+        val lo = maxOf(c.inUs, (sorted.getOrNull(i - 1)?.srcUs ?: Long.MIN_VALUE) + frame)
+        val hi = minOf(c.outUs - 1, (sorted.getOrNull(i + 1)?.srcUs ?: Long.MAX_VALUE) - frame)
+        if (hi < lo) return
+        val wantLocal = origLocal + deltaUs
+        val wantSrc = c.srcAt(wantLocal.coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L)))
+        val newSrc = wantSrc.coerceIn(lo, hi)
+        if (newSrc == kf.srcUs) return
+        liveTracks(withClip(clipId) { cl ->
+            listOf(cl.copy(keys = cl.keys.map { if (it.srcUs == kf.srcUs) it.copy(srcUs = newSrc) else it }.sortedBy { it.srcUs }))
+        })
+        keyMoveOrig = Triple(clipId, newSrc, origLocal)
+        seek(c.startUs + c.localOfSrc(newSrc))
+    }
+
+    fun keyMoveEnd() {
+        keyMoveOrig = null
+        canvasEditEnd()
+    }
+
     /** Adds a keyframe at the playhead with what is shown there, or takes away the one that is there. */
     fun toggleKey() {
         val c = motionClip() ?: return
