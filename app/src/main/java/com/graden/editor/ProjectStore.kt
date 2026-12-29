@@ -100,6 +100,8 @@ class ProjectStore(private val dir: File) {
                 .putOpt("mir", if (c.mirrors.isEmpty()) null else JSONArray().apply {
                     c.mirrors.forEach { m -> put(JSONArray().put(m.cx.toDouble()).put(m.cy.toDouble()).put(m.angle.toDouble()).put(if (m.imageSpace) 1 else 0)) }
                 })
+                .putOpt("efx", if (c.efx == Efx()) null else JSONObject().put("g", c.efx.glow.toDouble()).put("r", c.efx.radius.toDouble())
+                    .put("t", c.efx.threshold.toDouble()).put("s", c.efx.split.toDouble()).put("a", c.efx.angle.toDouble()))
                 .putOpt("snd", if (c.snd.isDefault) null else JSONObject().put("v", c.snd.volume.toDouble()).put("m", c.snd.muted)
                     .put("n", c.snd.normalize).put("fi", c.snd.fadeInUs).put("fo", c.snd.fadeOutUs).put("p", c.snd.pan.toDouble())
                     .put("b", c.snd.bass.toDouble()).put("mi", c.snd.mid.toDouble()).put("t", c.snd.treble.toDouble()).put("pi", c.snd.pitch.toDouble())
@@ -144,6 +146,10 @@ class ProjectStore(private val dir: File) {
                         }
                     }
                 } ?: emptyList(),
+                efx = o.optJSONObject("efx")?.let { j ->
+                    Efx(j.optDouble("g", 0.0).toFloat(), j.optDouble("r", 0.03).toFloat(), j.optDouble("t", 0.6).toFloat(),
+                        j.optDouble("s", 0.0).toFloat(), j.optDouble("a", 0.0).toFloat())
+                } ?: Efx(),
             )
         }
 

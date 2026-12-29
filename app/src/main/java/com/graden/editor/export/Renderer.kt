@@ -24,6 +24,8 @@ import android.os.HandlerThread
 import android.view.Surface
 import com.graden.editor.CanvasGeoMath
 import com.graden.editor.Clip
+import com.graden.editor.EFX_GLSL
+import com.graden.editor.Efx
 import com.graden.editor.GradeShader
 import com.graden.editor.Look
 import com.graden.editor.MediaAsset
@@ -1003,6 +1005,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
     private var adjTex = 0
     private var adjFbo = 0
     private var adjProg = 0
+    private var efxProg = 0
 
     private fun adjBuffers() {
         if (adjFbo != 0) return
@@ -1072,7 +1075,31 @@ class Compositor(private val context: Context, private val project: ExportProjec
         GLES20.glUniform1i(u("uMirrorCount"), mirrors.size)
         GLES20.glUniform1i(u("uMirrorOut"), mirrors.count { !it.imageSpace })
         drawQuad(adjProg)
+        if (c.efx.active) drawEfx(c.efx, opacity, main)
         if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
+    }
+
+    /** Glow and RGB split: a second pass over a copy of what the adjustment clip has just drawn. */
+    private fun drawEfx(e: Efx, opacity: Float, main: Int) {
+        if (efxProg == 0) efxProg = link(COPY_VERTEX, EFX_GLSL)
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+        blit(main, adjFbo)
+        GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, main)
+        GLES20.glViewport(0, 0, outW, outH)
+        GLES20.glUseProgram(efxProg)
+        fun u(n: String) = GLES20.glGetUniformLocation(efxProg, n)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, adjTex)
+        GLES20.glUniform1i(u("uSrc"), 0)
+        GLES20.glUniform4f(u("uRect"), canvas[0].toFloat() / outW, canvas[1].toFloat() / outH,
+            canvas[2].toFloat() / outW, canvas[3].toFloat() / outH)
+        GLES20.glUniform1f(u("uAspect"), project.meta.aspect)
+        val a = Math.toRadians(e.angle.toDouble())
+        val split = e.split * opacity
+        GLES20.glUniform2f(u("uSplit"), (cos(a) * split).toFloat(), (sin(a) * split).toFloat())
+        GLES20.glUniform3f(u("uGlow"), e.glow * opacity, e.radius, e.threshold)
+        drawQuad(efxProg)
     }
 
     private fun drawPicture(p: Pic, us: Long) {

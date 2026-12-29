@@ -115,6 +115,7 @@ import androidx.media3.ui.PlayerView
 import com.graden.editor.CanvasGeoMath
 import com.graden.editor.DeviceProfiler
 import com.graden.editor.EditorViewModel
+import com.graden.editor.EFX_AGSL
 import com.graden.editor.opacityAt
 import com.graden.editor.tfAt
 import com.graden.editor.EditorViewModel.Selection
@@ -1518,6 +1519,9 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
     val shader = remember(adjClip?.id, shaderWanted) {
         if (shaderWanted) runCatching { android.graphics.RuntimeShader(ADJUSTMENT_AGSL) }.getOrNull() else null
     }
+    val efxShader = remember(adjClip?.id, shaderWanted) {
+        if (shaderWanted) runCatching { android.graphics.RuntimeShader(EFX_AGSL) }.getOrNull() else null
+    }
     Box(
         Modifier.fillMaxSize().graphicsLayer {
             alpha = 1f
@@ -1567,8 +1571,19 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
                 }
                 shader.setIntUniform("uMirrorCount", ms.size)
                 shader.setIntUniform("uMirrorOut", ms.count { !it.imageSpace })
-                renderEffect = android.graphics.RenderEffect
-                    .createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
+                var effect = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
+                if (efxShader != null && c.efx.active) {
+                    val a = Math.toRadians(c.efx.angle.toDouble())
+                    val split = c.efx.split * opacity
+                    efxShader.setFloatUniform("uSize", size.width, size.height)
+                    efxShader.setFloatUniform("uSplit", (cos(a) * split).toFloat(), (sin(a) * split).toFloat())
+                    efxShader.setFloatUniform("uGlow", c.efx.glow * opacity, c.efx.radius, c.efx.threshold)
+                    // createChainEffect(outer, inner): the transform runs first, the effects over its result.
+                    effect = android.graphics.RenderEffect.createChainEffect(
+                        android.graphics.RenderEffect.createRuntimeShaderEffect(efxShader, "content"), effect,
+                    )
+                }
+                renderEffect = effect.asComposeRenderEffect()
             } else {
                 // A trace of opacity stays, as with hidden players, so the decoders below keep
                 // taking frames while the adjustment has the composition faded out.

@@ -4768,6 +4768,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Glow and RGB split from the Transform page's Effects tab, as part of the sheet's visit. */
+    fun setEfx(e: Efx) {
+        canvasEditStart()
+        editTransformClip { it.copy(efx = e) }
+    }
+
     /** Crop from the Transform page's Crop tab, as part of the sheet's visit. */
     fun setTransformCrop(f: (Tf) -> Tf) {
         canvasEditStart()

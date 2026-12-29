@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.graden.editor.Clip
+import com.graden.editor.Efx
 import com.graden.editor.EditorViewModel
 import com.graden.editor.Tf
 import com.graden.editor.TransformPreset
@@ -88,7 +89,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     // there is something to say, or a Reset to offer at the top right.
     val note = when {
         locked -> "Layer locked"
-        tab == 5 -> null
+        tab == 5 || tab == 6 -> null
         c.isAdjustment && tab == 0 -> null
         !inside -> "Playhead is outside this clip"
         c.keys.isNotEmpty() -> "◆ Sets the keyframe at the playhead"
@@ -99,6 +100,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
         1 -> c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
         2 -> c.tf.cropped
         4 -> c.motionBlur.tune > 0f
+        6 -> c.efx != Efx()
         else -> false
     }
     if (!(tab == 3 && vm.curveGraphOpen) && (note != null || (changed && !locked && tab != 0 && tab != 5))) Row(
@@ -118,6 +120,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
                         }
                         1 -> vm.setPivot(0.5f, 0.5f)
                         2 -> vm.setTransformCrop { it.copy(cropL = 0f, cropT = 0f, cropR = 0f, cropB = 0f) }
+                        6 -> vm.setEfx(Efx())
                         else -> vm.setMotionBlur(c.motionBlur.copy(tune = 0f))
                     }
                 }.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -131,9 +134,10 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
         2 -> CropTab(vm, c, !locked, Modifier.weight(1f))
         3 -> CurveTab(vm, c, !locked)
         4 -> BlurTab(vm, c, !locked, Modifier.weight(1f))
+        6 -> EffectsTab(vm, c, !locked, Modifier.weight(1f))
         else -> PresetPanel(vm, Modifier.weight(1f), expandedFolders) { expandedFolders = it }
     }
-    TransformTabBar(tab, caption = c.isCaption) {
+    TransformTabBar(tab, caption = c.isCaption, adjustment = c.isAdjustment) {
         tab = it
         if (it == 3) vm.prepareTransformCurve()
     }
@@ -141,12 +145,13 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
 
 /** The Transform tabs along the bottom: icon over label, the picked one lit. */
 @Composable
-private fun TransformTabBar(tab: Int, caption: Boolean = false, onPick: (Int) -> Unit) {
+private fun TransformTabBar(tab: Int, caption: Boolean = false, adjustment: Boolean = false, onPick: (Int) -> Unit) {
     // Crop and Motion Blur do not draw on text, so a caption does not offer them.
     val tabs = listOf(
         0 to (Lucide.Move to "Move"), 1 to (Lucide.Gyro to "Pivot"), 2 to (Lucide.Crop to "Crop"),
         3 to (Lucide.Activity to "Curve"), 4 to (Lucide.Droplet to "Blur"), 5 to (Lucide.Settings to "Presets"),
-    ).filter { !caption || (it.first != 2 && it.first != 4) }
+        6 to (Lucide.Sparkles to "Effects"),
+    ).filter { (!caption || (it.first != 2 && it.first != 4)) && (adjustment || it.first != 6) }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -420,6 +425,18 @@ private fun CropTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Mo
                 .clickable(enabled = enabled) { vm.openCropFromTransform() }
                 .padding(horizontal = 14.dp, vertical = 9.dp),
         )
+    }
+}
+
+@Composable
+private fun EffectsTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Modifier) {
+    val e = c.efx
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        ValueSlider("Glow", e.glow * 100f, 0f, 200f, "%.0f%%", enabled, 0f, 300f) { v -> vm.setEfx(e.copy(glow = v / 100f)) }
+        ValueSlider("Radius", e.radius * 100f, 0.5f, 10f, "%.1f%%", enabled, 0.5f, 20f) { v -> vm.setEfx(e.copy(radius = v / 100f)) }
+        ValueSlider("Threshold", e.threshold * 100f, 0f, 95f, "%.0f%%", enabled, 0f, 95f) { v -> vm.setEfx(e.copy(threshold = v / 100f)) }
+        ValueSlider("RGB split", e.split * 100f, 0f, 3f, "%.2f%%", enabled, 0f, 10f) { v -> vm.setEfx(e.copy(split = v / 100f)) }
+        ValueSlider("Angle", e.angle, -180f, 180f, "%+.0f°", enabled, -180f, 180f) { v -> vm.setEfx(e.copy(angle = v)) }
     }
 }
 

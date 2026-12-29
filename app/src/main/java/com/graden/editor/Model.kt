@@ -149,6 +149,8 @@ data class Clip(
     val adjustment: Boolean = false,
     /** Premiere Mirror effects on an adjustment clip, in effect order; empty: none. */
     val mirrors: List<Mirror> = emptyList(),
+    /** Glow and RGB split on an adjustment clip. */
+    val efx: Efx = Efx(),
 ) {
     /** The beats it plays, as times on the timeline. */
     val beatTimes: List<Long> get() = if (beats.isEmpty()) beats else beats.filter { it in inUs until outUs }.map { startUs + localOfSrc(it) }
