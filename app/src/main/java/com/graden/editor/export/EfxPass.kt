@@ -6,6 +6,7 @@ import com.graden.editor.Efx
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 
 /*
@@ -99,15 +100,16 @@ internal class EfxPass(
             blur = link(Compositor.COPY_VERTEX, BLUR)
             mix = link(Compositor.COPY_VERTEX, MIX)
         }
-        val gain = e.glow * opacity
+        val gain = if (e.glow) e.glowOpacity * opacity else 0f
         var glows = intArrayOf(srcTex, srcTex, srcTex)
-        if (gain > 0f) {
+        if (e.glow) {
             val first = target("level0", max(1, outW / 2), max(1, outH / 2))
             into(first)
             GLES20.glUseProgram(light)
             bind(0, srcTex)
             GLES20.glUniform1i(loc(light, "uSrc"), 0)
             GLES20.glUniform1f(loc(light, "uThreshold"), e.threshold)
+            GLES20.glUniform1f(loc(light, "uKnee"), e.softness)
             drawQuad(light)
             val levels = mutableListOf(first)
             val r = e.radius * canvas[3]
@@ -130,7 +132,19 @@ internal class EfxPass(
         val a = Math.toRadians(e.angle.toDouble())
         val split = e.split * opacity
         GLES20.glUniform2f(loc(mix, "uSplit"), (cos(a) * split).toFloat(), (sin(a) * split).toFloat())
-        GLES20.glUniform1f(loc(mix, "uGain"), gain)
+        fun f(n: String, v: Float) = GLES20.glUniform1f(loc(mix, n), v)
+        f("uOn", if (e.glow) 1f else 0f)
+        f("uGain", gain * 2f.pow(e.exposure) * 4f)
+        f("uOriginal", if (e.glow) 1f - (1f - e.original) * opacity else 1f)
+        f("uOutside", e.outside)
+        f("uThreshold", e.threshold)
+        f("uKnee", e.softness)
+        f("uFalloff", e.falloff)
+        f("uSat", e.saturation)
+        f("uVib", e.vibrance)
+        f("uHue", Math.toRadians(e.hue.toDouble()).toFloat())
+        val t = e.tintColor
+        GLES20.glUniform4f(loc(mix, "uTint"), (t shr 16 and 255) / 255f, (t shr 8 and 255) / 255f, (t and 255) / 255f, e.tint)
         drawQuad(mix)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
     }
@@ -141,10 +155,11 @@ precision highp float;
 varying vec2 vUv;
 uniform sampler2D uSrc;
 uniform float uThreshold;
+uniform float uKnee;
 void main() {
     vec3 s = clamp(texture2D(uSrc, vUv).rgb, 0.0, 1.0);
     float l = dot(s, vec3(0.2126, 0.7152, 0.0722));
-    float k = 0.3;
+    float k = max(uKnee, 0.0001);
     float x = clamp(l - uThreshold + k, 0.0, 2.0 * k);
     float w = clamp(max(x * x / (4.0 * k), l - uThreshold) / max(l, 0.0001), 0.0, 1.0);
     gl_FragColor = vec4(sqrt(s * s * (s * 0.2 + 0.8) * w), 1.0);
@@ -183,19 +198,43 @@ uniform sampler2D uWide;
 uniform sampler2D uWider;
 uniform vec4 uRect;
 uniform vec2 uSplit;
+uniform float uOn;
 uniform float uGain;
+uniform float uOriginal;
+uniform float uOutside;
+uniform float uThreshold;
+uniform float uKnee;
+uniform float uFalloff;
+uniform float uSat;
+uniform float uVib;
+uniform float uHue;
+uniform vec4 uTint;
 
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+vec3 grade(vec3 g) {
+    vec3 k = vec3(0.57735);
+    g = max(g * cos(uHue) + cross(k, g) * sin(uHue) + k * dot(k, g) * (1.0 - cos(uHue)), 0.0);
+    float top = max(g.r, max(g.g, g.b));
+    float chroma = top > 0.0 ? (top - min(g.r, min(g.g, g.b))) / top : 0.0;
+    float y = luma(g);
+    g = max(vec3(y) + (g - vec3(y)) * (1.0 + uSat) * (1.0 + uVib * (1.0 - chroma)), 0.0);
+    return mix(g, luma(g) * uTint.rgb, uTint.a);
+}
 vec3 at(vec2 uv) {
     vec2 o = uRect.xy + clamp(uv, 0.0, 1.0) * uRect.zw;
     vec2 t = vec2(o.x, 1.0 - o.y);
     vec3 c = texture2D(uSrc, t).rgb;
-    if (uGain <= 0.0) return c;
+    if (uOn < 0.5) return c;
     vec3 a = texture2D(uCore, t).rgb;
     vec3 b = texture2D(uWide, t).rgb;
     vec3 d = texture2D(uWider, t).rgb;
-    vec3 g = (a * a + 0.595 * b * b + 0.354 * d * d) * 4.0 * uGain;
+    float w1 = exp2(-1.5 * (1.0 - uFalloff));
+    float w2 = exp2(-3.0 * (1.0 - uFalloff));
+    vec3 g = grade(a * a + w1 * b * b + w2 * d * d) * uGain;
     c = clamp(c, 0.0, 1.0);
-    vec3 base = c * c * (c * 0.2 + 0.8);
+    float own = smoothstep(uThreshold - uKnee, uThreshold + uKnee + 0.0001, luma(c));
+    g *= mix(uOutside, 1.0, own);
+    vec3 base = c * c * (c * 0.2 + 0.8) * uOriginal;
     vec3 room = max(1.0 - base, 0.0001);
     vec3 y = base + room * (1.0 - exp(-g / room));
     return pow(max(y, 0.0), vec3(1.0 / 2.2));

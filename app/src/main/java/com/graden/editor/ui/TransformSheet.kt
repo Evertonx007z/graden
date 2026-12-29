@@ -120,7 +120,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
                         }
                         1 -> vm.setPivot(0.5f, 0.5f)
                         2 -> vm.setTransformCrop { it.copy(cropL = 0f, cropT = 0f, cropR = 0f, cropB = 0f) }
-                        6 -> vm.setEfx(Efx())
+                        6 -> vm.setEfx { Efx() }
                         else -> vm.setMotionBlur(c.motionBlur.copy(tune = 0f))
                     }
                 }.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -432,12 +432,42 @@ private fun CropTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Mo
 private fun EffectsTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Modifier) {
     val e = c.efx
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
-        ValueSlider("Glow", e.glow * 100f, 0f, 400f, "%.0f%%", enabled, 0f, 1000f) { v -> vm.setEfx(e.copy(glow = v / 100f)) }
-        ValueSlider("Radius", e.radius * 100f, 0.5f, 30f, "%.1f%%", enabled, 0.5f, 50f) { v -> vm.setEfx(e.copy(radius = v / 100f)) }
-        ValueSlider("Threshold", e.threshold * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setEfx(e.copy(threshold = v / 100f)) }
+        Text(
+            if (e.glow) "Deep Glow: On" else "Deep Glow: Off",
+            color = if (e.glow) Palette.Accent else Palette.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
+                .clickable(enabled = enabled) { vm.setEfx { it.copy(glow = !it.glow) } }
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+        )
+        if (e.glow) {
+            ValueSlider("Exposure", e.exposure, -6f, 6f, "%+.2f", enabled, -6f, 6f) { v -> vm.setEfx { it.copy(exposure = v) } }
+            ValueSlider("Radius", e.radius * 100f, 0.5f, 30f, "%.1f%%", enabled, 0.5f, 50f) { v -> vm.setEfx { it.copy(radius = v / 100f) } }
+            ValueSlider("Falloff", e.falloff * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setEfx { it.copy(falloff = v / 100f) } }
+            ValueSlider("Threshold", e.threshold * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setEfx { it.copy(threshold = v / 100f) } }
+            ValueSlider("Softness", e.softness * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setEfx { it.copy(softness = v / 100f) } }
+            ValueSlider("Glow op.", e.glowOpacity * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setEfx { it.copy(glowOpacity = v / 100f) } }
+            ValueSlider("Orig. op.", e.original * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setEfx { it.copy(original = v / 100f) } }
+            ValueSlider("Outside", e.outside * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setEfx { it.copy(outside = v / 100f) } }
+            ValueSlider("Saturation", e.saturation * 100f, -100f, 100f, "%+.0f%%", enabled, -100f, 100f) { v -> vm.setEfx { it.copy(saturation = v / 100f) } }
+            ValueSlider("Vibrance", e.vibrance * 100f, -100f, 100f, "%+.0f%%", enabled, -100f, 100f) { v -> vm.setEfx { it.copy(vibrance = v / 100f) } }
+            ValueSlider("Hue shift", e.hue, -360f, 360f, "%+.0f°", enabled, -360f, 360f) { v -> vm.setEfx { it.copy(hue = v) } }
+            Text("Tint color", color = Palette.Text, fontSize = 12.sp)
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                for (argb in listOf(0xFFFF8A3D, 0xFFFF3B30, 0xFFFFD60A, 0xFF34C759, 0xFF32D7FF, 0xFF0A84FF, 0xFFBF5AF2, 0xFFFF375F, 0xFFFFFFFF)) {
+                    val color = argb.toInt()
+                    Box(
+                        Modifier.size(26.dp).clip(CircleShape).background(Color(color))
+                            .border(if (e.tintColor == color) 3.dp else 1.dp, if (e.tintColor == color) Palette.Accent else Palette.Line, CircleShape)
+                            .clickable(enabled = enabled) { vm.setEfx { it.copy(tintColor = color, tint = if (it.tint == 0f) 0.5f else it.tint) } },
+                    )
+                }
+            }
+            ValueSlider("Tint", e.tint * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setEfx { it.copy(tint = v / 100f) } }
+        }
+        Spacer(Modifier.height(10.dp))
         // In AbsentMotion's units: 1 moves red and blue an eighth of the picture.
-        ValueSlider("RGB split", e.split * 8f, 0f, 2f, "%.2f", enabled, -8f, 8f) { v -> vm.setEfx(e.copy(split = v / 8f)) }
-        ValueSlider("Angle", e.angle, -180f, 180f, "%+.0f°", enabled, -180f, 180f) { v -> vm.setEfx(e.copy(angle = v)) }
+        ValueSlider("RGB split", e.split * 8f, 0f, 2f, "%.2f", enabled, -8f, 8f) { v -> vm.setEfx { it.copy(split = v / 8f) } }
+        ValueSlider("Angle", e.angle, -180f, 180f, "%+.0f°", enabled, -180f, 180f) { v -> vm.setEfx { it.copy(angle = v) } }
     }
 }
 
