@@ -31,7 +31,7 @@ internal class EfxPreview {
             glow.setFloatUniform("uKnee", e.softness)
             glow.setFloatUniform("uRadius", e.radius * height)
             glow.setFloatUniform("uFalloff", e.falloff)
-            glow.setFloatUniform("uGain", e.glowOpacity * opacity * 2f.pow(e.exposure) * 3f)
+            glow.setFloatUniform("uGain", e.glowOpacity * opacity * 2f.pow(e.exposure) * 5f)
             glow.setFloatUniform("uOriginal", (1f - (1f - e.original) * opacity).coerceIn(0f, 1f))
             glow.setFloatUniform("uOutside", e.outside)
             glow.setFloatUniform("uSat", e.saturation)
