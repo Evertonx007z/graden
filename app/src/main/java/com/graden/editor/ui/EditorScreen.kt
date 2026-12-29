@@ -1610,27 +1610,6 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
                 }
                 renderEffect = effect.asComposeRenderEffect()
             } else {
-                        shader.setFloatUniform("uTap$i", tf.x, tf.y, tf.scale, Math.toRadians(tf.rot.toDouble()).toFloat())
-                        shader.setFloatUniform("uTapSkew$i", com.graden.editor.skewFactor(tf.skew), Math.toRadians(tf.skewAxis.toDouble()).toFloat())
-                    }
-                }
-                val ms = c.mirrors.sortedBy { it.imageSpace }.take(8)
-                for (i in 0 until 8) {
-                    val m = ms.getOrNull(i)
-                    if (m == null) shader.setFloatUniform("uMirror$i", 0f, 0f, 1f, 0f)
-                    else {
-                        val r = Math.toRadians(m.angle.toDouble())
-                        shader.setFloatUniform("uMirror$i", m.cx, m.cy, cos(r).toFloat(), sin(r).toFloat())
-                    }
-                }
-                shader.setIntUniform("uMirrorCount", ms.size)
-                shader.setIntUniform("uMirrorOut", ms.count { !it.imageSpace })
-                var effect = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
-                if (efxPreview != null && Build.VERSION.SDK_INT >= 33 && c.efx.active) {
-                    effect = efxPreview.apply(effect, c.efx, opacity, size.width, size.height)
-                }
-                renderEffect = effect.asComposeRenderEffect()
-            } else {
                 // A trace of opacity stays, as with hidden players, so the decoders below keep
                 // taking frames while the adjustment has the composition faded out.
                 alpha = opacity.coerceAtLeast(0.004f)
