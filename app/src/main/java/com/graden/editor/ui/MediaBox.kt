@@ -337,47 +337,7 @@ private fun SortMenu(vm: EditorViewModel) {
  */
 @Composable
 private fun TextSection(vm: EditorViewModel, onDragStart: (com.graden.editor.Caption, Offset) -> Unit, onDrag: (Offset) -> Unit, onDragEnd: () -> Unit) {
-    // Adjustment layers are added by frames, as Premiere tutorials count them: 8 to start.
-    var adjFrames by remember { mutableIntStateOf(8) }
     androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp)) {
-        item {
-            Text("Adjustment layer", color = Kit.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 4.dp))
-            Text("Transforms everything below it. Added at the playhead, exactly this many frames long.",
-                color = Kit.Dim, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp))
-            KGroup {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Adjustment layer", color = Kit.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Text("$adjFrames frames · ${vm.meta.fpsLabel} fps", color = Kit.Dim, fontSize = 12.sp)
-                    }
-                    Text("−", color = Kit.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clip(CircleShape).background(Kit.Group)
-                            .clickable { adjFrames = (adjFrames - 1).coerceAtLeast(1) }
-                            .padding(horizontal = 14.dp, vertical = 6.dp))
-                    Text("${adjFrames}f", color = Kit.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 10.dp))
-                    Text("+", color = Kit.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clip(CircleShape).background(Kit.Group)
-                            .clickable { adjFrames = (adjFrames + 1).coerceAtMost(600) }
-                            .padding(horizontal = 14.dp, vertical = 6.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text("Add", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clip(CircleShape).background(Kit.Accent)
-                            .clickable { vm.addAdjustment(adjFrames) }
-                            .padding(horizontal = 16.dp, vertical = 9.dp))
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (n in listOf(4, 8, 12, 16, 24)) Text("${n}f",
-                        color = if (adjFrames == n) Color.White else Kit.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clip(CircleShape)
-                            .background(if (adjFrames == n) Kit.Accent else Kit.Group)
-                            .clickable { adjFrames = n }
-                            .padding(horizontal = 14.dp, vertical = 7.dp))
-                }
-            }
-        }
         item {
             Text("Tap to add at the playhead, or hold and drag", color = Kit.Dim, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 10.dp))
             KGroup {

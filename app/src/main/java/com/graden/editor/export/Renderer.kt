@@ -650,12 +650,14 @@ class Compositor(private val context: Context, private val project: ExportProjec
         val stack = ArrayList<StackItem>()
         for (t in project.tracks) {
             if (!t.video || t.id in project.hidden) continue
-            if (t.captions) { stack += StackItem(t, null, null); continue }
-            if (t.adjustment) { t.clipAt(us)?.let { stack += StackItem(t, null, it) }; continue }
+            // A lane may mix pictures, text and adjustment clips; they never overlap, so each
+            // kind contributes its own stack item in lane order.
             val lp = lanePictures(project, t, us)
             pics += lp
             stack += StackItem(t, lp, null)
             for (p in lp.second) used += p.clip.id
+            stack += StackItem(t, null, null)
+            t.clipAt(us)?.takeIf { it.isAdjustment }?.let { stack += StackItem(t, null, it) }
         }
         // Every lane's decoder moves to its frame at once, each on its own thread; then the frames are taken on this one.
         val jobs = ArrayList<java.util.concurrent.Future<*>>()

@@ -1180,14 +1180,14 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
         // With an adjustment lane in the project the stack is emitted recursively, so everything
         // below an adjustment clip sits inside its group (identity while no clip is active) and
         // the players never move house as the playhead crosses the clip's edges.
-        val hasAdjustment = vm.tracks.any { it.adjustment }
+        val hasAdjustment = vm.tracks.any { t -> t.clips.any { it.isAdjustment } }
         val adjustmentActive by remember { derivedStateOf {
-            vm.tracks.any { t -> t.adjustment && t.id !in vm.hiddenTracks && t.clipAt(vm.playheadUs) != null }
+            vm.tracks.any { t -> t.id !in vm.hiddenTracks && t.clipAt(vm.playheadUs)?.isAdjustment == true }
         } }
         if (hasAdjustment) PreviewStack(vm, vm.tracks.size, topLane, adjustmentActive)
         else for ((i, t) in vm.tracks.withIndex()) {
-            if (t.pictures) key(t.id) { LaneLayers(vm, t) }
-            else if (t.captions && i < topLane) key(t.id) { TextLayer(vm, t) }
+            if (t.video) key(t.id) { LaneLayers(vm, t) }
+            if (t.video && i < topLane) key("text-${t.id}") { TextLayer(vm, t) }
         }
         // At rest, the original file's frame covers the proxy the lanes are showing.
         val top by remember { derivedStateOf { vm.shownTopClip } }
@@ -1258,7 +1258,7 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
         )
         // Texts over the top picture, drawn as the export draws them (same size against the frame).
         // While an adjustment clip is active they are already in the stack, in their place.
-        if (!adjustmentActive) for ((i, t) in vm.tracks.withIndex()) if (t.captions && i > topLane) key(t.id) { TextLayer(vm, t) }
+        if (!adjustmentActive) for ((i, t) in vm.tracks.withIndex()) if (t.video && i > topLane) key("text-${t.id}") { TextLayer(vm, t) }
         // The picture being graded feeds the scopes.
         val scopeKey by remember { derivedStateOf { vm.scopeKey() } }
         SideEffect { GradeGl.scopeTag = scopeKey }
@@ -1482,12 +1482,20 @@ private fun PreviewStack(vm: EditorViewModel, endExclusive: Int, topLane: Int, a
     if (endExclusive <= 0) return
     val index = endExclusive - 1
     val t = vm.tracks.getOrNull(index) ?: return
-    if (t.adjustment) {
-        key(t.id) { AdjustmentGroup(vm, t) { PreviewStack(vm, index, topLane, adjustmentActive) } }
+    if (t.clips.any { it.isAdjustment }) {
+        // The lane's own pictures and text sit inside its adjustment group: they never overlap
+        // its adjustment clips, so while one is active they show nothing.
+        key(t.id) {
+            AdjustmentGroup(vm, t) {
+                PreviewStack(vm, index, topLane, adjustmentActive)
+                if (t.video) LaneLayers(vm, t)
+                if (t.video && (adjustmentActive || index < topLane)) TextLayer(vm, t)
+            }
+        }
     } else {
         PreviewStack(vm, index, topLane, adjustmentActive)
-        if (t.pictures) key(t.id) { LaneLayers(vm, t) }
-        else if (t.captions && (adjustmentActive || index < topLane)) key(t.id) { TextLayer(vm, t) }
+        if (t.video) key(t.id) { LaneLayers(vm, t) }
+        if (t.video && (adjustmentActive || index < topLane)) key("text-${t.id}") { TextLayer(vm, t) }
     }
 }
 
@@ -1503,7 +1511,7 @@ private fun PreviewStack(vm: EditorViewModel, endExclusive: Int, topLane: Int, a
 private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, content: @Composable () -> Unit) {
     val activeId by remember(t.id) { derivedStateOf {
         if (t.id in vm.hiddenTracks) null
-        else vm.tracks.firstOrNull { it.id == t.id }?.clipAt(vm.playheadUs)?.id
+        else vm.tracks.firstOrNull { it.id == t.id }?.clipAt(vm.playheadUs)?.takeIf { it.isAdjustment }?.id
     } }
     val adjClip = activeId?.let { id -> t.clips.firstOrNull { it.id == id } }
     val shaderWanted = adjClip != null && Build.VERSION.SDK_INT >= 33
@@ -1524,7 +1532,7 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
             // Read at draw time, like the lanes: the transform follows the playhead every frame
             // without recomposing, and stops exactly at the clip's edges.
             if (t.id in vm.hiddenTracks) return@graphicsLayer
-            val c = vm.tracks.firstOrNull { it.id == t.id }?.clipAt(vm.playheadUs) ?: return@graphicsLayer
+            val c = vm.tracks.firstOrNull { it.id == t.id }?.clipAt(vm.playheadUs)?.takeIf { it.isAdjustment } ?: return@graphicsLayer
             val local = vm.playheadUs - c.startUs
             val tf = c.tfAt(local)
             val opacity = c.opacityAt(local).coerceIn(0f, 1f)

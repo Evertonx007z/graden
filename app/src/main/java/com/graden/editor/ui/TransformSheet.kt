@@ -90,10 +90,6 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
         locked -> "Layer locked"
         tab == 5 -> null
         c.isAdjustment && tab == 0 -> null
-        tab == 1 -> "Fixed for the whole clip · the picture stays put"
-        tab == 2 -> "Cut the picture's edges, in percent"
-        tab == 3 -> "Timing between keyframes, per property if picked"
-        tab == 4 -> "The shutter smears the keyframed movement"
         !inside -> "Playhead is outside this clip"
         c.keys.isNotEmpty() -> "◆ Sets the keyframe at the playhead"
         else -> "Drag the pad, or set exact values"
@@ -105,13 +101,13 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
         4 -> c.motionBlur.tune > 0f
         else -> false
     }
-    if (!(tab == 3 && vm.curveGraphOpen) && (note != null || (changed && !locked && tab != 5))) Row(
+    if (!(tab == 3 && vm.curveGraphOpen) && (note != null || (changed && !locked && tab != 0 && tab != 5))) Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (note != null) Text(note, color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
         else Spacer(Modifier.weight(1f))
-        if (changed && !locked && tab != 5) Text(
+        if (changed && !locked && tab != 0 && tab != 5) Text(
             "Reset", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
                 .clickable {
@@ -196,6 +192,7 @@ private fun PresetPanel(
 ) {
     var query by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
+    var deleteFolder by remember { mutableStateOf<PresetFolder?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) vm.importTransformPresets(uris)
     }
@@ -266,9 +263,25 @@ private fun PresetPanel(
                     PresetRow(vm, p, depth = 0, showPath = true) { vm.applyTransformPreset(p) }
                 }
             } else {
-                for (folder in orderedRoots) folderItems(vm, folder, 0, expanded, onExpanded)
+                for (folder in orderedRoots) folderItems(vm, folder, 0, expanded, onExpanded) { deleteFolder = it }
             }
         }
+    }
+    deleteFolder?.let { folder ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { deleteFolder = null },
+            title = { Text("Delete folder?") },
+            text = { Text("Delete \"${folder.name}\" and its ${folder.count} presets? This cannot be undone.") },
+            confirmButton = {
+                Text("Delete", color = Palette.Accent, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable { vm.deleteTransformPresetFolder(folder.path); deleteFolder = null }
+                        .padding(horizontal = 12.dp, vertical = 8.dp))
+            },
+            dismissButton = {
+                Text("Cancel", color = Palette.TextDim,
+                    modifier = Modifier.clickable { deleteFolder = null }.padding(horizontal = 12.dp, vertical = 8.dp))
+            },
+        )
     }
 }
 
@@ -276,6 +289,7 @@ private fun PresetPanel(
 private fun androidx.compose.foundation.lazy.LazyListScope.folderItems(
     vm: EditorViewModel, folder: PresetFolder, depth: Int,
     expanded: Set<String>, onExpanded: (Set<String>) -> Unit,
+    onDeleteFolder: (PresetFolder) -> Unit,
 ) {
     val open = folder.path in expanded
     item(key = "f-${folder.path}") {
@@ -295,11 +309,15 @@ private fun androidx.compose.foundation.lazy.LazyListScope.folderItems(
                 modifier = Modifier.padding(start = 8.dp).weight(1f),
             )
             Text("${folder.count}", color = Palette.TextDim, fontSize = 12.sp)
+            Icon(
+                Lucide.Trash, "Delete folder", tint = Palette.TextDim,
+                modifier = Modifier.padding(start = 10.dp).size(16.dp).clickable { onDeleteFolder(folder) },
+            )
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
     }
     if (open) {
-        for (sub in folder.folders.values) folderItems(vm, sub, depth + 1, expanded, onExpanded)
+        for (sub in folder.folders.values) folderItems(vm, sub, depth + 1, expanded, onExpanded, onDeleteFolder)
         itemsIndexed(folder.presets, key = { i, p -> "${folder.path}-$i-${p.name}" }) { _, p ->
             PresetRow(vm, p, depth = depth + 1, showPath = false) { vm.applyTransformPreset(p) }
         }
@@ -471,6 +489,18 @@ private fun KeyBar(vm: EditorViewModel, c: Clip, enabled: Boolean) {
             )
         }
         BarKey(Lucide.ChevronRight, "Next keyframe", 32.dp, enabled = c.keys.isNotEmpty()) { vm.jumpTransformKey(true) }
+        val tf = vm.shownTf(c)
+        if (enabled && (tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f || tf.skew != 0f || vm.shownOpacity(c) != 1f)) {
+            Spacer(Modifier.weight(1f))
+            Text(
+                "Reset", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
+                    .clickable {
+                        vm.editTransform { it.copy(x = 0f, y = 0f, scale = 1f, rot = 0f, skew = 0f, skewAxis = 0f) }
+                        vm.setTransformOpacity(1f)
+                    }.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
     }
 }
 

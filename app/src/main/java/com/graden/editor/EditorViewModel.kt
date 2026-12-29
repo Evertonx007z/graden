@@ -530,8 +530,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** Rule 1: the highest video layer that is not hidden and has a clip at [us]. */
     private fun topVideoAt(us: Long): Located? {
         for (t in tracks.asReversed()) {
-            if (!t.pictures || t.id in hiddenTracks) continue
-            t.clipAt(us)?.let { return Located(t.id, it, it.startUs) }
+            if (!t.video || t.id in hiddenTracks) continue
+            t.clipAt(us)?.takeIf { it.assetId >= 0 }?.let { return Located(t.id, it, it.startUs) }
         }
         return null
     }
@@ -1720,13 +1720,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private fun targetLane(video: Boolean, laneKey: Int, exceptClip: Long?): Int {
         val lane = tracks.firstOrNull { it.id == laneKey }
         // Rule 5: with no other video anywhere, video can only go on V0.
-        val noOtherVideo = tracks.none { t -> t.pictures && t.clips.any { it.id != exceptClip } }
+        val noOtherVideo = tracks.none { t -> t.video && t.clips.any { it.id != exceptClip && it.assetId >= 0 } }
         return when {
             !video -> if (lane != null && !lane.video && lane.id !in lockedTracks) lane.id else NEW_AUDIO
             noOtherVideo -> V0
-            lane != null && lane.pictures && lane.id !in lockedTracks -> lane.id
+            // Any visual lane takes any visual clip: video, text and adjustment share lanes.
+            lane != null && lane.video && lane.id !in lockedTracks -> lane.id
             // Over the audio lanes or below them: the nearest video layer is the base.
-            laneKey == NEW_AUDIO || (lane != null && !lane.pictures) -> V0
+            laneKey == NEW_AUDIO || (lane != null && !lane.video) -> V0
             else -> NEW_VIDEO
         }
     }
@@ -2726,7 +2727,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // Which lane here each copied lane goes to; null: a new one.
         val taken = HashSet<Int>()
         val dest: Map<Int, Track?> = lanes.associate { s ->
-            fun fits(d: Track) = d.video == s.video && d.captions == s.captions && d.adjustment == s.adjustment && d.id !in taken
+            fun fits(d: Track) = d.video == s.video && d.id !in taken
             val d = tracks.firstOrNull { it.name == s.name && fits(it) }
             d?.let { taken += it.id }
             s.id to d
@@ -2943,7 +2944,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // (delete, trim, mover para fora). A V0 cola desde o zero; as outras mantêm onde o primeiro clip está.
         return list.map { t ->
             // Adjustment lanes never pack: their clips keep their exact frame places.
-            if (isGlued(t.id) && !t.adjustment) t.copy(clips = pack(t.clips, if (t.id == V0) 0L else t.clips.firstOrNull()?.startUs ?: 0L)) else t
+            if (isGlued(t.id) && t.clips.none { it.isAdjustment }) t.copy(clips = pack(t.clips, if (t.id == V0) 0L else t.clips.firstOrNull()?.startUs ?: 0L)) else t
         }
     }
 
@@ -2961,7 +2962,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
         for (id in ids) if (id !in layers) {
             val lane = tracks.first { it.id == id }
-            if (lane.adjustment) continue
             layerActive[id] = 0
             layers[id] = LayerPlayer(getApplication(), audioOnly = !lane.video, probeName = "T$id") { active -> layerActive[id] = active }
         }
@@ -3424,7 +3424,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 cur?.let { it.copy(gain = it.gain * (mix ?: 1f)) }, current?.snd?.pitch ?: 0f,
                 oth?.let { it.copy(gain = it.gain * (if (mix == null) 1f else 1f - mix)) }, (parked ?: other)?.snd?.pitch ?: 0f,
             )
-            val visible = t.pictures && current != null && assets[current.assetId]?.offline != true
+            val visible = t.video && current != null && current.assetId >= 0 && assets[current.assetId]?.offline != true
             if (trackVisible[t.id] != visible) trackVisible[t.id] = visible
         }
         if (only == null) updateStill()
@@ -4877,6 +4877,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteTransformPreset(name: String) = storeTransformPresets(transformPresets.filter { it.name != name })
+
+    /** Deletes a whole preset folder: own presets for "My Presets", else the imported bin path. */
+    fun deleteTransformPresetFolder(path: String) = storeTransformPresets(transformPresets.filter { p ->
+        if (path == "My Presets") p.imported
+        else if (path == "Imported") !(p.imported && " ▸ " !in p.name)
+        else !(p.imported && (p.name == path || p.name.startsWith("$path ▸ ")))
+    })
 
     /** Puts [p] on the Transform sheet's clip, as part of the sheet's visit, so undo and ✕ take it back. */
     fun applyTransformPreset(p: TransformPreset) {
@@ -7114,8 +7121,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // A caption stays on caption layers: its own, or another one it is dragged over.
         // An adjustment clip stays on adjustment layers, or opens a new one above the top.
         val target = when {
-            l.clip.isCaption -> tracks.firstOrNull { it.id == laneKey && it.captions && it.id !in lockedTracks }?.id ?: l.trackId
-            l.clip.isAdjustment -> tracks.firstOrNull { it.id == laneKey && it.adjustment && it.id !in lockedTracks }?.id
+            l.clip.isCaption -> tracks.firstOrNull { it.id == laneKey && it.video && it.id !in lockedTracks }?.id
+                ?: if (laneKey == NEW_VIDEO) NEW_VIDEO else l.trackId
+            l.clip.isAdjustment -> tracks.firstOrNull { it.id == laneKey && it.video && it.id !in lockedTracks }?.id
                 ?: if (laneKey == NEW_VIDEO) NEW_ADJUSTMENT else l.trackId
             laneKey == null -> l.trackId
             else -> targetLane(video, laneKey, l.clip.id)
@@ -7260,14 +7268,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (picked != null && laneKey != null) {
             val pickedTrack = tracks.first { it.id == picked.trackId }
             val dest = when {
-                picked.clip.isCaption -> tracks.firstOrNull { it.id == laneKey && it.captions && it.id !in lockedTracks }?.id ?: picked.trackId
-                picked.clip.isAdjustment -> tracks.firstOrNull { it.id == laneKey && it.adjustment && it.id !in lockedTracks }?.id
+                picked.clip.isCaption -> tracks.firstOrNull { it.id == laneKey && it.video && it.id !in lockedTracks }?.id
+                    ?: if (laneKey == NEW_VIDEO) NEW_VIDEO else picked.trackId
+                picked.clip.isAdjustment -> tracks.firstOrNull { it.id == laneKey && it.video && it.id !in lockedTracks }?.id
                     ?: if (laneKey == NEW_VIDEO) NEW_ADJUSTMENT else picked.trackId
                 else -> targetLane(pickedTrack.video, laneKey, picked.clip.id)
             }
-            val kindLanes = tracks.filter {
-                it.video == pickedTrack.video && it.captions == pickedTrack.captions && it.adjustment == pickedTrack.adjustment
-            }
+            val kindLanes = tracks.filter { it.video == pickedTrack.video }
             val pickedIdx = kindLanes.indexOfFirst { it.id == picked.trackId }
             val destIdx = when (dest) {
                 NEW_VIDEO, NEW_ADJUSTMENT -> -1
@@ -7277,7 +7284,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val steps = destIdx - pickedIdx
             groupTargetTracks = g.mapNotNull { l ->
                 val lt = tracks.first { it.id == l.trackId }
-                if (lt.video != pickedTrack.video || lt.captions != pickedTrack.captions || lt.adjustment != pickedTrack.adjustment) return@mapNotNull null
+                if (lt.video != pickedTrack.video) return@mapNotNull null
                 val idx = kindLanes.indexOfFirst { it.id == l.trackId } + steps
                 val d = when {
                     idx < 0 -> if (pickedTrack.adjustment) NEW_ADJUSTMENT else NEW_VIDEO
