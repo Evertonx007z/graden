@@ -4468,7 +4468,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The picture clip the motion tools act on: the selected one. */
     fun motionClip(): Clip? = selectedClipId?.let(::locate)?.clip?.takeIf {
-        it.isAdjustment || (!it.isCaption && assets[it.assetId]?.isAudio == false)
+        it.isAdjustment || it.isCaption || assets[it.assetId]?.isAudio == false
     }
 
     private fun editMotion(live: Boolean = false, f: (Clip) -> Clip) {

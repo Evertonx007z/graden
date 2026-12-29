@@ -1739,7 +1739,12 @@ private fun TextLayer(vm: EditorViewModel, t: com.graden.editor.Track) {
         val area = com.graden.editor.CaptionRender.videoRect(vm.tracks, vm.assets, vm.hiddenTracks, us, size.width, size.height, vm.meta.scaling == "Fill")
         // An animation being tried out in the text panel plays here, at its own time.
         val demo = vm.textDemo?.takeIf { it.first == clip.id }?.second
-        drawIntoCanvas { c -> com.graden.editor.CaptionRender.draw(c.nativeCanvas, cap, area, demo ?: (us - clip.startUs), clip.durationUs) }
+        drawIntoCanvas { c ->
+            com.graden.editor.CaptionRender.draw(
+                c.nativeCanvas, cap, area, demo ?: (us - clip.startUs), clip.durationUs,
+                clip.tfAt(us - clip.startUs), clip.opacityAt(us - clip.startUs),
+            )
+        }
     }
 }
 
@@ -2595,6 +2600,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         Tool(Lucide.FontAa, "Font", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 1) } }
         Tool(Lucide.Palette, "Style", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 2) } }
         Tool(Lucide.AnimIn, "Animate", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 3) } }
+        Tool(Lucide.Move, "Transform", width = 64.dp) { vm.openTransform() }
         val canSplit by remember { derivedStateOf { vm.canSplit } }
         Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
         CutTools(vm, canSplit)

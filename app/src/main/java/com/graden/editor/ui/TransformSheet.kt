@@ -133,7 +133,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
         4 -> BlurTab(vm, c, !locked, Modifier.weight(1f))
         else -> PresetPanel(vm, Modifier.weight(1f), expandedFolders) { expandedFolders = it }
     }
-    TransformTabBar(tab) {
+    TransformTabBar(tab, caption = c.isCaption) {
         tab = it
         if (it == 3) vm.prepareTransformCurve()
     }
@@ -141,16 +141,18 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
 
 /** The Transform tabs along the bottom: icon over label, the picked one lit. */
 @Composable
-private fun TransformTabBar(tab: Int, onPick: (Int) -> Unit) {
+private fun TransformTabBar(tab: Int, caption: Boolean = false, onPick: (Int) -> Unit) {
+    // Crop and Motion Blur do not draw on text, so a caption does not offer them.
     val tabs = listOf(
-        Lucide.Move to "Move", Lucide.Gyro to "Pivot", Lucide.Crop to "Crop",
-        Lucide.Activity to "Curve", Lucide.Droplet to "Blur", Lucide.Settings to "Presets",
-    )
+        0 to (Lucide.Move to "Move"), 1 to (Lucide.Gyro to "Pivot"), 2 to (Lucide.Crop to "Crop"),
+        3 to (Lucide.Activity to "Curve"), 4 to (Lucide.Droplet to "Blur"), 5 to (Lucide.Settings to "Presets"),
+    ).filter { !caption || (it.first != 2 && it.first != 4) }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        tabs.forEachIndexed { i, (icon, label) ->
+        tabs.forEach { (i, iconLabel) ->
+            val (icon, label) = iconLabel
             val on = tab == i
             Column(
                 Modifier.weight(1f).clip(RoundedCornerShape(12.dp))

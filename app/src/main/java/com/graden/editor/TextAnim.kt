@@ -33,6 +33,11 @@ object TextAnim {
         Kind("type", "Typewriter"),
         Kind("wipe", "Wipe"),
         Kind("blink", "Flicker"),
+        Kind("swing", "Swing"),
+        Kind("tilt", "Tilt"),
+        Kind("stretch", "Stretch"),
+        Kind("elastic", "Elastic"),
+        Kind("glide", "Glide"),
     )
     private val names = ALL.associate { it.id to it.name }
     fun name(id: String) = names[id] ?: "None"
@@ -42,8 +47,8 @@ object TextAnim {
      * [reveal]: how much of the text shows, letter by letter (1 all); [wipe]: how much, from the left (1 all).
      */
     class State(var alpha: Float = 1f, var dx: Float = 0f, var dy: Float = 0f, var scale: Float = 1f, var rot: Float = 0f,
-                var reveal: Float = 1f, var wipe: Float = 1f) {
-        val still: Boolean get() = alpha >= 1f && dx == 0f && dy == 0f && scale == 1f && rot == 0f && reveal >= 1f && wipe >= 1f
+                var reveal: Float = 1f, var wipe: Float = 1f, var sx: Float = 1f, var sy: Float = 1f) {
+        val still: Boolean get() = alpha >= 1f && dx == 0f && dy == 0f && scale == 1f && rot == 0f && reveal >= 1f && wipe >= 1f && sx == 1f && sy == 1f
     }
 
     /** The shape at [t] µs into a text that lasts [durUs], with [cap]'s in and out. */
@@ -87,6 +92,11 @@ object TextAnim {
             "type" -> s.reveal = p
             "wipe" -> s.wipe = e
             "blink" -> s.alpha = if (p >= 1f) 1f else (if (sin(p * 9f * PI.toFloat()) > -0.2f) p.coerceAtLeast(0.15f) else 0f)
+            "swing" -> { s.alpha = min(1f, p * 4f); s.rot = (exp(-4f * p) * sin(p * 4f * PI.toFloat())).toFloat() * 14f * (1f - p) }
+            "tilt" -> { s.alpha = e; s.rot = (1f - e) * -12f; s.dy = (1f - e) * 0.5f }
+            "stretch" -> { s.alpha = e; s.sx = 1.8f - 0.8f * e; s.sy = 0.6f + 0.4f * e }
+            "elastic" -> { s.alpha = min(1f, p * 4f); s.scale = max(0.01f, 1f - (exp(-5f * p) * cos(p * 3.5f * PI.toFloat())).toFloat() * (1f - p)) }
+            "glide" -> { s.alpha = e; s.dx = (1f - e) * 6f }
         }
     }
 }

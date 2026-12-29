@@ -867,14 +867,18 @@ class Compositor(private val context: Context, private val project: ExportProjec
         val cw = canvas[2]; val ch = canvas[3]
         val area = com.graden.editor.CaptionRender.videoRect(project.tracks, project.assets, project.hidden, us, cw.toFloat(), ch.toFloat(), project.meta.scaling == "Fill")
         val into = us - clip.startUs
-        val moving = com.graden.editor.TextAnim.moving(cap, into, clip.durationUs)
-        val key = cap.hashCode().toString() + "@" + area.toShortString() + (if (moving) "#$into" else "")
+        val moving = com.graden.editor.TextAnim.moving(cap, into, clip.durationUs) || clip.keys.isNotEmpty()
+        val key = cap.hashCode().toString() + "@" + area.toShortString() + clip.tf.hashCode() +
+            (if (moving) "#$into" else "")
         val tt = textTex.getOrPut(t.id) { TextTex() }
         if (key != tt.key || tt.tex == 0) {
             // One picture per lane, cleared and drawn again, so an animating text doesn't make a new one every frame.
             val bmp = tt.bmp?.takeIf { it.width == cw && it.height == ch } ?: android.graphics.Bitmap.createBitmap(cw, ch, android.graphics.Bitmap.Config.ARGB_8888).also { tt.bmp?.recycle(); tt.bmp = it }
             bmp.eraseColor(0)
-            com.graden.editor.CaptionRender.draw(android.graphics.Canvas(bmp), cap, area, into, clip.durationUs)
+            com.graden.editor.CaptionRender.draw(
+                android.graphics.Canvas(bmp), cap, area, into, clip.durationUs,
+                clip.tfAt(into), clip.opacityAt(into),
+            )
             if (tt.tex == 0) tt.tex = IntArray(1).also { GLES20.glGenTextures(1, it, 0) }[0]
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tt.tex)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)

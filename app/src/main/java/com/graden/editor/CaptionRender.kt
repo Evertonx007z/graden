@@ -110,17 +110,27 @@ object CaptionRender {
     }
 
     /** Draws [cap] through [c] on the video at [area] (pixels of the canvas [c] draws on), [t] µs into its [durUs]. */
-    fun draw(c: Canvas, cap: Caption, area: RectF, t: Long = Long.MAX_VALUE / 4, durUs: Long = Long.MAX_VALUE / 2) {
+    fun draw(c: Canvas, cap: Caption, area: RectF, t: Long = Long.MAX_VALUE / 4, durUs: Long = Long.MAX_VALUE / 2,
+             tf: Tf = Tf(), clipOpacity: Float = 1f) {
         val a = if (t == Long.MAX_VALUE / 4) TextAnim.State() else TextAnim.at(cap, t, durUs)
-        val alpha = a.alpha * cap.look.opacity
+        val alpha = a.alpha * cap.look.opacity * clipOpacity
         if (alpha <= 0.003f || a.wipe <= 0f) return
         val d = lay(cap, area, a.reveal) ?: return
         val l = cap.look
         val size = d.size
         c.save()
+        // The clip's Transform, around its pivot on the canvas, over the text's own place.
+        if (!tf.isIdentity) {
+            val px = area.left + tf.pivotX * area.width()
+            val py = area.top + tf.pivotY * area.height()
+            c.translate(area.centerX() + tf.x * area.width(), area.centerY() + tf.y * area.height())
+            if (tf.rot != 0f) c.rotate(tf.rot)
+            c.scale(tf.scale * if (tf.flipH) -1f else 1f, tf.scale * if (tf.flipV) -1f else 1f)
+            c.translate(-px, -py)
+        }
         c.translate(d.cx + a.dx * size, d.cy + a.dy * size)
         if (cap.rot + a.rot != 0f) c.rotate(cap.rot + a.rot)
-        if (a.scale != 1f) c.scale(a.scale, a.scale)
+        if (a.scale != 1f || a.sx != 1f || a.sy != 1f) c.scale(a.scale * a.sx, a.scale * a.sy)
         // From here the text's own box, centred on its middle.
         val left = -d.w / 2; val top = -d.h / 2
         val pad = size * 0.6f
