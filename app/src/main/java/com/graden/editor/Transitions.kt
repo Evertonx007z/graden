@@ -215,3 +215,28 @@ object Transitions {
     val byId: Map<String, Transition> = all.associateBy { it.id }
     val groups: List<String> = all.map { it.group }.distinct()
 }
+
+/** The IN/OUT animation look of this clip [localUs] into it, or null when neither is running. */
+fun Clip.lookAt(localUs: Long): Look? {
+    var look: Look? = null
+    animIn?.let { fx ->
+        val def = Transitions.byId[fx.type]
+        if (def != null && fx.durationUs > 0 && localUs < fx.durationUs)
+            look = Look().also { def.into(it, localUs.toFloat() / fx.durationUs) }
+    }
+    animOut?.let { fx ->
+        val def = Transitions.byId[fx.type]
+        val left = durationUs - localUs
+        if (def != null && fx.durationUs > 0 && left < fx.durationUs)
+            look = (look ?: Look()).also { def.out(it, 1f - left.toFloat() / fx.durationUs) }
+    }
+    return look
+}
+
+/** This transform with a transition [look] over it: moved, scaled, turned and masked as the look says. */
+fun Tf.withLook(look: Look?): Tf = if (look == null) this else copy(
+    x = x + look.tx, y = y + look.ty,
+    scale = scale * look.sx, rot = rot + look.rot,
+    cropL = maxOf(cropL, look.left), cropT = maxOf(cropT, look.top),
+    cropR = maxOf(cropR, 1f - look.right), cropB = maxOf(cropB, 1f - look.bottom),
+)

@@ -117,6 +117,8 @@ import com.graden.editor.DeviceProfiler
 import com.graden.editor.EditorViewModel
 import com.graden.editor.opacityAt
 import com.graden.editor.tfAt
+import com.graden.editor.lookAt
+import com.graden.editor.withLook
 import com.graden.editor.EditorViewModel.Selection
 import com.graden.editor.timecode
 import kotlin.math.min
@@ -1537,8 +1539,9 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
             if (t.id in vm.hiddenTracks) return@graphicsLayer
             val c = vm.tracks.firstOrNull { it.id == t.id }?.clipAt(vm.playheadUs)?.takeIf { it.isAdjustment } ?: return@graphicsLayer
             val local = vm.playheadUs - c.startUs
-            val tf = c.tfAt(local)
-            val opacity = c.opacityAt(local).coerceIn(0f, 1f)
+            val look = c.lookAt(local)
+            val tf = c.tfAt(local).withLook(look)
+            val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
             if (shader != null && c.id == adjClip?.id) {
                 val taps = vm.shutterTapsFor(c)
                 shader.setFloatUniform("uSize", size.width.toFloat(), size.height.toFloat())
@@ -2588,6 +2591,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         // An adjustment layer: Transform (with presets), split, delete, duplicate and copy.
         // Its length in frames is set in Transform; its edges trim on the timeline.
         Tool(Lucide.Move, "Transform", width = 64.dp, tinted = true) { vm.openTransform() }
+        Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
         val canSplit by remember { derivedStateOf { vm.canSplit } }
         Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
         CutTools(vm, canSplit)

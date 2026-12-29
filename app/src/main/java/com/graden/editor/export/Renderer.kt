@@ -35,6 +35,8 @@ import com.graden.editor.motionBlurUniforms
 import com.graden.editor.shutterTaps
 import com.graden.editor.opacityAt
 import com.graden.editor.tfAt
+import com.graden.editor.lookAt
+import com.graden.editor.withLook
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -1025,8 +1027,9 @@ class Compositor(private val context: Context, private val project: ExportProjec
 
     private fun drawAdjustment(c: Clip, us: Long) {
         val local = us - c.startUs
-        val tf = c.tfAt(local)
-        val opacity = c.opacityAt(local).coerceIn(0f, 1f)
+        val look = c.lookAt(local)
+        val tf = c.tfAt(local).withLook(look)
+        val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
         if (opacity <= 0.001f || abs(tf.scale) < 1e-4f) return
         adjBuffers()
         val main = drawFbo
