@@ -1,0 +1,210 @@
+package com.graden.editor.export
+
+import android.opengl.GLES20
+import android.opengl.GLES30
+import com.graden.editor.Efx
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/*
+ * The export's Deep Glow and RGB Split: the bright light is taken out, halved down step by step, blurred at three
+ * widths (radius/10, radius/3, radius) and added back in linear light.
+ * Based on AbsentMotion by the AbsentMotion authors (Apache 2.0).
+ */
+internal class EfxPass(
+    private val link: (String, String) -> Int,
+    private val drawQuad: (Int) -> Unit,
+    private val tenBit: Boolean,
+) {
+    private class Target(val tex: Int, val fbo: Int, val w: Int, val h: Int)
+
+    private val targets = HashMap<String, Target>()
+    private var light = 0
+    private var copy = 0
+    private var blur = 0
+    private var mix = 0
+
+    private fun target(name: String, w: Int, h: Int): Target {
+        targets[name]?.let {
+            if (it.w == w && it.h == h) return it
+            GLES20.glDeleteTextures(1, intArrayOf(it.tex), 0)
+            GLES30.glDeleteFramebuffers(1, intArrayOf(it.fbo), 0)
+        }
+        val ids = IntArray(2)
+        GLES20.glGenTextures(1, ids, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
+        GLES30.glTexStorage2D(GLES20.GL_TEXTURE_2D, 1, if (tenBit) GLES30.GL_RGBA16F else GLES30.GL_RGBA8, w, h)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES30.glGenFramebuffers(1, ids, 1)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ids[1])
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, ids[0], 0)
+        return Target(ids[0], ids[1], w, h).also { targets[name] = it }
+    }
+
+    private fun loc(p: Int, n: String) = GLES20.glGetUniformLocation(p, n)
+
+    private fun bind(unit: Int, tex: Int) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+    }
+
+    private fun into(t: Target) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, t.fbo)
+        GLES20.glViewport(0, 0, t.w, t.h)
+    }
+
+    /** One Gaussian blur of [sigma] output pixels, on the smallest copy that still holds it. */
+    private fun blurred(slot: Int, levels: MutableList<Target>, sigma: Float, outW: Int, outH: Int): Int {
+        var level = 0
+        while (level < 7 && sigma / (2 shl level) > 6f) level++
+        while (levels.size <= level) {
+            val from = levels.last()
+            val n = levels.size
+            val to = target("level$n", max(1, outW / (2 shl n)), max(1, outH / (2 shl n)))
+            into(to)
+            GLES20.glUseProgram(copy)
+            bind(0, from.tex)
+            GLES20.glUniform1i(loc(copy, "uSrc"), 0)
+            drawQuad(copy)
+            levels += to
+        }
+        val src = levels[level]
+        val a = target("a$slot", src.w, src.h)
+        val b = target("b$slot", src.w, src.h)
+        val s = min(sigma / (2 shl level), 6f).coerceAtLeast(0.5f)
+        GLES20.glUseProgram(blur)
+        GLES20.glUniform1i(loc(blur, "uSrc"), 0)
+        GLES20.glUniform1f(loc(blur, "uSigma"), s)
+        into(a)
+        bind(0, src.tex)
+        GLES20.glUniform2f(loc(blur, "uStep"), 1f / src.w, 0f)
+        drawQuad(blur)
+        into(b)
+        bind(0, a.tex)
+        GLES20.glUniform2f(loc(blur, "uStep"), 0f, 1f / src.h)
+        drawQuad(blur)
+        return b.tex
+    }
+
+    /** Draws [srcTex] with the effects into [main]. Blending and the scissor must be off. */
+    fun draw(e: Efx, opacity: Float, srcTex: Int, main: Int, canvas: IntArray, outW: Int, outH: Int) {
+        if (mix == 0) {
+            light = link(Compositor.COPY_VERTEX, LIGHT)
+            copy = link(Compositor.COPY_VERTEX, COPY)
+            blur = link(Compositor.COPY_VERTEX, BLUR)
+            mix = link(Compositor.COPY_VERTEX, MIX)
+        }
+        val gain = e.glow * opacity
+        var glows = intArrayOf(srcTex, srcTex, srcTex)
+        if (gain > 0f) {
+            val first = target("level0", max(1, outW / 2), max(1, outH / 2))
+            into(first)
+            GLES20.glUseProgram(light)
+            bind(0, srcTex)
+            GLES20.glUniform1i(loc(light, "uSrc"), 0)
+            GLES20.glUniform1f(loc(light, "uThreshold"), e.threshold)
+            drawQuad(light)
+            val levels = mutableListOf(first)
+            val r = e.radius * canvas[3]
+            glows = intArrayOf(
+                blurred(0, levels, r / 10f, outW, outH),
+                blurred(1, levels, r / 3f, outW, outH),
+                blurred(2, levels, r, outW, outH),
+            )
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, main)
+        GLES20.glViewport(0, 0, outW, outH)
+        GLES20.glUseProgram(mix)
+        bind(0, srcTex)
+        bind(1, glows[0])
+        bind(2, glows[1])
+        bind(3, glows[2])
+        listOf("uSrc", "uCore", "uWide", "uWider").forEachIndexed { i, n -> GLES20.glUniform1i(loc(mix, n), i) }
+        GLES20.glUniform4f(loc(mix, "uRect"), canvas[0].toFloat() / outW, canvas[1].toFloat() / outH,
+            canvas[2].toFloat() / outW, canvas[3].toFloat() / outH)
+        val a = Math.toRadians(e.angle.toDouble())
+        val split = e.split * opacity
+        GLES20.glUniform2f(loc(mix, "uSplit"), (cos(a) * split).toFloat(), (sin(a) * split).toFloat())
+        GLES20.glUniform1f(loc(mix, "uGain"), gain)
+        drawQuad(mix)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    private companion object {
+        const val LIGHT = """
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D uSrc;
+uniform float uThreshold;
+void main() {
+    vec3 s = clamp(texture2D(uSrc, vUv).rgb, 0.0, 1.0);
+    float l = dot(s, vec3(0.2126, 0.7152, 0.0722));
+    float k = 0.3;
+    float x = clamp(l - uThreshold + k, 0.0, 2.0 * k);
+    float w = clamp(max(x * x / (4.0 * k), l - uThreshold) / max(l, 0.0001), 0.0, 1.0);
+    gl_FragColor = vec4(sqrt(s * s * (s * 0.2 + 0.8) * w), 1.0);
+}
+"""
+        const val COPY = """
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D uSrc;
+void main() { gl_FragColor = texture2D(uSrc, vUv); }
+"""
+        const val BLUR = """
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D uSrc;
+uniform vec2 uStep;
+uniform float uSigma;
+void main() {
+    vec3 sum = vec3(0.0);
+    float total = 0.0;
+    for (int i = -18; i <= 18; i++) {
+        float x = float(i);
+        float w = exp(-0.5 * x * x / (uSigma * uSigma));
+        sum += w * texture2D(uSrc, vUv + uStep * x).rgb;
+        total += w;
+    }
+    gl_FragColor = vec4(sum / total, 1.0);
+}
+"""
+        const val MIX = """
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D uSrc;
+uniform sampler2D uCore;
+uniform sampler2D uWide;
+uniform sampler2D uWider;
+uniform vec4 uRect;
+uniform vec2 uSplit;
+uniform float uGain;
+
+vec3 at(vec2 uv) {
+    vec2 o = uRect.xy + clamp(uv, 0.0, 1.0) * uRect.zw;
+    vec2 t = vec2(o.x, 1.0 - o.y);
+    vec3 c = texture2D(uSrc, t).rgb;
+    if (uGain <= 0.0) return c;
+    vec3 a = texture2D(uCore, t).rgb;
+    vec3 b = texture2D(uWide, t).rgb;
+    vec3 d = texture2D(uWider, t).rgb;
+    vec3 g = (a * a + 0.595 * b * b + 0.354 * d * d) * 4.0 * uGain;
+    c = clamp(c, 0.0, 1.0);
+    vec3 base = c * c * (c * 0.2 + 0.8);
+    vec3 room = max(1.0 - base, 0.0001);
+    vec3 y = base + room * (1.0 - exp(-g / room));
+    return pow(max(y, 0.0), vec3(1.0 / 2.2));
+}
+void main() {
+    vec2 uv = (vec2(vUv.x, 1.0 - vUv.y) - uRect.xy) / uRect.zw;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { gl_FragColor = texture2D(uSrc, vUv); return; }
+    gl_FragColor = vec4(at(uv - uSplit).r, at(uv).g, at(uv + uSplit).b, 1.0);
+}
+"""
+    }
+}

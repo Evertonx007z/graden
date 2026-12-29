@@ -432,10 +432,11 @@ private fun CropTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Mo
 private fun EffectsTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Modifier) {
     val e = c.efx
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
-        ValueSlider("Glow", e.glow * 100f, 0f, 200f, "%.0f%%", enabled, 0f, 300f) { v -> vm.setEfx(e.copy(glow = v / 100f)) }
-        ValueSlider("Radius", e.radius * 100f, 0.5f, 10f, "%.1f%%", enabled, 0.5f, 20f) { v -> vm.setEfx(e.copy(radius = v / 100f)) }
-        ValueSlider("Threshold", e.threshold * 100f, 0f, 95f, "%.0f%%", enabled, 0f, 95f) { v -> vm.setEfx(e.copy(threshold = v / 100f)) }
-        ValueSlider("RGB split", e.split * 100f, 0f, 3f, "%.2f%%", enabled, 0f, 10f) { v -> vm.setEfx(e.copy(split = v / 100f)) }
+        ValueSlider("Glow", e.glow * 100f, 0f, 400f, "%.0f%%", enabled, 0f, 1000f) { v -> vm.setEfx(e.copy(glow = v / 100f)) }
+        ValueSlider("Radius", e.radius * 100f, 0.5f, 30f, "%.1f%%", enabled, 0.5f, 50f) { v -> vm.setEfx(e.copy(radius = v / 100f)) }
+        ValueSlider("Threshold", e.threshold * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setEfx(e.copy(threshold = v / 100f)) }
+        // In AbsentMotion's units: 1 moves red and blue an eighth of the picture.
+        ValueSlider("RGB split", e.split * 8f, 0f, 2f, "%.2f", enabled, -8f, 8f) { v -> vm.setEfx(e.copy(split = v / 8f)) }
         ValueSlider("Angle", e.angle, -180f, 180f, "%+.0f°", enabled, -180f, 180f) { v -> vm.setEfx(e.copy(angle = v)) }
     }
 }
