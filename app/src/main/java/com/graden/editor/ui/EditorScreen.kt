@@ -1019,6 +1019,9 @@ private fun HostBar(vm: EditorViewModel, soon: (String) -> Unit, onClose: () -> 
                 Icon(Lucide.ChevronLeft, "Back to projects", tint = Palette.Text, modifier = Modifier.size(15.dp))
             }
         }
+        // Opens the effects panel of the selected clip; dim while nothing suitable is selected.
+        val canOpen = vm.motionClip() != null
+        BarIcon(Lucide.Sparkles, "Effects", tint = if (canOpen) Palette.Accent else Palette.TextDim) { vm.openTransform() }
         Spacer(Modifier.weight(1f))
         BarIcon(Lucide.Magnet, if (vm.snapEnabled) "Snapping on" else "Snapping off", tint = if (vm.snapEnabled) Palette.Accent else Palette.TextDim) {
             vm.snapEnabled = !vm.snapEnabled
@@ -2621,7 +2624,6 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     if (kind == Selection.ADJUSTMENT) {
         // An adjustment layer: Transform (with presets), split, delete, duplicate and copy.
         // Its length in frames is set in Transform; its edges trim on the timeline.
-        Tool(Lucide.Sparkles, "Effects", width = 64.dp, tinted = true) { vm.openTransform() }
         Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
         val canSplit by remember { derivedStateOf { vm.canSplit } }
         Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
@@ -2662,7 +2664,6 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
     if (vm.selectedLinked) Tool(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
     if (kind != Selection.PICTURE) Tool(Lucide.Gauge, "Speed") { vm.openTrim(bySpeed = true) }
-    if (picture) Tool(Lucide.Sparkles, "Effects", width = 64.dp, tinted = true) { vm.openTransform() }
     if (picture) Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
     if (picture) {
         Tool(Lucide.Palette, "Color", tinted = true) { vm.openColor() }
