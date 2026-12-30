@@ -420,6 +420,25 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     // A plain split leaves two clips that continue straight on in the same file. For playback they are
     // one piece, so there is nothing to hand over at the split. Cached per clip list.
     private val joined = HashMap<Int, Pair<List<Clip>, List<Clip>>>()
+
+    private var playStamp: Pair<List<Track>, Set<Int>>? = null
+    private var playList: List<Track> = emptyList()
+
+    /**
+     * The lanes as they play: picture cuts under an adjustment layer's junction transition carry that
+     * transition (see [withInheritedTransitions]). Worked out again only when the timeline or the hidden lanes change.
+     */
+    private fun playTracks(): List<Track> {
+        val st = playStamp
+        if (st == null || st.first !== tracks || st.second !== hiddenTracks) {
+            playList = tracks.withInheritedTransitions(hiddenTracks)
+            playStamp = tracks to hiddenTracks
+        }
+        return playList
+    }
+
+    /** [t] as it plays: the same lane with its inherited transitions filled in. */
+    private fun played(t: Track): Track = playTracks().firstOrNull { it.id == t.id } ?: t
     private val proxyBuilder = ProxyBuilder(app, { id, kind, path ->
         // A job queued for another project can finish after switching; its file must belong to this asset.
         val mine = assets[id]?.let { path.contains("${it.uri.hashCode().toUInt()}_${it.durationUs}") } == true
@@ -3205,9 +3224,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (c == null) return null
         // Made once per clip and kept until the timeline or a proxy changes: playback asks for it every frame.
         val stamp = itemStamp
-        if (stamp == null || stamp.first !== tracks || stamp.second !== playProxies || stamp.third !== proxies) {
+        val playedTracks = playTracks()
+        if (stamp == null || stamp.first !== playedTracks || stamp.second !== playProxies || stamp.third !== proxies) {
             itemCache.clear()
-            itemStamp = Triple(tracks, playProxies, proxies)
+            itemStamp = Triple(playedTracks, playProxies, proxies)
         }
         val cacheKey = if (lane == null) c else Pair(lane.id, c)
         if (itemCache.containsKey(cacheKey)) return itemCache[cacheKey]
@@ -3217,7 +3237,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private val itemCache = HashMap<Any, LayerPlayer.Item?>()
     private var itemStamp: Triple<List<Track>, Map<Int, String>, Map<Int, String>>? = null
 
-    private fun buildItem(c: Clip?, lane: Track? = null): LayerPlayer.Item? {
+    private fun buildItem(c: Clip?, laneIn: Track? = null): LayerPlayer.Item? {
+        val lane = laneIn?.let { played(it) }
         val a = c?.let { assets[it.assetId] }?.takeIf { !it.offline } ?: return null
         var clip: Clip = c
         if (lane != null && lane.pictures) {
@@ -3236,7 +3257,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         return LayerPlayer.Item(clip, source, clip.outUs >= a.durationUs, if (a.isImage) a.mime else null)
     }
 
-    private fun playClips(t: Track): List<Clip> {
+    private fun playClips(laneIn: Track): List<Clip> {
+        val t = played(laneIn)
         joined[t.id]?.let { if (it.first === t.clips) return it.second }
         val out = ArrayList<Clip>(t.clips.size)
         // In time order, so the clip at any moment can be found by halving (see [laneAt]).
@@ -4206,16 +4228,20 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** True if [us] falls inside a transition on lane [t]. */
-    private fun laneFxAt(t: Track, us: Long): Boolean = t.clips.any { c ->
-        val tr = c.transition ?: return@any false
-        us >= c.startUs - tr.durationUs / 2 && us < c.startUs + tr.durationUs / 2 && t.clips.any { it.endUs == c.startUs }
+    private fun laneFxAt(laneIn: Track, us: Long): Boolean {
+        val t = played(laneIn)
+        return t.clips.any { c ->
+            val tr = c.transition ?: return@any false
+            us >= c.startUs - tr.durationUs / 2 && us < c.startUs + tr.durationUs / 2 && t.clips.any { it.endUs == c.startUs }
+        }
     }
 
     /**
      * How lane [t]'s two players are shown right now, or null when it is just showing its current clip.
      * In a transition the player on the clip being left and the one on the clip arriving each get a look.
      */
-    fun laneFx(t: Track): LaneFx? {
+    fun laneFx(laneIn: Track): LaneFx? {
+        val t = played(laneIn)
         val ph = playheadUs
         val active = layerActive[t.id] ?: 0
         for (c in t.clips) {

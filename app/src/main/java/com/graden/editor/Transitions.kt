@@ -362,3 +362,56 @@ fun Track.adjustmentTransitionAt(us: Long): Triple<Clip, Clip, Pair<Look, Look>>
     }
     return null
 }
+
+/**
+ * The lanes as they play and export, with the transitions of adjustment layers passed down.
+ *
+ * A transition put on the junction between two adjustment layers also applies to the cuts under it:
+ * a cut in a picture lane below that adjustment lane, inside the transition's window and with no
+ * transition of its own, plays that transition as if it had been put on the cut itself. A transition
+ * put on the cut itself wins. The adjustment layer's own effect still goes in and out with it.
+ *
+ * Nothing is stored: take the adjustment layer away or move it and the cuts are plain again.
+ * [hidden] lanes (an adjustment lane switched off) pass nothing down. Lanes that need no change
+ * are returned as they are, and so is the list when nothing changes, so callers can keep caches
+ * keyed on identity.
+ */
+fun List<Track>.withInheritedTransitions(hidden: Set<Int> = emptySet()): List<Track> {
+    // Every adjustment junction that has a transition, with the index of its lane.
+    val junctions = ArrayList<Pair<Int, Clip>>()
+    for ((i, t) in withIndex()) {
+        if (t.id in hidden) continue
+        for (c in t.clips) {
+            if (!c.isAdjustment || c.transition == null) continue
+            if (t.clips.none { it.isAdjustment && it.endUs == c.startUs }) continue
+            junctions += i to c
+        }
+    }
+    if (junctions.isEmpty()) return this
+    var changed = false
+    val out = mapIndexed { i, t ->
+        if (!t.pictures) return@mapIndexed t
+        // Only adjustment lanes above this one reach it.
+        val above = junctions.filter { it.first > i }
+        if (above.isEmpty()) return@mapIndexed t
+        var laneChanged = false
+        val clips = t.clips.map { c ->
+            if (c.transition != null || c.isAdjustment || c.isCaption) return@map c
+            val prev = t.clips.firstOrNull { it.endUs == c.startUs } ?: return@map c
+            // The nearest lane above wins, then the junction nearest in time.
+            val from = above
+                .filter { (_, a) -> abs(a.startUs - c.startUs) < a.transition!!.durationUs / 2 }
+                .minWithOrNull(compareBy<Pair<Int, Clip>>({ it.first }, { abs(it.second.startUs - c.startUs) }))
+                ?.second ?: return@map c
+            val tr = from.transition!!
+            laneChanged = true
+            // As on any cut: no longer than the shorter of the two clips.
+            c.copy(transition = tr.copy(durationUs = tr.durationUs.coerceAtMost(minOf(c.durationUs, prev.durationUs)).coerceAtLeast(1L)))
+        }
+        if (laneChanged) {
+            changed = true
+            t.copy(clips = clips)
+        } else t
+    }
+    return if (changed) out else this
+}

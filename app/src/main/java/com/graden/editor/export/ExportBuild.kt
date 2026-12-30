@@ -10,6 +10,7 @@ import com.graden.editor.RawLayer
 import com.graden.editor.Stab
 import com.graden.editor.StabTrack
 import com.graden.editor.Track
+import com.graden.editor.withInheritedTransitions
 
 /**
  * A frozen copy of a project for export, written into [output]: each clip's colour path from what it was shot in to
@@ -51,7 +52,8 @@ object ExportBuild {
             cinemaRun(c, a, ci)?.let { cinema[c.id] = it }
         }
         return ExportProject(
-            meta, tracks, assets, sources, muted, hidden, norm, cinema,
+            // The lanes as they play: cuts under an adjustment layer's transition carry it too.
+            meta, tracks.withInheritedTransitions(hidden), assets, sources, muted, hidden, norm, cinema,
             pipes, ColorPipe.plain(meta, dest, nits), deep, dest.code, nits, layerPacks,
             preview = if (dest === ColorSpaces.REC709) null else ColorPipe.plain(meta, ColorSpaces.REC709, 100f).also {
                 // Shows the delivery as Rec.709: the second step goes from the output space.
