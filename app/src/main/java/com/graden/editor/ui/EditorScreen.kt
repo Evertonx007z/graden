@@ -902,9 +902,11 @@ private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h
             }
             Column(panel.fillMaxSize().pane().padding(vertical = 8.dp)) { TransformControls(vm) }
         } else ResizableSplit(false, 470.dp, Modifier.fillMaxWidth().weight(1f)) {
-            picture(Modifier.fillMaxSize().padding(bottom = 5.dp))
-            Column(panel.fillMaxSize().pane().padding(top = 10.dp, bottom = 8.dp)) {
+            picture(Modifier.fillMaxSize())
+            // The 18 dp gap holds the grip, centred between the two cards.
+            Column(panel.fillMaxSize().padding(top = 18.dp).pane().padding(top = 8.dp, bottom = 8.dp)) {
                 deck()
+                if (!vm.curveGraphOpen) timeline(Modifier.fillMaxWidth().height(118.dp))
                 TransformControls(vm)
             }
         }
@@ -2622,7 +2624,6 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     if (kind == Selection.ADJUSTMENT) {
         // An adjustment layer: Transform (with presets), split, delete, duplicate and copy.
         // Its length in frames is set in Transform; its edges trim on the timeline.
-        Tool(Lucide.Move, "Transform", width = 64.dp, tinted = true) { vm.openTransform() }
         Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
         val canSplit by remember { derivedStateOf { vm.canSplit } }
         Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
@@ -2642,7 +2643,6 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         Tool(Lucide.FontAa, "Font", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 1) } }
         Tool(Lucide.Palette, "Style", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 2) } }
         Tool(Lucide.AnimIn, "Animate", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 3) } }
-        Tool(Lucide.Move, "Transform", width = 64.dp) { vm.openTransform() }
         val canSplit by remember { derivedStateOf { vm.canSplit } }
         Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
         CutTools(vm, canSplit)
@@ -2664,7 +2664,6 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
     if (vm.selectedLinked) Tool(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
     if (kind != Selection.PICTURE) Tool(Lucide.Gauge, "Speed") { vm.openTrim(bySpeed = true) }
-    if (picture) Tool(Lucide.Move, "Transform", width = 64.dp) { vm.openTransform() }
     if (picture) Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
     if (picture) {
         Tool(Lucide.Palette, "Color", tinted = true) { vm.openColor() }

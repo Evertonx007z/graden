@@ -80,7 +80,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     var last by remember { mutableStateOf(clip) }
     if (clip != null) last = clip
     val c = last ?: return
-    var tab by remember(vm.transformClipId) { mutableIntStateOf(0) }
+    var tab by remember(vm.transformClipId) { mutableIntStateOf(-1) }
     var expandedFolders by remember(vm.transformClipId) { mutableStateOf(setOf(MY_PRESETS)) }
     val tf = vm.shownTf(c)
     val inside = vm.playheadUs >= c.startUs && vm.playheadUs < c.endUs
@@ -89,18 +89,18 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     // there is something to say, or a Reset to offer at the top right.
     val note = when {
         locked -> "Layer locked"
-        tab == 5 || tab == 6 -> null
+        tab == 5 || tab == 6 || tab == 8 -> null
         c.isAdjustment && tab == 0 -> null
         !inside -> "Playhead is outside this clip"
-        c.keys.isNotEmpty() -> "◆ Sets the keyframe at the playhead"
-        else -> "Drag the pad, or set exact values"
+        else -> null
     }
     val changed = when (tab) {
         0 -> tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f || tf.skew != 0f || vm.shownOpacity(c) != 1f
         1 -> c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
         2 -> c.tf.cropped
         4 -> c.motionBlur.tune > 0f
-        6 -> c.efx != Efx()
+        6 -> c.efx.copy(split = Efx().split, angle = Efx().angle) != Efx()
+        8 -> c.efx.split != Efx().split || c.efx.angle != Efx().angle
         else -> false
     }
     if (!(tab == 3 && vm.curveGraphOpen) && (note != null || (changed && !locked && tab != 0 && tab != 5))) Row(
@@ -120,7 +120,8 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
                         }
                         1 -> vm.setPivot(0.5f, 0.5f)
                         2 -> vm.setTransformCrop { it.copy(cropL = 0f, cropT = 0f, cropR = 0f, cropB = 0f) }
-                        6 -> vm.setEfx { Efx() }
+                        6 -> vm.setEfx { Efx().copy(split = it.split, angle = it.angle) }
+                        8 -> vm.setEfx { it.copy(split = Efx().split, angle = Efx().angle) }
                         else -> vm.setMotionBlur(c.motionBlur.copy(tune = 0f))
                     }
                 }.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -128,35 +129,36 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     }
     // No length controls here: the length is picked when the layer is created and trimmed
     // by its handles on the timeline.
-    // Collapsible blocks, one open at a time, so the open one gets all the free height.
+    // A list of blocks; an open one takes the whole space, and tapping its title goes back to the list.
     val graph = tab == 3 && vm.curveGraphOpen
     val blocks = listOfNotNull(
         0 to "Motion",
         if (c.isCaption) null else 2 to "Crop",
         if (c.isCaption) null else 4 to "Motion Blur",
-        if (c.isAdjustment) 6 to "Deep Glow & RGB Split" else null,
-        7 to "Mirror & Skew",
-        5 to "+ Add preset",
+        if (c.isAdjustment) 6 to "Deep Glow" else null,
+        if (c.isAdjustment) 8 to "RGB Split" else null,
+        if (c.isAdjustment) 7 to "Mirror & Skew" else null,
+        5 to "Add preset",
     )
+    Column(Modifier.weight(1f).fillMaxWidth().then(if (tab == -1) Modifier.verticalScroll(rememberScrollState()) else Modifier)) {
     for ((id, title) in blocks) {
         val open = tab == id || (id == 0 && (tab == 1 || tab == 3))
+        if (tab != -1 && !open) continue
         if (!graph) Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp).clip(RoundedCornerShape(10.dp))
-                .background(Kit.RaisedFill).clickable { tab = if (open) -1 else id }.padding(horizontal = 10.dp, vertical = 7.dp),
+                .background(Kit.RaisedFill).clickable { tab = if (open) -1 else id }.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(if (open) Lucide.ChevronDown else Lucide.ChevronRight, null, tint = Palette.TextDim, modifier = Modifier.size(16.dp))
             Text(title, color = if (open) Palette.Accent else Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 8.dp))
-        }
-        if (!open) continue
-        if (id == 0 && !graph) Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((sub, label) in listOf(0 to "Move", 1 to "Pivot", 3 to "Curve")) Text(
-                label, color = if (tab == sub) Color.White else Palette.TextDim, fontSize = 12.sp,
-                modifier = Modifier.clip(CircleShape).background(if (tab == sub) SolidColor(Palette.Accent) else Kit.RaisedFill)
-                    .clickable { tab = sub; if (sub == 3) vm.prepareTransformCurve() }.padding(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.padding(start = 8.dp).weight(1f))
+            if (open && id == 0) for ((sub, label) in listOf(0 to "Move", 1 to "Pivot", 3 to "Curve")) Text(
+                label, color = if (tab == sub) Color.White else Palette.TextDim, fontSize = 11.5.sp,
+                modifier = Modifier.padding(start = 6.dp).clip(CircleShape).background(if (tab == sub) SolidColor(Palette.Accent) else Kit.RaisedFill)
+                    .clickable { tab = sub; if (sub == 3) vm.prepareTransformCurve() }.padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
+        if (!open) continue
     when (tab) {
             0 -> MoveTab(vm, c, tf, inside && !locked, locked, Modifier.weight(1f))
             1 -> PivotTab(vm, c, !locked, Modifier.weight(1f))
@@ -164,9 +166,11 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
             3 -> CurveTab(vm, c, !locked)
             4 -> BlurTab(vm, c, !locked, Modifier.weight(1f))
             6 -> EffectsTab(vm, c, !locked, Modifier.weight(1f))
+            8 -> SplitTab(vm, c, !locked, Modifier.weight(1f))
             7 -> MirrorSkewTab(vm, c, tf, !locked, inside && !locked, Modifier.weight(1f))
             else -> PresetPanel(vm, Modifier.weight(1f), expandedFolders) { expandedFolders = it }
         }
+    }
     }
 }
 
@@ -470,7 +474,13 @@ private fun EffectsTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier:
             }
             ValueSlider("Tint", e.tint * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setEfx { it.copy(tint = v / 100f) } }
         }
-        Spacer(Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun SplitTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Modifier) {
+    val e = c.efx
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
         // In AbsentMotion's units: 1 moves red and blue an eighth of the picture.
         ValueSlider("RGB split", e.split * 8f, 0f, 2f, "%.2f", enabled, -8f, 8f) { v -> vm.setEfx { it.copy(split = v / 8f) } }
         ValueSlider("Angle", e.angle, -180f, 180f, "%+.0f°", enabled, -180f, 180f) { v -> vm.setEfx { it.copy(angle = v) } }
