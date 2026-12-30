@@ -1,5 +1,5 @@
 
-name: Build Graden PR APK (Release)
+name: Build Graden GML APK (Release)
 
 on:
   workflow_dispatch:
