@@ -61,6 +61,13 @@ import com.graden.editor.Clip
 import com.graden.editor.Efx
 import com.graden.editor.EditorViewModel
 import com.graden.editor.Mirror
+import com.graden.editor.FX_BLUR
+import com.graden.editor.FX_CROP
+import com.graden.editor.FX_MIRROR
+import com.graden.editor.FX_MOTION
+import com.graden.editor.FX_SPLIT
+import com.graden.editor.isNeutral
+import com.graden.editor.isOff
 import com.graden.editor.Tf
 import com.graden.editor.TransformPreset
 import kotlin.math.abs
@@ -86,20 +93,24 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel, onClose: () -> U
     val enabled = !locked
     androidx.activity.compose.BackHandler(enabled = view != VIEW_LIST) { view = VIEW_LIST }
 
+    val main = view == VIEW_LIST || view == VIEW_TIMELINE
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (view != VIEW_LIST) BarKey(Lucide.ChevronLeft, "Back to effects", 32.dp) { view = VIEW_LIST }
-        Column(Modifier.weight(1f).padding(start = 6.dp)) {
-            Text(
-                when (view) { VIEW_CURVE -> "Curve"; VIEW_PRESETS -> "Presets"; else -> "Effects" },
-                color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                when { c.isAdjustment -> "Adjustment layer"; c.isCaption -> "Text"; else -> "Clip" } +
-                    if (locked) " · Layer locked" else "",
-                color = Palette.TextDim, fontSize = 11.sp,
-            )
+        if (main) {
+            PanelTab("This clip", view == VIEW_LIST) { view = VIEW_LIST }
+            Spacer(Modifier.width(6.dp))
+            PanelTab("Timeline", view == VIEW_TIMELINE) { view = VIEW_TIMELINE }
+            Spacer(Modifier.weight(1f))
+            PanelTab("+ Add", false) { view = VIEW_ADD }
+        } else {
+            BarKey(Lucide.ChevronLeft, "Back to effects", 32.dp) { view = VIEW_LIST }
+            Text(if (view == VIEW_CURVE) "Curve" else "Add", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 8.dp).weight(1f))
+            if (view != VIEW_CURVE) {
+                PanelTab("Effects", view == VIEW_ADD) { view = VIEW_ADD }
+                Spacer(Modifier.width(6.dp))
+                PanelTab("Presets", view == VIEW_PRESETS) { view = VIEW_PRESETS }
+            }
         }
-        if (view == VIEW_LIST) PanelChip("Presets", true) { view = VIEW_PRESETS }
         Spacer(Modifier.width(8.dp))
         BarKey(Lucide.X, "Close effects", 32.dp) { onClose() }
     }
@@ -107,6 +118,8 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel, onClose: () -> U
     when (view) {
         VIEW_CURVE -> CurveTab(vm, c, enabled)
         VIEW_PRESETS -> PresetPanel(vm, Modifier.weight(1f), expandedFolders) { expandedFolders = it }
+        VIEW_ADD -> AddContent(vm, c, Modifier.weight(1f)) { name -> vm.addEffect(name); open = name; view = VIEW_LIST }
+        VIEW_TIMELINE -> TimelineContent(vm, c.id, Modifier.weight(1f)) { view = VIEW_LIST }
         else -> Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
             if (!inside) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Playhead is outside this clip", color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -114,22 +127,37 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel, onClose: () -> U
             }
             fun toggle(name: String) { open = if (open == name) "" else name }
 
-            val moved = tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f || tf.skew != 0f || vm.shownOpacity(c) != 1f ||
-                c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
-            EffectSection("Motion", if (c.keys.isNotEmpty()) "◆ ${c.keys.size}" else if (moved) "changed" else "", open == "Motion", { toggle("Motion") }) {
+            Text(
+                (when { c.isAdjustment -> "Adjustment layer"; c.isCaption -> "Text"; else -> "Clip" }) + if (locked) " · Layer locked" else "",
+                color = Palette.TextDim, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            // The switch shows once there is something to switch.
+            fun switchOf(fx: String): Boolean? = if (c.isOff(fx)) false else if (c.isNeutral(fx)) null else true
+
+            @Composable
+            fun effect(name: String, fx: String, note: String, content: @Composable () -> Unit) {
+                val on = switchOf(fx)
+                EffectSection(name, if (on == false) "" else note, open == name, { toggle(name) }, on, { if (enabled) vm.setEffectOn(fx, it) }) {
+                    if (on == false) OffNote() else content()
+                }
+            }
+
+            effect("Motion", FX_MOTION, if (c.keys.isNotEmpty()) "◆ ${c.keys.size}" else "") {
                 MotionContent(vm, c, tf, inside && enabled, locked) { view = VIEW_CURVE; vm.prepareTransformCurve() }
             }
             // Crop and Motion Blur do not draw on text.
             if (!c.isCaption) {
-                EffectSection("Crop", if (c.tf.cropped) "on" else "", open == "Crop", { toggle("Crop") }) { CropContent(vm, c, enabled) }
-                EffectSection("Motion Blur", if (c.motionBlur.tune > 0f) "on" else "", open == "Motion Blur", { toggle("Motion Blur") }) { BlurContent(vm, c, enabled) }
+                effect("Crop", FX_CROP, "") { CropContent(vm, c, enabled) }
+                effect("Motion Blur", FX_BLUR, "") { BlurContent(vm, c, enabled) }
             }
             if (c.isAdjustment) {
-                if (c.mirrors.isNotEmpty()) EffectSection("Mirror", "${c.mirrors.size}", open == "Mirror", { toggle("Mirror") }) {
+                if (c.mirrors.isNotEmpty() || c.isOff(FX_MIRROR)) effect("Mirror", FX_MIRROR, "${c.mirrors.size}") {
                     Column(Modifier.padding(horizontal = 16.dp)) { c.mirrors.forEachIndexed { i, m -> MirrorControls(vm, i, m, enabled) } }
                 }
-                EffectSection("Deep Glow", if (c.efx.glow) "on" else "", open == "Deep Glow", { toggle("Deep Glow") }) { GlowContent(vm, c, enabled) }
-                EffectSection("RGB Split", if (c.efx.split != 0f) "on" else "", open == "RGB Split", { toggle("RGB Split") }) { SplitContent(vm, c, enabled) }
+                EffectSection("Deep Glow", "", open == "Deep Glow", { toggle("Deep Glow") }, c.efx.glow, { on -> if (enabled) vm.setEfx { it.copy(glow = on) } }) {
+                    if (c.efx.glow) GlowContent(vm, c, enabled) else OffNote()
+                }
+                effect("RGB Split", FX_SPLIT, "") { SplitContent(vm, c, enabled) }
             }
             AppliedElsewhere(vm, c)
         }
@@ -139,6 +167,114 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel, onClose: () -> U
 private const val VIEW_LIST = 0
 private const val VIEW_CURVE = 1
 private const val VIEW_PRESETS = 2
+private const val VIEW_ADD = 3
+private const val VIEW_TIMELINE = 4
+
+@Composable
+private fun PanelTab(label: String, on: Boolean, onClick: () -> Unit) {
+    Text(
+        label, color = if (on) Color.White else Palette.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
+        modifier = Modifier.clip(CircleShape).background(if (on) SolidColor(Palette.Accent) else Kit.RaisedFill)
+            .border(1.dp, Kit.Rim, CircleShape).clickable { onClick() }.padding(horizontal = 12.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+private fun OffNote() {
+    Text("Turned off. Switch it on to edit.", color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.padding(start = 40.dp, end = 16.dp, bottom = 12.dp))
+}
+
+/** The effects this clip can take, and the tools with a page of their own. */
+@Composable
+private fun AddContent(vm: EditorViewModel, c: Clip, modifier: Modifier, onPick: (String) -> Unit) {
+    val names = buildList {
+        add("Motion")
+        if (!c.isCaption) { add("Crop"); add("Motion Blur") }
+        if (c.isAdjustment) { add("Mirror"); add("Deep Glow"); add("RGB Split") }
+    }
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (row in names.chunked(3)) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (name in row) AddTile(name, Modifier.weight(1f)) { onPick(name) }
+            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+        if (!c.isCaption && !c.isAdjustment) {
+            Text("Other tools", color = Palette.TextDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            val tools = listOf<Pair<String, () -> Unit>>(
+                "Color" to { vm.openColor() },
+                "Blend" to { vm.openBlend() },
+                "Animation" to { vm.openFx(c.id, EditorViewModel.FxSlot.IN) },
+                "Stabilize" to { vm.openStab(); Unit },
+                "Cinema DOF" to { vm.openCinema(); Unit },
+                "Sound" to { vm.openSound(); Unit },
+            )
+            for (row in tools.chunked(3)) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((name, go) in row) AddTile(name, Modifier.weight(1f)) { vm.leaveEffects(); go() }
+            }
+            Text("Mirror, Deep Glow and RGB Split work on adjustment layers.", color = Palette.TextDim, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun AddTile(name: String, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.clip(RoundedCornerShape(10.dp)).background(Kit.RaisedFill).border(1.dp, Kit.Rim, RoundedCornerShape(10.dp))
+            .clickable { onClick() }.padding(vertical = 14.dp, horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(name, color = Palette.Text, fontSize = 12.5.sp, maxLines = 1) }
+}
+
+/** What a clip has applied, in words; empty: nothing. */
+private fun appliedTo(c: Clip): String = buildList {
+    fun fx(key: String, name: String) { if (c.isOff(key)) add("$name (off)") else if (!c.isNeutral(key)) add(name) }
+    fx(FX_MOTION, if (c.keys.isNotEmpty()) "Motion ◆" else "Motion")
+    fx(FX_CROP, "Crop")
+    fx(FX_BLUR, "Motion Blur")
+    fx(FX_MIRROR, "Mirror")
+    if (c.efx.glow) add("Deep Glow")
+    fx(FX_SPLIT, "RGB Split")
+    if (!c.grade.isIdentity) add("Color")
+    if (c.speed != 1f || c.ramp.isNotEmpty()) add("Speed")
+    if (!c.snd.isDefault) add("Sound")
+    if (c.stab != null) add("Stabilize")
+    if (c.cinema != null) add("Cinema DOF")
+    if (c.blend != com.graden.editor.Blend.NORMAL) add("Blend")
+    if (c.transition != null) add("Transition")
+    if (c.animIn != null) add("Animation in")
+    if (c.animOut != null) add("Animation out")
+}.joinToString(" · ")
+
+/** Every clip, text and adjustment layer with what it has applied; a tap goes to it. */
+@Composable
+private fun TimelineContent(vm: EditorViewModel, current: Long, modifier: Modifier, onShow: () -> Unit) {
+    LazyColumn(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (t in vm.tracks) {
+            // Sound lanes list only the clips whose sound was changed.
+            val clips = t.clips.filter { t.video || !it.snd.isDefault }.sortedBy { it.startUs }
+            if (clips.isEmpty()) continue
+            item(key = "t${t.id}") {
+                val kind = if (t.adjustment) "Adjustment" else if (t.captions) "Text" else if (t.video) "Video" else "Sound"
+                Text("${t.name} · $kind", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+            }
+            itemsIndexed(clips, key = { _, c -> "c${c.id}" }) { _, c ->
+                val title = c.caption?.text?.replace('\n', ' ') ?: if (c.isAdjustment) "Adjustment" else vm.assets[c.assetId]?.name ?: "Clip"
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Kit.RaisedFill)
+                        .border(1.dp, if (c.id == current) SolidColor(Palette.Accent) else Kit.Rim, RoundedCornerShape(12.dp))
+                        .clickable { if (t.video) { vm.showInEffects(c.id); onShow() } else vm.showInSound(c.id) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(title, color = Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(vm.tc(c.startUs), color = Palette.TextDim, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(start = 8.dp))
+                    }
+                    Text(appliedTo(c).ifEmpty { "No effects" }, color = Palette.TextDim, fontSize = 11.5.sp)
+                }
+            }
+        }
+    }
+}
 
 /** A small rounded button of the panel. */
 @Composable
@@ -153,7 +289,10 @@ private fun PanelChip(label: String, enabled: Boolean, onClick: () -> Unit) {
 
 /** One effect: its header row and, when open, its controls. */
 @Composable
-private fun EffectSection(name: String, note: String, open: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
+private fun EffectSection(
+    name: String, note: String, open: Boolean, onToggle: () -> Unit,
+    on: Boolean?, onSwitch: (Boolean) -> Unit, content: @Composable () -> Unit,
+) {
     Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
     Row(
         Modifier.fillMaxWidth().clickable { onToggle() }.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -162,6 +301,13 @@ private fun EffectSection(name: String, note: String, open: Boolean, onToggle: (
         Icon(if (open) Lucide.ChevronDown else Lucide.ChevronRight, null, tint = Palette.TextDim, modifier = Modifier.size(16.dp))
         Text(name, color = Palette.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp).weight(1f))
         Text(note, color = Palette.Accent, fontSize = 11.5.sp)
+        if (on != null) Text(
+            if (on) "ON" else "OFF", color = if (on) Color.White else Palette.TextDim, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(start = 10.dp).width(46.dp).clip(CircleShape)
+                .background(if (on) SolidColor(Palette.Accent) else Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
+                .clickable { onSwitch(!on) }.padding(vertical = 6.dp),
+        )
     }
     if (open) content()
 }
@@ -456,11 +602,8 @@ private fun CropContent(vm: EditorViewModel, c: Clip, enabled: Boolean) {
 private fun GlowContent(vm: EditorViewModel, c: Clip, enabled: Boolean) {
     val e = c.efx
     Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PanelChip(if (e.glow) "Deep Glow: On" else "Deep Glow: Off", enabled) { vm.setEfx { it.copy(glow = !it.glow) } }
-            // Only the glow: RGB split keeps its values.
-            PanelChip("Reset", enabled) { vm.setEfx { Efx(split = it.split, angle = it.angle) } }
-        }
+        // Only the glow: RGB split keeps its values.
+        PanelChip("Reset", enabled) { vm.setEfx { Efx(glow = true, split = it.split, angle = it.angle) } }
         if (e.glow) {
             ValueSlider("Exposure", e.exposure, -6f, 6f, "%+.2f", enabled, -6f, 6f) { v -> vm.setEfx { it.copy(exposure = v) } }
             ValueSlider("Radius", e.radius * 100f, 0.5f, 30f, "%.1f%%", enabled, 0.5f, 50f) { v -> vm.setEfx { it.copy(radius = v / 100f) } }

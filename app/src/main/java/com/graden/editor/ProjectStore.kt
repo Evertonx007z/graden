@@ -70,7 +70,7 @@ class ProjectStore(private val dir: File) {
         writeSummary(meta, tracks, assets.associateBy { it.id })
     }
 
-    private fun clipsJson(list: List<Clip>) = JSONArray().apply {
+    private fun clipsJson(list: List<Clip>): JSONArray = JSONArray().apply {
         fun fx(f: Fx?) = f?.let { JSONObject().put("type", it.type).put("us", it.durationUs).put("xa", it.crossfade) }
         for (c in list) put(
             JSONObject().put("id", c.id).put("assetId", c.assetId).put("inUs", c.inUs).put("outUs", c.outUs).put("startUs", c.startUs)
@@ -101,6 +101,9 @@ class ProjectStore(private val dir: File) {
                     c.mirrors.forEach { m -> put(JSONArray().put(m.cx.toDouble()).put(m.cy.toDouble()).put(m.angle.toDouble()).put(if (m.imageSpace) 1 else 0)) }
                 })
                 .putOpt("efx", if (c.efx == Efx()) null else c.efx.toJson())
+                .putOpt("off", if (c.parked.isEmpty()) null else JSONObject().apply {
+                    c.parked.forEach { (fx, kept) -> put(fx, clipsJson(listOf(kept)).getJSONObject(0)) }
+                })
                 .putOpt("snd", if (c.snd.isDefault) null else JSONObject().put("v", c.snd.volume.toDouble()).put("m", c.snd.muted)
                     .put("n", c.snd.normalize).put("fi", c.snd.fadeInUs).put("fo", c.snd.fadeOutUs).put("p", c.snd.pan.toDouble())
                     .put("b", c.snd.bass.toDouble()).put("mi", c.snd.mid.toDouble()).put("t", c.snd.treble.toDouble()).put("pi", c.snd.pitch.toDouble())
@@ -146,6 +149,9 @@ class ProjectStore(private val dir: File) {
                     }
                 } ?: emptyList(),
                 efx = Efx.fromJson(o.optJSONObject("efx")),
+                parked = o.optJSONObject("off")?.let { j ->
+                    j.keys().asSequence().associateWith { readClips(JSONArray().put(j.getJSONObject(it))).first() }
+                } ?: emptyMap(),
             )
         }
 

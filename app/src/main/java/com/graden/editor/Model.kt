@@ -151,6 +151,8 @@ data class Clip(
     val mirrors: List<Mirror> = emptyList(),
     /** Glow and RGB split on an adjustment clip. */
     val efx: Efx = Efx(),
+    /** Effects switched off in the Effects panel: effect -> the clip as it was, to bring its values back. */
+    val parked: Map<String, Clip> = emptyMap(),
 ) {
     /** The beats it plays, as times on the timeline. */
     val beatTimes: List<Long> get() = if (beats.isEmpty()) beats else beats.filter { it in inUs until outUs }.map { startUs + localOfSrc(it) }
@@ -170,6 +172,57 @@ data class Clip(
     /** The playback speed at [localUs] into the clip. */
     fun speedAt(localUs: Long): Float = if (ramp.isEmpty()) speed else Ramp.speedAtSrc(ramp, (srcAt(localUs) - inUs).toFloat() / (outUs - inUs).coerceAtLeast(1L))
     val endUs: Long get() = startUs + durationUs
+}
+
+/*
+ * ON/OFF of an effect. Switching off puts its values aside in [Clip.parked] and leaves the live ones neutral, so the
+ * preview and the export need to know nothing about it. Deep Glow has its own switch ([Efx.glow]).
+ */
+const val FX_MOTION = "motion"
+const val FX_CROP = "crop"
+const val FX_BLUR = "blur"
+const val FX_MIRROR = "mirror"
+const val FX_SPLIT = "split"
+
+fun Clip.isNeutral(fx: String): Boolean = when (fx) {
+    FX_MOTION -> keys.isEmpty() && opacity == 1f && tf.x == 0f && tf.y == 0f && tf.scale == 1f && tf.rot == 0f &&
+        tf.skew == 0f && tf.skewAxis == 0f && tf.pivotX == 0.5f && tf.pivotY == 0.5f
+    FX_CROP -> !tf.cropped
+    FX_BLUR -> motionBlur.tune <= 0f
+    FX_MIRROR -> mirrors.isEmpty()
+    else -> efx.split == 0f
+}
+
+/** Off: something is put aside and nothing newer (a preset, a drag on the picture) has taken its place. */
+fun Clip.isOff(fx: String): Boolean = fx in parked && isNeutral(fx)
+
+fun Clip.switchedOff(fx: String): Clip {
+    if (isNeutral(fx)) return this
+    val kept = copy(parked = emptyMap(), grade = Grade(), caption = null, stab = null, cinema = null, beats = emptyList())
+    val off = when (fx) {
+        FX_MOTION -> copy(keys = emptyList(), opacity = 1f, tf = tf.copy(x = 0f, y = 0f, scale = 1f, rot = 0f, skew = 0f, skewAxis = 0f, pivotX = 0.5f, pivotY = 0.5f))
+        FX_CROP -> copy(tf = tf.copy(cropL = 0f, cropT = 0f, cropR = 0f, cropB = 0f))
+        FX_BLUR -> copy(motionBlur = motionBlur.copy(tune = 0f))
+        FX_MIRROR -> copy(mirrors = emptyList())
+        else -> copy(efx = efx.copy(split = 0f))
+    }
+    return off.copy(parked = parked + (fx to kept))
+}
+
+fun Clip.switchedOn(fx: String): Clip {
+    val k = parked[fx] ?: return this
+    val rest = parked - fx
+    // Edited by other means while off: the newer values stay.
+    if (!isNeutral(fx)) return copy(parked = rest)
+    val on = when (fx) {
+        FX_MOTION -> copy(keys = k.keys, opacity = k.opacity, tf = tf.copy(x = k.tf.x, y = k.tf.y, scale = k.tf.scale, rot = k.tf.rot,
+            skew = k.tf.skew, skewAxis = k.tf.skewAxis, pivotX = k.tf.pivotX, pivotY = k.tf.pivotY))
+        FX_CROP -> copy(tf = tf.copy(cropL = k.tf.cropL, cropT = k.tf.cropT, cropR = k.tf.cropR, cropB = k.tf.cropB))
+        FX_BLUR -> copy(motionBlur = k.motionBlur)
+        FX_MIRROR -> copy(mirrors = k.mirrors)
+        else -> copy(efx = efx.copy(split = k.efx.split, angle = k.efx.angle))
+    }
+    return on.copy(parked = rest)
 }
 
 /**

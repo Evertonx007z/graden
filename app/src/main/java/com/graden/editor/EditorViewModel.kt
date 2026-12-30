@@ -4769,6 +4769,51 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         transformClipId = c.id
     }
 
+    /** ON/OFF of one effect of the panel's clip. */
+    fun setEffectOn(fx: String, on: Boolean) {
+        canvasEditStart()
+        editTransformClip { if (on) it.switchedOn(fx) else it.switchedOff(fx) }
+        if (fx == FX_MOTION) curveKeySrc = null
+    }
+
+    /** Add from the panel: switches the effect on, or gives it a first value that can be seen. */
+    fun addEffect(name: String) {
+        val c = transformClip() ?: return
+        if (locate(c.id)?.trackId in lockedTracks) { tell("Layer locked"); return }
+        canvasEditStart()
+        editTransformClip {
+            when (name) {
+                "Motion" -> it.switchedOn(FX_MOTION)
+                "Crop" -> it.switchedOn(FX_CROP)
+                "Motion Blur" -> if (it.isOff(FX_BLUR)) it.switchedOn(FX_BLUR)
+                    else if (it.motionBlur.tune > 0f) it else it.copy(motionBlur = it.motionBlur.copy(tune = 1f))
+                "Mirror" -> if (it.isOff(FX_MIRROR)) it.switchedOn(FX_MIRROR)
+                    else if (it.mirrors.size >= 8) it else it.copy(mirrors = it.mirrors + Mirror(0.5f, 0.5f, 0f))
+                "Deep Glow" -> it.copy(efx = it.efx.copy(glow = true))
+                "RGB Split" -> if (it.isOff(FX_SPLIT)) it.switchedOn(FX_SPLIT)
+                    else if (it.efx.split != 0f) it else it.copy(efx = it.efx.copy(split = 0.3f / 8f))
+                else -> it
+            }
+        }
+    }
+
+    /** A clip picked in the panel's Timeline list: go to it and show its effects. */
+    fun showInEffects(id: Long) {
+        val c = locate(id)?.clip ?: return
+        if (playheadUs < c.startUs || playheadUs >= c.endUs) seek(c.startUs)
+        selectedClipId = id
+        followSelectionInEffects()
+    }
+
+    /** The same for a sound clip, whose effects live on the Sound page. */
+    fun showInSound(id: Long) {
+        val c = locate(id)?.clip ?: return
+        closeTransform(keep = true)
+        if (playheadUs < c.startUs || playheadUs >= c.endUs) seek(c.startUs)
+        selectedClipId = id
+        openSound()
+    }
+
     /** Shuts the Effects panel on the way to another tool, with its clip still selected. */
     fun leaveEffects() {
         val id = transformClipId ?: return
