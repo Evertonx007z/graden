@@ -451,9 +451,19 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val l = locate(clipId) ?: return clipId
         if (l.clip.transition != null || l.clip.isAdjustment) return clipId
         if (inheritedTransition(l.clip) == null) return clipId
-        return tracks.firstNotNullOfOrNull { t ->
-            t.clips.firstOrNull { it.isAdjustment && it.startUs == l.clip.startUs && it.transition != null }?.id
-        } ?: clipId
+        // Resolve the origin the way the inheritance does: a visible adjustment lane above this
+        // cut, its junction inside the transition window, nearest lane first, then nearest in time.
+        val laneIndex = tracks.indexOfFirst { it.id == l.trackId }
+        val from = tracks.withIndex()
+            .filter { (i, t) -> i > laneIndex && t.id !in hiddenTracks }
+            .flatMap { (i, t) -> t.clips.filter { c ->
+                c.isAdjustment && c.transition != null &&
+                    t.clips.any { it.isAdjustment && it.endUs == c.startUs } &&
+                    kotlin.math.abs(c.startUs - l.clip.startUs) < c.transition.durationUs / 2
+            }.map { i to it } }
+            .minWithOrNull(compareBy<Pair<Int, Clip>>({ it.first }, { kotlin.math.abs(it.second.startUs - l.clip.startUs) }))
+            ?.second
+        return from?.id ?: clipId
     }
     private val proxyBuilder = ProxyBuilder(app, { id, kind, path ->
         // A job queued for another project can finish after switching; its file must belong to this asset.
