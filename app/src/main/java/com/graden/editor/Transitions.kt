@@ -259,9 +259,95 @@ fun Tf.withLook(look: Look?): Tf = if (look == null) this else copy(
 )
 
 /**
+ * What a transition look means for an adjustment layer.
+ *
+ * The layer cannot move the picture under it: that drew the picture twice, one copy sliding over the
+ * other. So its motion becomes a reveal instead: the rectangle the picture would cover is the area
+ * where the effect shows, and the fading, wiping and circle carry over as they are. The reveal is
+ * applied to the layer's whole result (its transform, Glow and RGB Split alike).
+ *
+ * [fade] is multiplied into the alpha. It lets a half that would otherwise stay at full strength
+ * (a slide's leaving half, an arriving half that is already in place) still fade in or out, so
+ * nothing pops on or off at the ends of the transition.
+ */
+private fun Look.reveal(fade: Float = 1f): Look {
+    val r = Look()
+    r.alpha = (alpha * fade).coerceIn(0f, 1f)
+    val w = abs(sx)
+    val h = abs(sy)
+    val cx = 0.5f + tx
+    val cy = 0.5f + ty
+    r.left = (cx + (left - 0.5f) * w).coerceIn(0f, 1f)
+    r.right = (cx + (right - 0.5f) * w).coerceIn(0f, 1f)
+    r.top = (cy + (top - 0.5f) * h).coerceIn(0f, 1f)
+    r.bottom = (cy + (bottom - 0.5f) * h).coerceIn(0f, 1f)
+    r.circle = circle
+    return r
+}
+
+/** Whether this reveal shows nothing at all. */
+private fun Look.hidden(): Boolean =
+    alpha <= 0.01f || right - left <= 0.01f || bottom - top <= 0.01f || (circle >= 0f && circle <= 0.01f)
+
+/** The arriving half of [def] at progress [p], as a reveal for an adjustment layer. */
+private fun adjArriving(def: Transition, p: Float): Look {
+    val start = Look().also { def.into(it, 0f) }.reveal()
+    // Already showing at the start (the arriving picture waits underneath): fade it in instead.
+    val fade = if (start.hidden()) 1f else p.coerceIn(0f, 1f)
+    return Look().also { def.into(it, p) }.reveal(fade)
+}
+
+/** The leaving half of [def] at progress [p], as a reveal for an adjustment layer. */
+private fun adjLeaving(def: Transition, p: Float): Look {
+    val end = Look().also { def.out(it, 1f) }.reveal()
+    // Still showing at the end (it would be covered by the arriving picture): fade it away instead.
+    val fade = if (end.hidden()) 1f else (1f - p).coerceIn(0f, 1f)
+    return Look().also { def.out(it, p) }.reveal(fade)
+}
+
+/** Two reveals at once (IN and OUT overlapping on a short clip): alpha multiplies, the tighter edge wins. */
+private fun Look.both(o: Look): Look = Look().also { m ->
+    m.alpha = alpha * o.alpha
+    m.left = maxOf(left, o.left); m.top = maxOf(top, o.top)
+    m.right = minOf(right, o.right); m.bottom = minOf(bottom, o.bottom)
+    m.circle = when {
+        circle < 0f -> o.circle
+        o.circle < 0f -> circle
+        else -> minOf(circle, o.circle)
+    }
+}
+
+/**
+ * The IN/OUT animation of an adjustment clip [localUs] into it, as a reveal (see [reveal]); null
+ * when neither is running. Alpha and the reveal area are what the effect uses.
+ */
+fun Clip.adjustmentLookAt(localUs: Long): Look? {
+    var arriving: Look? = null
+    var leaving: Look? = null
+    animIn?.let { fx ->
+        val def = Transitions.byId[fx.type]
+        if (def != null && fx.durationUs > 0 && localUs < fx.durationUs)
+            arriving = adjArriving(def, (localUs.toFloat() / fx.durationUs).coerceIn(0f, 1f))
+    }
+    animOut?.let { fx ->
+        val def = Transitions.byId[fx.type]
+        val left = durationUs - localUs
+        if (def != null && fx.durationUs > 0 && left < fx.durationUs)
+            leaving = adjLeaving(def, (1f - left.toFloat() / fx.durationUs).coerceIn(0f, 1f))
+    }
+    val a = arriving
+    val b = leaving
+    return when {
+        a == null -> b
+        b == null -> a
+        else -> a.both(b)
+    }
+}
+
+/**
  * The two looks of a junction transition between adjustment clips at [us], or null outside it.
- * Only alpha and mask carry over: moving the whole composition twice would show it duplicated,
- * so a slide between adjustment layers crossfades the effect instead.
+ * Both are reveals (see [reveal]): the leaving layer's effect fades or wipes away while the
+ * arriving layer's effect fades or wipes in.
  */
 fun Track.adjustmentTransitionAt(us: Long): Triple<Clip, Clip, Pair<Look, Look>>? {
     for (c in clips) {
@@ -271,14 +357,8 @@ fun Track.adjustmentTransitionAt(us: Long): Triple<Clip, Clip, Pair<Look, Look>>
         val start = c.startUs - tr.durationUs / 2
         if (us < start || us >= start + tr.durationUs) continue
         val def = Transitions.byId[tr.type] ?: continue
-        val prog = (us - start).toFloat() / tr.durationUs
-        return Triple(prev, c, Look().also { def.out(it, prog) }.masked() to Look().also { def.into(it, prog) }.masked())
+        val prog = ((us - start).toFloat() / tr.durationUs).coerceIn(0f, 1f)
+        return Triple(prev, c, adjLeaving(def, prog) to adjArriving(def, prog))
     }
     return null
-}
-
-/** Only alpha and mask of this look: an adjustment layer must not move the whole composition
- *  over itself, or the picture shows duplicated while it slides. */
-fun Look.masked(): Look = Look().also {
-    it.alpha = alpha; it.left = left; it.top = top; it.right = right; it.bottom = bottom
 }

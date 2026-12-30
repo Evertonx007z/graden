@@ -38,7 +38,7 @@ import com.graden.editor.tfAt
 import com.graden.editor.lookAt
 import com.graden.editor.withLook
 import com.graden.editor.adjustmentTransitionAt
-import com.graden.editor.masked
+import com.graden.editor.adjustmentLookAt
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -1033,8 +1033,10 @@ class Compositor(private val context: Context, private val project: ExportProjec
 
     private fun drawAdjustment(c: Clip, us: Long, junctionLook: Look? = null) {
         val local = (us - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
-        val look = junctionLook ?: c.lookAt(local)?.masked()
-        val tf = c.tfAt(local).withLook(look)
+        // The transition's look does not move the picture (see adjustmentLookAt): its alpha scales the
+        // effect and its reveal area is applied to the whole result.
+        val look = junctionLook ?: c.adjustmentLookAt(local)
+        val tf = c.tfAt(local)
         val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
         if (opacity <= 0.001f || abs(tf.scale) < 1e-4f) return
         adjBuffers()
@@ -1082,16 +1084,17 @@ class Compositor(private val context: Context, private val project: ExportProjec
         GLES20.glUniform4fv(u("uMirrors"), 8, packed, 0)
         GLES20.glUniform1i(u("uMirrorCount"), mirrors.size)
         GLES20.glUniform1i(u("uMirrorOut"), mirrors.count { !it.imageSpace })
+        setRevealUniforms(adjProg, look, canvas)
         drawQuad(adjProg)
-        if (c.efx.active) drawEfx(c.efx, opacity, main)
+        if (c.efx.active) drawEfx(c.efx, opacity, main, look)
         if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
     }
 
     /** Glow and RGB split: a second pass over a copy of what the adjustment clip has just drawn. */
-    private fun drawEfx(e: Efx, opacity: Float, main: Int) {
+    private fun drawEfx(e: Efx, opacity: Float, main: Int, look: Look?) {
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
         blit(main, adjFbo)
-        efxPass.draw(e, opacity, adjTex, main, canvas, outW, outH)
+        efxPass.draw(e, opacity, adjTex, main, canvas, outW, outH, look)
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
     }
 
@@ -1468,7 +1471,7 @@ uniform int uTapCount;
 uniform vec4 uMirrors[8];
 uniform int uMirrorCount;
 uniform int uMirrorOut;
-
+""" + REVEAL_GLSL + """
 vec3 sampleCanvas(vec2 uv) {
     vec2 o = uRect.xy + uv * uRect.zw;
     return texture2D(uSrc, vec2(o.x, 1.0 - o.y)).rgb;
@@ -1521,7 +1524,7 @@ void main() {
         accCover += cov;
     }
     vec3 effected = acc / max(accCover, 1e-5);
-    float mixAmt = uOpacity * accCover / n;
+    float mixAmt = uOpacity * accCover / n * revealCover(uv);
     gl_FragColor = vec4(mix(orig.rgb, effected, mixAmt), 1.0);
 }
 """

@@ -3,6 +3,7 @@ package com.graden.editor.export
 import android.opengl.GLES20
 import android.opengl.GLES30
 import com.graden.editor.Efx
+import com.graden.editor.Look
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -93,7 +94,7 @@ internal class EfxPass(
     }
 
     /** Draws [srcTex] with the effects into [main]. Blending and the scissor must be off. */
-    fun draw(e: Efx, opacity: Float, srcTex: Int, main: Int, canvas: IntArray, outW: Int, outH: Int) {
+    fun draw(e: Efx, opacity: Float, srcTex: Int, main: Int, canvas: IntArray, outW: Int, outH: Int, reveal: Look? = null) {
         if (mix == 0) {
             light = link(Compositor.COPY_VERTEX, LIGHT)
             copy = link(Compositor.COPY_VERTEX, COPY)
@@ -122,6 +123,7 @@ internal class EfxPass(
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, main)
         GLES20.glViewport(0, 0, outW, outH)
         GLES20.glUseProgram(mix)
+        setRevealUniforms(mix, reveal, canvas)
         bind(0, srcTex)
         bind(1, glows[0])
         bind(2, glows[1])
@@ -209,7 +211,7 @@ uniform float uSat;
 uniform float uVib;
 uniform float uHue;
 uniform vec4 uTint;
-
+""" + REVEAL_GLSL + """
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 vec3 grade(vec3 g) {
     vec3 k = vec3(0.57735);
@@ -242,8 +244,50 @@ vec3 at(vec2 uv) {
 void main() {
     vec2 uv = (vec2(vUv.x, 1.0 - vUv.y) - uRect.xy) / uRect.zw;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { gl_FragColor = texture2D(uSrc, vUv); return; }
-    gl_FragColor = vec4(at(uv - uSplit).r, at(uv).g, at(uv + uSplit).b, 1.0);
+    vec4 orig = texture2D(uSrc, vUv);
+    vec3 fx = vec3(at(uv - uSplit).r, at(uv).g, at(uv + uSplit).b);
+    gl_FragColor = vec4(mix(orig.rgb, fx, revealCover(uv)), 1.0);
 }
 """
     }
+}
+
+/**
+ * The reveal mask of a transition on an adjustment layer: where, inside the canvas, the layer's
+ * result shows over the picture below it (a rectangle, and optionally a circle). [uv] is the
+ * position in the canvas, 0..1, from the top left. Shared by the adjustment shader and the
+ * Glow / RGB Split pass, so the mask covers the whole effect.
+ */
+internal const val REVEAL_GLSL = """
+uniform vec4 uBox;
+uniform float uCircle;
+uniform float uRevealAspect;
+uniform float uRevealPx;
+float revealCover(vec2 uv) {
+    float d = min(min(uv.x - uBox.x, uBox.z - uv.x), min(uv.y - uBox.y, uBox.w - uv.y));
+    float cover = clamp(d / uRevealPx + 0.5, 0.0, 1.0);
+    if (uCircle >= 0.0) {
+        vec2 k = vec2(uRevealAspect, 1.0);
+        float rad = uCircle * 0.5 * length(k);
+        cover *= clamp((rad - length((uv - vec2(0.5)) * k)) / uRevealPx + 0.5, 0.0, 1.0);
+    }
+    return cover;
+}
+"""
+
+/** Sets [REVEAL_GLSL]'s uniforms on the program in use: [look]'s rectangle and circle, or no mask when it has none. */
+internal fun setRevealUniforms(prog: Int, look: Look?, canvas: IntArray) {
+    val m = look?.takeIf { it.clipped }
+    fun loc(n: String) = GLES20.glGetUniformLocation(prog, n)
+    // An edge at the frame's own edge is moved out of it, so the frame's border pixels stay whole.
+    GLES20.glUniform4f(
+        loc("uBox"),
+        if (m == null || m.left <= 0f) -1f else m.left,
+        if (m == null || m.top <= 0f) -1f else m.top,
+        if (m == null || m.right >= 1f) 2f else m.right,
+        if (m == null || m.bottom >= 1f) 2f else m.bottom,
+    )
+    GLES20.glUniform1f(loc("uCircle"), m?.circle ?: -1f)
+    GLES20.glUniform1f(loc("uRevealAspect"), canvas[2].toFloat() / canvas[3].coerceAtLeast(1))
+    GLES20.glUniform1f(loc("uRevealPx"), 1f / canvas[3].coerceAtLeast(1))
 }

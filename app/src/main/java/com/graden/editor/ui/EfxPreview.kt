@@ -4,6 +4,7 @@ import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import androidx.annotation.RequiresApi
 import com.graden.editor.Efx
+import com.graden.editor.Look
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
@@ -20,13 +21,17 @@ internal class EfxPreview {
     private fun run(s: RuntimeShader) = RenderEffect.createRuntimeShaderEffect(s, "content")
     private fun then(first: RenderEffect, next: RenderEffect) = RenderEffect.createChainEffect(next, first)
 
-    fun apply(base: RenderEffect, e: Efx, opacity: Float, width: Float, height: Float): RenderEffect {
+    fun apply(
+        base: RenderEffect, e: Efx, opacity: Float, width: Float, height: Float,
+        reveal: Look? = null, aspect: Float = 16f / 9f,
+    ): RenderEffect {
         var out = base
         if (e.glow) {
             // One shader, not a chain of blend effects: the chain's blur/blend stages came back
             // empty on device (RGB split, a single shader, worked). Bright light is gathered in a
             // spiral at three widths and screened back over the picture here.
             glow.setFloatUniform("uSize", width, height)
+            glow.setReveal(reveal, aspect)
             glow.setFloatUniform("uThreshold", e.threshold)
             glow.setFloatUniform("uKnee", e.softness)
             glow.setFloatUniform("uRadius", e.radius * height)
@@ -45,6 +50,7 @@ internal class EfxPreview {
         if (s != 0f) {
             val a = Math.toRadians(e.angle.toDouble())
             split.setFloatUniform("uSize", width, height)
+            split.setReveal(reveal, aspect)
             split.setFloatUniform("uSplit", (cos(a) * s).toFloat(), (sin(a) * s).toFloat())
             out = then(out, run(split))
         }
@@ -52,7 +58,7 @@ internal class EfxPreview {
     }
 
     private companion object {
-        const val GLOW = """
+        const val GLOW = REVEAL_AGSL + """
 uniform shader content;
 uniform float2 uSize;
 uniform float uThreshold;
@@ -99,10 +105,10 @@ half4 main(float2 p) {
     g *= uGain * mix(uOutside, 1.0, here);
     float3 base = clamp(float3(orig.rgb), 0.0, 1.0) * uOriginal;
     float3 c = 1.0 - (1.0 - base) * (1.0 - clamp(g, 0.0, 1.0));
-    return half4(half3(c), orig.a);
+    return mix(orig, half4(half3(c), orig.a), revealCover(p, uSize));
 }
 """
-        const val SPLIT = """
+        const val SPLIT = REVEAL_AGSL + """
 uniform shader content;
 uniform float2 uSize;
 uniform float2 uSplit;
@@ -112,8 +118,48 @@ half4 at(float2 p) {
 half4 main(float2 p) {
     float2 d = uSplit * uSize;
     half4 mid = at(p);
-    return half4(at(p - d).r, mid.g, at(p + d).b, mid.a);
+    return mix(mid, half4(at(p - d).r, mid.g, at(p + d).b, mid.a), revealCover(p, uSize));
 }
 """
     }
+}
+
+/**
+ * The reveal mask of a transition on an adjustment layer: where, inside the frame, the layer's
+ * result shows over the picture below it (a rectangle, and optionally a circle). Shared by the
+ * adjustment shader, Glow and RGB Split, so the mask covers the whole effect.
+ * [coord] is in pixels, [size] the layer size in pixels.
+ */
+internal const val REVEAL_AGSL = """
+uniform float4 uBox;
+uniform float uCircle;
+uniform float uRevealAspect;
+float revealCover(float2 coord, float2 size) {
+    float2 uv = coord / size;
+    float aa = 1.0 / size.y;
+    float d = min(min(uv.x - uBox.x, uBox.z - uv.x), min(uv.y - uBox.y, uBox.w - uv.y));
+    float cover = clamp(d / aa + 0.5, 0.0, 1.0);
+    if (uCircle >= 0.0) {
+        float2 k = float2(uRevealAspect, 1.0);
+        float rad = uCircle * 0.5 * length(k);
+        cover *= clamp((rad - length((uv - float2(0.5)) * k)) / aa + 0.5, 0.0, 1.0);
+    }
+    return cover;
+}
+"""
+
+/** Sets [REVEAL_AGSL]'s uniforms: [look]'s rectangle and circle, or no mask at all when it has none. */
+@RequiresApi(33)
+internal fun RuntimeShader.setReveal(look: Look?, aspect: Float) {
+    val m = look?.takeIf { it.clipped }
+    // An edge at the frame's own edge is moved out of it, so the frame's border pixels stay whole.
+    setFloatUniform(
+        "uBox",
+        if (m == null || m.left <= 0f) -1f else m.left,
+        if (m == null || m.top <= 0f) -1f else m.top,
+        if (m == null || m.right >= 1f) 2f else m.right,
+        if (m == null || m.bottom >= 1f) 2f else m.bottom,
+    )
+    setFloatUniform("uCircle", m?.circle ?: -1f)
+    setFloatUniform("uRevealAspect", aspect)
 }

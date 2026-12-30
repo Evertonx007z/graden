@@ -120,7 +120,7 @@ import com.graden.editor.tfAt
 import com.graden.editor.lookAt
 import com.graden.editor.withLook
 import com.graden.editor.adjustmentTransitionAt
-import com.graden.editor.masked
+import com.graden.editor.adjustmentLookAt
 import com.graden.editor.EditorViewModel.Selection
 import com.graden.editor.timecode
 import kotlin.math.min
@@ -1519,7 +1519,9 @@ private fun adjEffect(
     c: com.graden.editor.Clip, look: com.graden.editor.Look?, w: Float, h: Float,
 ): android.graphics.RenderEffect {
     val local = (vm.playheadUs - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
-    val tf = c.tfAt(local).withLook(look)
+    // The transition's look does not move the picture (see adjustmentLookAt): its alpha scales the
+    // effect and its reveal area is applied to the whole result, below.
+    val tf = c.tfAt(local)
     val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
     val taps = vm.shutterTapsFor(c)
     shader.setFloatUniform("uSize", w, h)
@@ -1530,6 +1532,7 @@ private fun adjEffect(
     shader.setFloatUniform("uFlip", if (tf.flipH) -1f else 1f, if (tf.flipV) -1f else 1f)
     shader.setFloatUniform("uCrop", tf.cropL, tf.cropT, tf.cropR, tf.cropB)
     shader.setFloatUniform("uOpacity", opacity)
+    shader.setReveal(look, vm.meta.aspect)
     shader.setIntUniform("uTapCount", (taps?.size ?: 0) / 6)
     for (i in 0 until 16) {
         if (taps != null && i * 6 + 5 < taps.size) {
@@ -1553,7 +1556,7 @@ private fun adjEffect(
     shader.setIntUniform("uMirrorOut", ms.count { !it.imageSpace })
     var effect = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
     if (efxPreview != null && c.efx.active) {
-        effect = efxPreview.apply(effect, c.efx, opacity, w, h)
+        effect = efxPreview.apply(effect, c.efx, opacity, w, h, look, vm.meta.aspect)
     }
     return effect
 }
@@ -1600,7 +1603,7 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
             val adjTrans = track.adjustmentTransitionAt(vm.playheadUs)
             val c = adjTrans?.second ?: track.clipAt(vm.playheadUs)?.takeIf { it.isAdjustment } ?: return@graphicsLayer
             val local = (vm.playheadUs - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
-            val look = adjTrans?.third?.second ?: c.lookAt(local)?.masked()
+            val look = adjTrans?.third?.second ?: c.adjustmentLookAt(local)
             val tf = c.tfAt(local).withLook(look)
             val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
             if (shader != null && c.id == adjClip?.id) {
@@ -1634,7 +1637,7 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
  * export shader uses (Mirror folds last-effect-first, then undo the transform), with crop,
  * opacity and Motion Blur taps blended against the composition as it was.
  */
-private const val ADJUSTMENT_AGSL = """
+private const val ADJUSTMENT_AGSL = REVEAL_AGSL + """
 uniform shader content;
 uniform float2 uSize;
 uniform float uAspect;
@@ -1760,7 +1763,7 @@ half4 main(float2 coord) {
         accCover += cov;
     }
     half4 effected = accCover > 0.00001 ? acc / accCover : half4(0.0);
-    return mix(orig, effected, uOpacity * accCover / n);
+    return mix(orig, effected, uOpacity * accCover / n * revealCover(coord, uSize));
 }
 """
 
