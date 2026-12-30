@@ -21,11 +21,12 @@ import kotlin.math.min
 class LensGl(private val context: Context) {
     private var prog = 0
     private var failed = false
-    private var outTex = 0; private var outFbo = 0; private var outW = 0; private var outH = 0; private var outDeep = false
+    private var outTex = 0; private var outFbo = 0; private var outW = 0; private var outH = 0; private var outDeep = false; private var outMips = false
     private var lastUs = Long.MIN_VALUE
     private val quad: FloatBuffer = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
 
     private val light get() = com.graden.editor.cinema.Tier.light(context)
+    private val optics = LensOpticsGl(context)
 
     /**
      * Draws [lens] on [src] ([sw] by [sh]; [top]: its rows run top to bottom) for source time [us]. [depthTex] and [depth] are
@@ -45,6 +46,16 @@ class LensGl(private val context: Context) {
         if (state.identity) return src
         val k = if (settled) 1f else min(1f, (if (lite) 720f else 960f) / max(sw, sh))
         val w = max((sw * k).toInt(), 8); val h = max((sh * k).toInt(), 8)
+        // The optics pass follows depth only when the clip has a depth map; this pass then carries it along in alpha.
+        val opt = state.optics?.takeIf { !optics.unavailable }
+        val depthAlpha = opt != null && opt.wantsDepth && depthTex != 0
+        // A blur reads from the frame's mip chain, so this pass makes its own copy with one.
+        val mips = opt != null && opt.blurMax > 0f
+        if (state.geoIdentity && !depthAlpha && !mips) {
+            if (opt == null) return src
+            if (!settled) CinemaGl.settle?.invoke()
+            return optics.render(src, w, h, top, opt, state.aspect, false, export, deep, !settled)
+        }
 
         val fb = IntArray(1).also { GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, it, 0) }[0]
         val vp = IntArray(4).also { GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, it, 0) }
@@ -54,31 +65,33 @@ class LensGl(private val context: Context) {
         GLES20.glDisable(GLES20.GL_BLEND); GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
 
         val wantDeep = deep && export
-        if (w != outW || h != outH || wantDeep != outDeep || outTex == 0) {
+        if (w != outW || h != outH || wantDeep != outDeep || mips != outMips || outTex == 0) {
             if (outTex != 0) { GLES20.glDeleteTextures(1, intArrayOf(outTex), 0); GLES20.glDeleteFramebuffers(1, intArrayOf(outFbo), 0) }
             outTex = IntArray(1).also { GLES20.glGenTextures(1, it, 0) }[0]
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, outTex)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, if (mips) GLES20.GL_LINEAR_MIPMAP_LINEAR else GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-            GLES30.glTexStorage2D(GLES20.GL_TEXTURE_2D, 1, if (wantDeep) GLES30.GL_RGBA16F else GLES30.GL_RGBA8, w, h)
+            GLES30.glTexStorage2D(GLES20.GL_TEXTURE_2D, if (mips) 32 - Integer.numberOfLeadingZeros(max(w, h)) else 1, if (wantDeep) GLES30.GL_RGBA16F else GLES30.GL_RGBA8, w, h)
             outFbo = IntArray(1).also { GLES20.glGenFramebuffers(1, it, 0) }[0]
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, outFbo)
             GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, outTex, 0)
-            outW = w; outH = h; outDeep = wantDeep
+            outW = w; outH = h; outDeep = wantDeep; outMips = mips
         }
 
         GLES20.glUseProgram(p)
         fun u(n: String) = GLES20.glGetUniformLocation(p, n)
         fun bind(unit: Int, t: Int, n: String) { GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t); GLES20.glUniform1i(u(n), unit) }
         bind(0, src, "uImage")
-        val useDepth = state.dolly == 2 && depthTex != 0
+        val useDepth = (state.dolly == 2 || depthAlpha) && depthTex != 0
         bind(1, if (useDepth) depthTex else src, "uDepth")
         // Without a usable depth map the dolly zoom stays the two-dimensional approximation.
         val dolly = if (state.dolly == 2 && !useDepth) 1 else state.dolly
         GLES20.glUniform1i(u("uTop"), if (top) 1 else 0)
         GLES20.glUniform1i(u("uMirror"), if (state.mirror) 1 else 0)
+        GLES20.glUniform1f(u("uSX"), state.sx)
+        GLES20.glUniform1i(u("uDepthOut"), if (depthAlpha) 1 else 0)
         GLES20.glUniform2f(u("uSize"), w.toFloat(), h.toFloat())
         GLES20.glUniform1f(u("uAspect"), state.aspect)
         GLES20.glUniform1f(u("uZoom"), state.zoom.coerceAtLeast(0.05f))
@@ -132,6 +145,7 @@ class LensGl(private val context: Context) {
         if (bands > 1) { GLES20.glDisable(GLES20.GL_SCISSOR_TEST); GLES20.glScissor(sbox[0], sbox[1], sbox[2], sbox[3]) }
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        if (mips) { GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, outTex); GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D) }
         GLES20.glUseProgram(was)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fb)
         GLES20.glViewport(vp[0], vp[1], vp[2], vp[3])
@@ -139,7 +153,7 @@ class LensGl(private val context: Context) {
         if (scissor) GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
         // A frame that stops moving is drawn again at full size.
         if (!settled) CinemaGl.settle?.invoke()
-        return outTex
+        return if (opt != null) optics.render(outTex, w, h, top, opt, state.aspect, depthAlpha, export, deep, !settled) else outTex
     }
 
     private fun program(): Int {
@@ -165,6 +179,7 @@ class LensGl(private val context: Context) {
     }
 
     fun release() {
+        optics.release()
         if (outTex != 0) { GLES20.glDeleteTextures(1, intArrayOf(outTex), 0); GLES20.glDeleteFramebuffers(1, intArrayOf(outFbo), 0) }
         outTex = 0; outFbo = 0; outW = 0; outH = 0
     }
@@ -184,6 +199,8 @@ uniform sampler2D uImage;
 uniform sampler2D uDepth;
 uniform int uTop;
 uniform int uMirror;
+uniform float uSX;
+uniform int uDepthOut;
 uniform vec2 uSize;
 uniform float uAspect;
 uniform float uZoom;
@@ -251,11 +268,13 @@ vec2 rollingMap(vec2 q, vec2 pp) {
 vec2 fisheyeMap(vec2 q) {
     vec2 c = (uFishC - 0.5) * vec2(uAspect, 1.0);
     vec2 d = q - c;
-    float R = uFishMode == 0 ? 0.5 * min(uAspect, 1.0) : 0.5 * length(vec2(uAspect, 1.0));
+    float R = (uFishMode == 0 || uFishMode == 4) ? 0.5 * min(uAspect, 1.0) : 0.5 * length(vec2(uAspect, 1.0));
     float rn = length(d) / R;
     if (uFishMode == 0 && rn > 1.0) gMask = 1.0 - smoothstep(1.0, 1.0 + 2.0 / (R * uSize.y), rn);
     float ang = min(rn * uFishTh, 1.52);
     float rho = tan(ang) / tan(uFishTh);
+    // Mode 4 (Lens Lab wide-angle): a rectilinear re-projection, edges stretched, nearest edge held still.
+    if (uFishMode == 4) rho = atan(rn * tan(uFishTh)) / uFishTh;
     rho *= 1.0 + uFishEdge * rn * rn;
     float f = rho / max(rn, 1e-5);
     vec2 fx = vec2(mix(1.0, f, uFishHV.x), mix(1.0, f, uFishHV.y));
@@ -281,7 +300,7 @@ vec2 perspMap(vec2 q) {
 }
 
 vec2 cameraMap(vec2 q) {
-    vec2 t = (q - uTrans) / uZoom;
+    vec2 t = (q - uTrans) / vec2(uZoom * uSX, uZoom);
     float c = cos(uRoll);
     float s = sin(uRoll);
     return vec2(c * t.x + s * t.y, -s * t.x + c * t.y);
@@ -370,7 +389,7 @@ void main() {
             vg = 1.0 - uVig.x * m;
         }
     }
-    frag = vec4(rgb * vg * gMask, 1.0);
+    frag = vec4(rgb * vg * gMask, uDepthOut == 1 ? depthAt(uvS) : 1.0);
 }
 """
     }

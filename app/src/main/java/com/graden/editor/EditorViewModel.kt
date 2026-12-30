@@ -3871,6 +3871,52 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         saveSoon()
     }
 
+    // ---- lens and camera effects (used by LensDock, EditorScreen, EditorMotion: keep) -----------------------------
+
+    /** True while the Lens panel is open. */
+    var lensOpen by mutableStateOf(false)
+        private set
+
+    /** Held down on "before" in the Lens panel: the preview shows the picture without lens effects. */
+    var lensCompare by mutableStateOf(false)
+
+    /** The clip the panel works on: the selected picture or video. */
+    fun lensClip(): Clip? = selectedClipId?.let(::locate)?.clip?.takeIf { !it.isCaption && assets[it.assetId]?.isAudio == false }
+
+    fun openLens(): Boolean {
+        if (lensClip() == null) { say("Pick a picture or video clip first"); return false }
+        canvasEditEnd()
+        pause()
+        lensOpen = true
+        return true
+    }
+
+    /** Shuts the panel: [keep] makes the changes one undo step; else they go back as they were. */
+    fun closeLens(keep: Boolean) {
+        if (keep) canvasEditEnd() else canvasBefore?.let { b -> canvasBefore = null; apply(b) }
+        lensOpen = false
+        lensCompare = false
+        saveSoon()
+    }
+
+    /** Changes the selected clip's camera and lens effects, shown at once; [f] gets the current ones (null: none) and gives the new. */
+    fun lensEdit(f: (Lens?) -> Lens?) {
+        val c = lensClip() ?: return
+        if (locate(c.id)?.trackId in lockedTracks) return
+        val ts = withClip(c.id) { listOf(it.copy(lens = f(it.lens))) }
+        if (canvasBefore == null) canvasBefore = tracks
+        tracks = ts
+    }
+
+    /** The effects to draw for [c] (null: none, all switched off, or comparing with the original). */
+    fun lensFor(c: Clip?): Lens? = c?.lens?.takeIf { it.active && !lensCompare }
+
+    /** The source time shown at the playhead, which is what keyframes and the effects run on. */
+    fun lensSrcNow(c: Clip): Long = srcShown(c)
+
+    /** True when the clip has a depth map from Cinema DOF, so lenses can focus and scale by depth. */
+    fun lensHasDepth(c: Clip): Boolean = cinemaFor(c) != null
+
     // ---- blend ----------------------------------------------------------------------------------------------------
 
     /** The clip whose Blend sheet is open; null when shut. */

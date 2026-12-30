@@ -48,11 +48,16 @@ data class LensParam(val base: Float, val keys: List<LensKey> = emptyList()) {
 class LensSpec(
     val key: String, val label: String, val min: Float, val max: Float, val def: Float,
     val digits: Int = 2, val unit: String = "", val choices: List<String>? = null, val time: Boolean = false,
+    /** Shown only when this says so (for a control that only matters in one mode). */
+    val showIf: ((LensEffect) -> Boolean)? = null,
 ) {
     val keyable: Boolean get() = choices == null && !time
 }
 
-class LensKind(val id: String, val title: String, val group: String, val blurb: String, val specs: List<LensSpec>) {
+class LensKind(
+    val id: String, val title: String, val group: String, val blurb: String, val specs: List<LensSpec>,
+    val presets: List<LensPreset> = emptyList(), val usesDepth: Boolean = false,
+) {
     fun spec(key: String): LensSpec? = specs.firstOrNull { it.key == key }
 }
 
@@ -64,8 +69,9 @@ object LensKinds {
 
     const val GROUP_LENS = "Lens"
     const val GROUP_CAMERA = "Camera movement"
+    const val GROUP_LAB = "Lens Lab"
 
-    val ALL: List<LensKind> = listOf(
+    private val BASE: List<LensKind> = listOf(
         LensKind("dolly", "Dolly zoom", GROUP_LENS, "The Hitchcock vertigo effect: the subject keeps its size while the background swells or shrinks.", listOf(
             c("dollyDir", "Dolly", listOf("In", "Out")), c("zoomDir", "Zoom", listOf("Out", "In")),
             f("intensity", "Zoom intensity", 0f, 1.5f, 0.7f), f("match", "Subject lock", 0f, 1.5f, 1f),
@@ -130,6 +136,7 @@ object LensKinds {
             c("couple", "Movement from", listOf("This only", "Also camera effects"), 1),
         )),
     )
+    val ALL: List<LensKind> = BASE + LensLab.KINDS
     val byId: Map<String, LensKind> = ALL.associateBy { it.id }
 
     /** A new effect with its usual values; times start at the playhead ([srcNowUs]) or the clip's start ([inUs]). */
@@ -240,9 +247,15 @@ class LensState {
     @JvmField var mx = 0f; @JvmField var my = 0f
     @JvmField var zblur = 0f; @JvmField var zpx = 0.5f; @JvmField var zpy = 0.5f
     @JvmField var taps = 1
+    /** Horizontal stretch (an anamorphic squeeze), and what the optics pass draws (null: nothing). */
+    @JvmField var sx = 1f
+    @JvmField var optics: LensOptics? = null
 
     /** True when the picture would come out exactly as it went in. */
-    val identity: Boolean get() = zoom == 1f && roll == 0f && tx == 0f && ty == 0f && persX == 0f && persY == 0f && k1 == 0f && !fish && rsx == 0f && rsy == 0f &&
+    val identity: Boolean get() = geoIdentity && optics == null
+
+    /** True when the geometry pass would leave the picture as it is. */
+    val geoIdentity: Boolean get() = sx == 1f && zoom == 1f && roll == 0f && tx == 0f && ty == 0f && persX == 0f && persY == 0f && k1 == 0f && !fish && rsx == 0f && rsy == 0f &&
         wob == 0f && dolly == 0 && ca == 0f && vigA == 0f && blurR == 0f && mx == 0f && my == 0f && zblur == 0f
 }
 
@@ -473,6 +486,8 @@ object LensEval {
                 s.zblur = zl.coerceIn(-0.35f, 0.35f); s.zpx = s.dPx; s.zpy = s.dPy
             }
         }
+        // The Lens Lab lenses add their geometry here and hand their optics to the second pass.
+        LensLabEval.apply(lens, us, env, s)
         // How many samples the blurs need (more for longer smears; fewer when asked to save work).
         val ext = max(s.blurR, max(abs(s.mx), max(abs(s.my), abs(s.zblur) * 0.5f)))
         var taps = 1

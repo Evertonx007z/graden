@@ -3,6 +3,7 @@ package com.graden.editor.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -67,7 +69,7 @@ internal fun ColumnScope.LensDock(vm: EditorViewModel) {
                 }
             }
         }
-        for (group in listOf(LensKinds.GROUP_LENS, LensKinds.GROUP_CAMERA)) {
+        for (group in listOf(LensKinds.GROUP_LAB, LensKinds.GROUP_LENS, LensKinds.GROUP_CAMERA)) {
             val here = LensKinds.ALL.filter { it.group == group && lens?.get(it.id) == null }
             if (here.isEmpty()) continue
             LHead("ADD · " + group.uppercase())
@@ -95,8 +97,20 @@ private fun EffectPanel(vm: EditorViewModel, clip: Clip, effect: LensEffect, kin
         LChip("Remove") { vm.lensEdit { l -> l?.remove(kind.id)?.takeIf { it.fx.isNotEmpty() } }; onRemoved() }
     }
     LNote(kind.blurb)
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        CompareChip(vm)
+        for (preset in kind.presets) LChip(preset.name) {
+            vm.lensEdit { l -> l?.put(effect.copy(p = effect.p + preset.values.mapValues { (_, v) -> LensParam(v) })) }
+        }
+    }
     if (kind.id == "dolly") DollyExtras(vm, clip, effect)
-    for (spec in kind.specs) SpecRow(vm, clip, effect, spec, srcNow)
+    else if (kind.usesDepth) Text(
+        if (vm.lensHasDepth(clip)) "Depth-aware: using the depth map from this clip's Cinema DOF analysis."
+        else "2D approximation: no depth map. Analyse the clip in Cinema DOF for depth-aware focus.",
+        color = if (vm.lensHasDepth(clip)) Palette.Accent else Palette.TextDim, fontSize = 11.sp, lineHeight = 14.sp,
+        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 4.dp),
+    )
+    for (spec in kind.specs) if (spec.showIf?.invoke(effect) != false) SpecRow(vm, clip, effect, spec, srcNow)
     LNote("The diamond sets a keyframe at the playhead. Once a control has keyframes, moving it sets one wherever the playhead is.")
 }
 
@@ -161,6 +175,18 @@ private fun SpecRow(vm: EditorViewModel, clip: Clip, effect: LensEffect, spec: L
             modifier = Modifier.width(34.dp).clickable { change(if (here) p.withoutKey(srcNow) else p.withKey(srcNow, value)) },
         )
     }
+}
+
+/** Press and hold to see the picture without any lens effect. */
+@Composable
+private fun CompareChip(vm: EditorViewModel) {
+    val on = vm.lensCompare
+    Text(
+        if (on) "Original" else "Hold: before", color = if (on) Palette.Accent else Palette.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+        modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, if (on) Palette.Accent else Palette.Line, CircleShape)
+            .pointerInput(Unit) { detectTapGestures(onPress = { vm.lensCompare = true; tryAwaitRelease(); vm.lensCompare = false }) }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    )
 }
 
 @Composable
