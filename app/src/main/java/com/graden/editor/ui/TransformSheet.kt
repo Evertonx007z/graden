@@ -81,6 +81,7 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     if (clip != null) last = clip
     val c = last ?: return
     var tab by remember(vm.transformClipId) { mutableIntStateOf(-1) }
+    var page by remember(vm.transformClipId) { mutableIntStateOf(0) }
     var expandedFolders by remember(vm.transformClipId) { mutableStateOf(setOf(MY_PRESETS)) }
     val tf = vm.shownTf(c)
     val inside = vm.playheadUs >= c.startUs && vm.playheadUs < c.endUs
@@ -138,8 +139,25 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
         if (c.isAdjustment) 6 to "Deep Glow" else null,
         if (c.isAdjustment) 8 to "RGB Split" else null,
         if (c.isAdjustment) 7 to "Mirror & Skew" else null,
-        5 to "Add preset",
     )
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+        for ((i, label) in listOf(0 to "Applied Effects", 1 to "Presets", 2 to "Curves")) Column(
+            Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                page = i
+                if (i == 2) { tab = 3; vm.prepareTransformCurve() } else if (tab == 3) tab = -1
+            }.padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(label, color = if (page == i) Palette.Text else Palette.TextDim, fontSize = 13.sp,
+                fontWeight = if (page == i) FontWeight.SemiBold else FontWeight.Normal)
+            Box(Modifier.padding(top = 4.dp).width(56.dp).height(2.dp)
+                .background(if (page == i) SolidColor(Palette.Accent) else SolidColor(Color.Transparent)))
+        }
+    }
+    if (page == 1) {
+        PresetPanel(vm, Modifier.weight(1f), expandedFolders) { expandedFolders = it }
+        return
+    }
     Column(Modifier.weight(1f).fillMaxWidth().then(if (tab == -1) Modifier.verticalScroll(rememberScrollState()) else Modifier)) {
     for ((id, title) in blocks) {
         val open = tab == id || (id == 0 && (tab == 1 || tab == 3))
@@ -152,6 +170,19 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
             Icon(if (open) Lucide.ChevronDown else Lucide.ChevronRight, null, tint = Palette.TextDim, modifier = Modifier.size(16.dp))
             Text(title, color = if (open) Palette.Accent else Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 8.dp).weight(1f))
+            if (id == 6 || id == 8) {
+                Text("fx", color = Palette.TextDim, fontSize = 12.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                Switch(
+                    checked = if (id == 6) c.efx.glow else c.efx.split != 0f,
+                    onCheckedChange = { on ->
+                        if (id == 6) vm.setEfx { it.copy(glow = on) }
+                        else vm.setEfx { it.copy(split = if (on) 0.125f else 0f) }
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Palette.Accent),
+                    modifier = Modifier.padding(start = 4.dp).alpha(0.9f),
+                )
+            }
+            if (c.keys.isNotEmpty()) Text("◆", color = Palette.Accent, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp))
             if (open && id == 0) for ((sub, label) in listOf(0 to "Move", 1 to "Pivot", 3 to "Curve")) Text(
                 label, color = if (tab == sub) Color.White else Palette.TextDim, fontSize = 11.5.sp,
                 modifier = Modifier.padding(start = 6.dp).clip(CircleShape).background(if (tab == sub) SolidColor(Palette.Accent) else Kit.RaisedFill)
