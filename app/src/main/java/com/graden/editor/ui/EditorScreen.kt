@@ -857,6 +857,10 @@ private enum class EditorLayout { PHONE, TALL, SIDE, MINI, TABLETOP, STUDIO }
 @Composable
 private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h: androidx.compose.ui.unit.Dp, onTimelineBounds: (Rect) -> Unit) {
     BackHandler { vm.closeTransform(keep = true) }
+    // The panel slides in: from below when upright, from the right on its side.
+    val slide = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(Unit) { slide.animateTo(0f) }
+    val panel = Modifier.graphicsLayer { if (w > h) translationX = size.width * slide.value else translationY = size.height * slide.value }
     val deck: @Composable () -> Unit = {
         PageDeck(
             left = { k ->
@@ -885,7 +889,7 @@ private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h
     Column(Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth().height(48.dp).pane().padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { BarKey(Lucide.X, "Cancel Transform") { vm.closeTransform(keep = false) } }
-            Text("Transform", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("Effects", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { DoneKey { vm.closeTransform(keep = true) } }
         }
         if (w > h) ResizableSplit(true, 0.dp, Modifier.fillMaxWidth().weight(1f)) {
@@ -896,12 +900,11 @@ private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h
                     timeline(Modifier.fillMaxWidth().height((h * 0.34f).coerceIn(96.dp, 170.dp)))
                 }
             }
-            Column(Modifier.fillMaxSize().pane().padding(vertical = 8.dp)) { TransformControls(vm) }
+            Column(panel.fillMaxSize().pane().padding(vertical = 8.dp)) { TransformControls(vm) }
         } else ResizableSplit(false, 470.dp, Modifier.fillMaxWidth().weight(1f)) {
             picture(Modifier.fillMaxSize().padding(bottom = 5.dp))
-            Column(Modifier.fillMaxSize().pane().padding(top = 10.dp, bottom = 8.dp)) {
+            Column(panel.fillMaxSize().pane().padding(top = 10.dp, bottom = 8.dp)) {
                 deck()
-                if (!vm.curveGraphOpen) timeline(Modifier.fillMaxWidth().height(118.dp))
                 TransformControls(vm)
             }
         }
@@ -1006,23 +1009,17 @@ private fun HostBar(vm: EditorViewModel, soon: (String) -> Unit, onClose: () -> 
     BoxWithConstraints(Modifier.fillMaxWidth().height(44.dp).padding(start = 4.dp, end = 6.dp)) {
     // The buttons draw together a little on a narrow bar, to leave room for the name.
     val slot = ((maxWidth - 132.dp) / 6).coerceIn(32.dp, 38.dp)
-    val named = maxWidth - slot * 6 >= 129.dp
     androidx.compose.runtime.CompositionLocalProvider(LocalBarSlot provides slot) {
     Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-        // Back to the projects: the arrow with the app's mark and name, one key. (The project's own name is in the "i" panel.)
-        Row(
-            Modifier.height(38.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onClose).padding(end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.padding(start = 3.dp).size(27.dp).raised(RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
-                Icon(Lucide.ChevronLeft, "Back to projects", tint = Palette.Text, modifier = Modifier.padding(end = 1.dp).size(15.dp))
-            }
-            Logo(22.dp, Modifier.padding(start = 9.dp))
-            if (named) InInter {
-                Text("Graden", color = Palette.Text, fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, maxLines = 1, softWrap = false,
-                    modifier = Modifier.padding(start = 6.dp))
+        // Back to the projects.
+        Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(27.dp).raised(RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
+                Icon(Lucide.ChevronLeft, "Back to projects", tint = Palette.Text, modifier = Modifier.size(15.dp))
             }
         }
+        // Opens the effects panel of the selected clip; dim while nothing suitable is selected.
+        val canOpen = vm.motionClip() != null
+        BarIcon(Lucide.Sparkles, "Effects", tint = if (canOpen) Palette.Accent else Palette.TextDim) { vm.openTransform() }
         Spacer(Modifier.weight(1f))
         BarIcon(Lucide.Magnet, if (vm.snapEnabled) "Snapping on" else "Snapping off", tint = if (vm.snapEnabled) Palette.Accent else Palette.TextDim) {
             vm.snapEnabled = !vm.snapEnabled

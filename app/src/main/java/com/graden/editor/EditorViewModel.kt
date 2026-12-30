@@ -5018,6 +5018,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         liveTracks(ts)
     }
 
+    fun removeMirrors() = editTransformClip { it.copy(mirrors = emptyList()) }
+
     /**
      * Move from the Transform sheet: position, scale and rotation at the playhead, through the same [setTf]
      * the preview gesture uses, so a clip with keyframes gets its keyframe there set (or added).

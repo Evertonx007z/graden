@@ -128,51 +128,44 @@ internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
     }
     // No length controls here: the length is picked when the layer is created and trimmed
     // by its handles on the timeline.
+    // Collapsible blocks, one open at a time, so the open one gets all the free height.
+    val graph = tab == 3 && vm.curveGraphOpen
+    val blocks = listOfNotNull(
+        0 to "Motion",
+        if (c.isCaption) null else 2 to "Crop",
+        if (c.isCaption) null else 4 to "Motion Blur",
+        if (c.isAdjustment) 6 to "Deep Glow & RGB Split" else null,
+        7 to "Mirror & Skew",
+        5 to "+ Add preset",
+    )
+    for ((id, title) in blocks) {
+        val open = tab == id || (id == 0 && (tab == 1 || tab == 3))
+        if (!graph) Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp).clip(RoundedCornerShape(10.dp))
+                .background(Kit.RaisedFill).clickable { tab = if (open) -1 else id }.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (open) Lucide.ChevronDown else Lucide.ChevronRight, null, tint = Palette.TextDim, modifier = Modifier.size(16.dp))
+            Text(title, color = if (open) Palette.Accent else Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 8.dp))
+        }
+        if (!open) continue
+        if (id == 0 && !graph) Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((sub, label) in listOf(0 to "Move", 1 to "Pivot", 3 to "Curve")) Text(
+                label, color = if (tab == sub) Color.White else Palette.TextDim, fontSize = 12.sp,
+                modifier = Modifier.clip(CircleShape).background(if (tab == sub) SolidColor(Palette.Accent) else Kit.RaisedFill)
+                    .clickable { tab = sub; if (sub == 3) vm.prepareTransformCurve() }.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+        }
     when (tab) {
-        0 -> MoveTab(vm, c, tf, inside && !locked, locked, Modifier.weight(1f))
-        1 -> PivotTab(vm, c, !locked, Modifier.weight(1f))
-        2 -> CropTab(vm, c, !locked, Modifier.weight(1f))
-        3 -> CurveTab(vm, c, !locked)
-        4 -> BlurTab(vm, c, !locked, Modifier.weight(1f))
-        6 -> EffectsTab(vm, c, !locked, Modifier.weight(1f))
-        else -> PresetPanel(vm, Modifier.weight(1f), expandedFolders) { expandedFolders = it }
-    }
-    TransformTabBar(tab, caption = c.isCaption, adjustment = c.isAdjustment) {
-        tab = it
-        if (it == 3) vm.prepareTransformCurve()
-    }
-}
-
-/** The Transform tabs along the bottom: icon over label, the picked one lit. */
-@Composable
-private fun TransformTabBar(tab: Int, caption: Boolean = false, adjustment: Boolean = false, onPick: (Int) -> Unit) {
-    // Crop and Motion Blur do not draw on text, so a caption does not offer them.
-    val tabs = listOf(
-        0 to (Lucide.Move to "Move"), 1 to (Lucide.Gyro to "Pivot"), 2 to (Lucide.Crop to "Crop"),
-        3 to (Lucide.Activity to "Curve"), 4 to (Lucide.Droplet to "Blur"), 5 to (Lucide.Settings to "Presets"),
-        6 to (Lucide.Sparkles to "Effects"),
-    ).filter { (!caption || (it.first != 2 && it.first != 4)) && (adjustment || it.first != 6) }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        tabs.forEach { (i, iconLabel) ->
-            val (icon, label) = iconLabel
-            val on = tab == i
-            Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                    .background(if (on) SolidColor(Palette.Accent) else Kit.RaisedFill)
-                    .border(1.dp, if (on) SolidColor(Palette.Accent) else Kit.Rim, RoundedCornerShape(12.dp))
-                    .clickable { onPick(i) }.padding(vertical = 7.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(icon, label, tint = if (on) Color.White else Palette.TextDim, modifier = Modifier.size(18.dp))
-                Text(
-                    label, color = if (on) Color.White else Palette.TextDim, fontSize = 10.5.sp,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
+            0 -> MoveTab(vm, c, tf, inside && !locked, locked, Modifier.weight(1f))
+            1 -> PivotTab(vm, c, !locked, Modifier.weight(1f))
+            2 -> CropTab(vm, c, !locked, Modifier.weight(1f))
+            3 -> CurveTab(vm, c, !locked)
+            4 -> BlurTab(vm, c, !locked, Modifier.weight(1f))
+            6 -> EffectsTab(vm, c, !locked, Modifier.weight(1f))
+            7 -> MirrorSkewTab(vm, c, tf, !locked, inside && !locked, Modifier.weight(1f))
+            else -> PresetPanel(vm, Modifier.weight(1f), expandedFolders) { expandedFolders = it }
         }
     }
 }
@@ -352,6 +345,19 @@ private fun CompactField(value: String, onValue: (String) -> Unit, placeholder: 
 @Composable
 private fun PresetRow(vm: EditorViewModel, p: TransformPreset, depth: Int, showPath: Boolean, onApply: () -> Unit) {
     val parts = p.name.split(" ▸ ")
+    var confirm by remember { mutableStateOf(false) }
+    if (confirm) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("Delete preset?") },
+        text = { Text("Delete \"${parts.last()}\"? This cannot be undone.") },
+        confirmButton = {
+            Text("Delete", color = Palette.Accent, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable { confirm = false; vm.deleteTransformPreset(p.name) }.padding(12.dp))
+        },
+        dismissButton = {
+            Text("Cancel", color = Palette.TextDim, modifier = Modifier.clickable { confirm = false }.padding(12.dp))
+        },
+    )
     val mode = when (p.anchorMode) {
         TransformPreset.ANCHOR_IN -> "Anchor in"
         TransformPreset.ANCHOR_OUT -> "Anchor out"
@@ -384,7 +390,7 @@ private fun PresetRow(vm: EditorViewModel, p: TransformPreset, depth: Int, showP
                 )
                 Text(
                     "Delete", color = Palette.TextDim, fontSize = 12.sp,
-                    modifier = Modifier.clip(CircleShape).clickable { vm.deleteTransformPreset(p.name) }
+                    modifier = Modifier.clip(CircleShape).clickable { confirm = true }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
             }
@@ -468,6 +474,20 @@ private fun EffectsTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier:
         // In AbsentMotion's units: 1 moves red and blue an eighth of the picture.
         ValueSlider("RGB split", e.split * 8f, 0f, 2f, "%.2f", enabled, -8f, 8f) { v -> vm.setEfx { it.copy(split = v / 8f) } }
         ValueSlider("Angle", e.angle, -180f, 180f, "%+.0f°", enabled, -180f, 180f) { v -> vm.setEfx { it.copy(angle = v) } }
+    }
+}
+
+/** Mirror and Skew, which presets can apply. */
+@Composable
+private fun MirrorSkewTab(vm: EditorViewModel, c: Clip, tf: Tf, unlocked: Boolean, enabled: Boolean, modifier: Modifier) {
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text("Mirrors applied: ${c.mirrors.size}", color = Palette.Text, fontSize = 13.sp)
+        if (c.mirrors.isNotEmpty()) Text(
+            "Remove mirrors", color = Palette.Accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clickable(enabled = unlocked) { vm.removeMirrors() }.padding(vertical = 10.dp),
+        )
+        ValueSlider("Skew", tf.skew, -70f, 70f, "%+.1f°", enabled, -89f, 89f) { v -> vm.editTransform { it.copy(skew = v) } }
+        ValueSlider("Skew axis", tf.skewAxis, -180f, 180f, "%+.0f°", enabled, -360f, 360f) { v -> vm.editTransform { it.copy(skewAxis = v) } }
     }
 }
 
