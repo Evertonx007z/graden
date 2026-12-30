@@ -507,7 +507,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                                     val now = android.os.SystemClock.uptimeMillis()
                                     if (now - timeTap[0] < 350L) { timeTap[0] = 0L; vm.toggleMarker(); haptics.performHapticFeedback(HapticFeedbackType.LongPress) } else timeTap[0] = now
                                 }
-                                else if (junction != null) vm.openFx(junction, EditorViewModel.FxSlot.TRANSITION)
+                                else if (junction != null) vm.openFx(vm.junctionTarget(junction), EditorViewModel.FxSlot.TRANSITION)
                                 // A tap on an empty part of a lane is a tap on nothing (it deselects); on a header it does nothing.
                                 else if (!overHeader) { if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit) }
                                 return@awaitEachGesture
@@ -611,7 +611,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                                     val now = android.os.SystemClock.uptimeMillis()
                                     if (now - timeTap[0] < 350L) { timeTap[0] = 0L; vm.toggleMarker(); haptics.performHapticFeedback(HapticFeedbackType.LongPress) } else timeTap[0] = now
                                 }
-                            else if (junction != null) vm.openFx(junction, EditorViewModel.FxSlot.TRANSITION) else if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit)
+                            else if (junction != null) vm.openFx(vm.junctionTarget(junction), EditorViewModel.FxSlot.TRANSITION) else if (gapHit != null) vm.tapGap(gapHit.trackId, gapHit.startUs) else vm.tapClip(hit)
                         Mode.MARQUEE -> {
                             vm.marqueeEnd()
                             marqueeRefresh[0] = null
@@ -701,7 +701,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
             val gapPx = if (held != null && !ownSlot) min((held.durationUs / usPerPx).toFloat(), 150 * g.dp) * room.value else 0f
 
             // The cut marks, gathered as the lanes are drawn and drawn last, over the selection frame.
-            val junctions = ArrayList<Pair<Rect, com.graden.editor.Fx?>>()
+            val junctions = ArrayList<Triple<Rect, com.graden.editor.Fx?, Boolean>>()
             clipRect(top = g.rulerH) {
             // Lanes and their clips
             for (la in anims) {
@@ -789,9 +789,11 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     drawAnimMarks(g, clip, xOf(clip.startUs), xOf(clip.endUs) - 2.5f * g.dp, top + 3 * g.dp, h - 6 * g.dp, usPerPx)
                     val prev = laneClips.getOrNull(ci - 1)?.takeIf { it.endUs == clip.startUs } ?: continue
                     // A transition already there always shows; the bare "+" is put away while editing (see cutMarksHidden).
-                    if (vm.cutMarksHidden && clip.transition == null && !clip.isAdjustment) continue
-                    val box = junctionBox(g, clip, prev, top, h, xOf(clip.startUs), usPerPx) ?: continue
-                    junctions.add(box to clip.transition)
+                    val inherited = vm.inheritedTransition(clip)
+                    if (vm.cutMarksHidden && clip.transition == null && inherited == null && !clip.isAdjustment) continue
+                    val shown = if (inherited != null) clip.copy(transition = inherited) else clip
+                    val box = junctionBox(g, shown, prev, top, h, xOf(clip.startUs), usPerPx) ?: continue
+                    junctions.add(Triple(box, clip.transition ?: inherited, inherited != null))
                 }
             }
 
@@ -985,7 +987,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
             }
 
             }
-            clipRect(top = g.rulerH) { for ((box, tr) in junctions) drawJunction(g, paints, box, tr) }
+            clipRect(top = g.rulerH) { for ((box, tr, inherited) in junctions) drawJunction(g, paints, box, tr, inherited) }
 
             // Flags: the same in blue.
             vm.markers.forEachIndexed { i, m ->
@@ -1650,7 +1652,7 @@ private fun junctionBox(g: Geo, c: Clip, prev: Clip, laneTop: Float, laneH: Floa
     return Rect(cutX - s / 2, blockTop - s * 0.3f, cutX + s / 2, blockTop + s * 0.7f)
 }
 
-private fun DrawScope.drawJunction(g: Geo, paints: Paints, box: Rect, tr: Fx?) {
+private fun DrawScope.drawJunction(g: Geo, paints: Paints, box: Rect, tr: Fx?, inherited: Boolean = false) {
     val r = CornerRadius(min(5 * g.dp, box.height / 3))
     if (tr == null) {
         // A solid light-grey button with a black plus, raised like the app's other buttons: a soft shadow under it,
@@ -1674,7 +1676,7 @@ private fun DrawScope.drawJunction(g: Geo, paints: Paints, box: Rect, tr: Fx?) {
         return
     }
     // The transition itself: a grey bar across the cut, with two overlapping frames as its sign and its length.
-    drawRoundRect(Color(0xF26C707C), box.topLeft, box.size, r)
+    drawRoundRect(if (inherited) Color(0x8C8E2A6B) else Color(0xF26C707C), box.topLeft, box.size, r)
     drawRoundRect(Color.White.copy(alpha = 0.35f), box.topLeft, box.size, r, style = Stroke(g.dp))
     val showText = box.width > 52 * g.dp
     val ix = if (showText) box.left + 6 * g.dp else box.center.x - 5.5f * g.dp
@@ -1714,8 +1716,9 @@ private fun hitJunction(vm: EditorViewModel, g: Geo, lanes: List<Lane>, cx: Floa
         val track = vm.tracks.firstOrNull { it.id == lane.key } ?: continue
         for (c in track.clips) {
             val prev = track.clips.firstOrNull { it.endUs == c.startUs } ?: continue
-            if (vm.cutMarksHidden && c.transition == null && !c.isAdjustment) continue
-            val box = junctionBox(g, c, prev, lane.top, lane.height, cx + ((c.startUs - vm.playheadUs) / usPerPx).toFloat(), usPerPx) ?: continue
+            if (vm.cutMarksHidden && c.transition == null && vm.inheritedTransition(c) == null && !c.isAdjustment) continue
+            val shown = vm.inheritedTransition(c)?.let { c.copy(transition = it) } ?: c
+            val box = junctionBox(g, shown, prev, lane.top, lane.height, cx + ((c.startUs - vm.playheadUs) / usPerPx).toFloat(), usPerPx) ?: continue
             if (box.inflate(slack).contains(p)) return c.id
         }
     }

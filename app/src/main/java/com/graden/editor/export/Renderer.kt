@@ -38,7 +38,9 @@ import com.graden.editor.tfAt
 import com.graden.editor.lookAt
 import com.graden.editor.withLook
 import com.graden.editor.adjustmentTransitionAt
+import com.graden.editor.adjustmentAnimationAt
 import com.graden.editor.adjustmentLookAt
+import com.graden.editor.stackedWith
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -133,6 +135,9 @@ fun lanePictures(p: ExportProject, t: Track, us: Long): Pair<Int?, List<Pic>> {
         if (a.isAudio) return null
         return Pic(c, p.extended[c.id] ?: c, a, look, z)
     }
+    // The IN/OUT of an adjustment layer above this lane, laid over whatever the lane shows.
+    val adj = p.tracks.adjustmentAnimationAt(p.tracks.indexOfFirst { it.id == t.id }, us, p.hidden)
+    fun over(l: Look?): Look? = if (adj == null) l else l?.stackedWith(adj) ?: adj
     for (c in t.clips) {
         val tr = c.transition ?: continue
         val start = c.startUs - tr.durationUs / 2
@@ -143,8 +148,8 @@ fun lanePictures(p: ExportProject, t: Track, us: Long): Pair<Int?, List<Pic>> {
         val outLook = Look().also { def.out(it, prog) }
         val inLook = Look().also { def.into(it, prog) }
         val pics = listOfNotNull(
-            pic(prev, outLook, if (def.outOnTop) 1f else 0f),
-            pic(c, inLook, if (def.outOnTop) 0f else 1f),
+            pic(prev, over(outLook), if (def.outOnTop) 1f else 0f),
+            pic(c, over(inLook), if (def.outOnTop) 0f else 1f),
         ).sortedBy { it.z }
         val back = def.backdrop?.let { android.graphics.Color.argb((it.alpha * 255).toInt(), (it.red * 255).toInt(), (it.green * 255).toInt(), (it.blue * 255).toInt()) }
         return back to pics
@@ -161,7 +166,7 @@ fun lanePictures(p: ExportProject, t: Track, us: Long): Pair<Int?, List<Pic>> {
         val left = c.endUs - us
         if (def != null && left < fx.durationUs) look = (look ?: Look()).also { def.out(it, 1f - left.toFloat() / fx.durationUs) }
     }
-    return null to listOfNotNull(pic(c, look, 0f))
+    return null to listOfNotNull(pic(c, over(look), 0f))
 }
 
 /** Frame-available signals from every decoder's SurfaceTexture arrive on this thread. */

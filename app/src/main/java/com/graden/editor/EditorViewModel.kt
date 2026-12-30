@@ -439,6 +439,22 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** [t] as it plays: the same lane with its inherited transitions filled in. */
     private fun played(t: Track): Track = playTracks().firstOrNull { it.id == t.id } ?: t
+
+    /** The transition this clip plays with but does not own (inherited from an adjustment junction). */
+    fun inheritedTransition(c: Clip): Fx? =
+        if (c.transition != null || c.isAdjustment) null
+        else playTracks().firstNotNullOfOrNull { t -> t.clips.firstOrNull { it.id == c.id }?.transition }
+
+    /** Tapping a cut marker edits the transition that plays there: an inherited one belongs to
+     *  the adjustment clip starting at the cut, not to the picture clip under it. */
+    fun junctionTarget(clipId: Long): Long {
+        val l = locate(clipId) ?: return clipId
+        if (l.clip.transition != null || l.clip.isAdjustment) return clipId
+        if (inheritedTransition(l.clip) == null) return clipId
+        return tracks.firstNotNullOfOrNull { t ->
+            t.clips.firstOrNull { it.isAdjustment && it.startUs == l.clip.startUs && it.transition != null }?.id
+        } ?: clipId
+    }
     private val proxyBuilder = ProxyBuilder(app, { id, kind, path ->
         // A job queued for another project can finish after switching; its file must belong to this asset.
         val mine = assets[id]?.let { path.contains("${it.uri.hashCode().toUInt()}_${it.durationUs}") } == true
@@ -4230,6 +4246,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** True if [us] falls inside a transition on lane [t]. */
     private fun laneFxAt(laneIn: Track, us: Long): Boolean {
         val t = played(laneIn)
+        val all = playTracks()
+        // An adjustment layer's IN/OUT animates the lane too.
+        if (all.adjustmentAnimationAt(all.indexOfFirst { it.id == t.id }, us, hiddenTracks) != null) return true
         return t.clips.any { c ->
             val tr = c.transition ?: return@any false
             us >= c.startUs - tr.durationUs / 2 && us < c.startUs + tr.durationUs / 2 && t.clips.any { it.endUs == c.startUs }
@@ -4243,6 +4262,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun laneFx(laneIn: Track): LaneFx? {
         val t = played(laneIn)
         val ph = playheadUs
+        // The IN/OUT of an adjustment layer above this lane, laid over whatever the lane shows.
+        val all = playTracks()
+        val adj = all.adjustmentAnimationAt(all.indexOfFirst { it.id == t.id }, ph, hiddenTracks)
         val active = layerActive[t.id] ?: 0
         for (c in t.clips) {
             val tr = c.transition ?: continue
@@ -4254,8 +4276,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             // Before the cut the active player is still on the old clip; after it, on the new one.
             val leaving = if (ph < c.startUs) active else 1 - active
             val looks = arrayOfNulls<Look>(2)
-            looks[leaving] = Look().also { def.out(it, p); it.z = if (def.outOnTop) 1f else 0f }
-            looks[1 - leaving] = Look().also { def.into(it, p); it.z = if (def.outOnTop) 0f else 1f }
+            looks[leaving] = Look().also { def.out(it, p); it.z = if (def.outOnTop) 1f else 0f }.let { l -> adj?.let { l.stackedWith(it) } ?: l }
+            looks[1 - leaving] = Look().also { def.into(it, p); it.z = if (def.outOnTop) 0f else 1f }.let { l -> adj?.let { l.stackedWith(it) } ?: l }
             val shown = arrayOfNulls<Clip>(2)
             shown[leaving] = t.clips.firstOrNull { it.endUs == c.startUs }
             shown[1 - leaving] = c
@@ -4273,7 +4295,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val left = c.endUs - ph
             if (def != null && left < fx.durationUs) look = (look ?: Look()).also { def.out(it, 1f - left.toFloat() / fx.durationUs) }
         }
-        val only = look ?: return null
+        val own = look
+        val only = (if (own == null) adj else if (adj == null) own else own.stackedWith(adj)) ?: return null
         return LaneFx(arrayOfNulls<Look>(2).also { it[active] = only }, null)
     }
 

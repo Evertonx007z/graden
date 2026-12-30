@@ -415,3 +415,42 @@ fun List<Track>.withInheritedTransitions(hidden: Set<Int> = emptySet()): List<Tr
     }
     return if (changed) out else this
 }
+
+/**
+ * This look with [o] over it, as when IN and OUT overlap: alpha and scale multiply, movement and
+ * turn add, masks take the tighter edge. The stacking order ([z]) stays this look's.
+ */
+fun Look.stackedWith(o: Look): Look = Look().also { m ->
+    m.alpha = alpha * o.alpha
+    m.tx = tx + o.tx; m.ty = ty + o.ty
+    m.sx = sx * o.sx; m.sy = sy * o.sy
+    m.rot = rot + o.rot
+    m.left = maxOf(left, o.left); m.top = maxOf(top, o.top)
+    m.right = minOf(right, o.right); m.bottom = minOf(bottom, o.bottom)
+    m.circle = when {
+        circle < 0f -> o.circle
+        o.circle < 0f -> circle
+        else -> minOf(circle, o.circle)
+    }
+    m.z = z
+}
+
+/**
+ * The IN/OUT animations of the adjustment layers above lane [laneIndex], at [us], as one look to lay
+ * over that lane's pictures; null when none is running. An IN or OUT put on an adjustment layer
+ * animates everything under it, as if it had been put on each picture there: the lane's pictures
+ * come in, and go out, with the layer. (The layer's own effect goes in and out with it as well.)
+ * [hidden] lanes (an adjustment lane switched off) animate nothing.
+ */
+fun List<Track>.adjustmentAnimationAt(laneIndex: Int, us: Long, hidden: Set<Int> = emptySet()): Look? {
+    if (laneIndex < 0) return null
+    var look: Look? = null
+    for (j in laneIndex + 1 until size) {
+        val t = this[j]
+        if (t.id in hidden) continue
+        val a = t.clipAt(us)?.takeIf { it.isAdjustment } ?: continue
+        val mine = a.lookAt(us - a.startUs) ?: continue
+        look = look?.stackedWith(mine) ?: mine
+    }
+    return look
+}
