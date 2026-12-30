@@ -4752,6 +4752,30 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         transformClipId = c.id
     }
 
+    /** The top bar's Effects button: the selected clip, else the one under the playhead. */
+    fun openEffects() {
+        if (motionClip() == null) selectAtPlayhead()
+        if (motionClip() == null) { tell("Select a clip, text or adjustment layer"); return }
+        openTransform()
+    }
+
+    /** Another clip picked while the Effects panel is open: the panel moves to it, keeping what was done. */
+    fun followSelectionInEffects() {
+        val c = motionClip() ?: return
+        if (transformClipId == null || c.id == transformClipId) return
+        canvasEditEnd()
+        curveKeySrc = null
+        curveProp = CurveProp.ALL
+        transformClipId = c.id
+    }
+
+    /** Shuts the Effects panel on the way to another tool, with its clip still selected. */
+    fun leaveEffects() {
+        val id = transformClipId ?: return
+        closeTransform(keep = true)
+        selectedClipId = id
+    }
+
     /** Shuts the sheet: [keep] makes the changes one undo step, else they are all taken back. */
     fun closeTransform(keep: Boolean) {
         if (keep) canvasEditEnd() else cancelVisit()
@@ -4823,6 +4847,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         canvasEditStart()
         // Applied to the clip as it is now, so one control never writes back another's old value.
         editTransformClip { it.copy(efx = change(it.efx)) }
+    }
+
+    /** The Mirror effects of the sheet's clip, changed or removed, as part of the sheet's visit. */
+    fun setMirrors(change: (List<Mirror>) -> List<Mirror>) {
+        canvasEditStart()
+        editTransformClip { it.copy(mirrors = change(it.mirrors)) }
     }
 
     /** Crop from the Transform page's Crop tab, as part of the sheet's visit. */

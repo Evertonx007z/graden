@@ -856,7 +856,17 @@ private enum class EditorLayout { PHONE, TALL, SIDE, MINI, TABLETOP, STUDIO }
  */
 @Composable
 private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h: androidx.compose.ui.unit.Dp, onTimelineBounds: (Rect) -> Unit) {
-    BackHandler { vm.closeTransform(keep = true) }
+    // The panel slides in (from below when upright, from the right on its side) and back out before closing.
+    val away = remember { androidx.compose.animation.core.Animatable(1f) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    LaunchedEffect(Unit) { away.animateTo(0f, androidx.compose.animation.core.tween(220)) }
+    val close: () -> Unit = {
+        scope.launch {
+            away.animateTo(1f, androidx.compose.animation.core.tween(180))
+            vm.closeTransform(keep = true)
+        }
+    }
+    BackHandler { close() }
     val deck: @Composable () -> Unit = {
         PageDeck(
             left = { k ->
@@ -883,11 +893,6 @@ private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h
         Box(m.background(Color.Black).pane()) { PreviewSlot(Modifier.fillMaxSize()) }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(Modifier.fillMaxWidth().height(48.dp).pane().padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { BarKey(Lucide.X, "Cancel Transform") { vm.closeTransform(keep = false) } }
-            Text("Transform", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { DoneKey { vm.closeTransform(keep = true) } }
-        }
         if (w > h) ResizableSplit(true, 0.dp, Modifier.fillMaxWidth().weight(1f)) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 picture(Modifier.fillMaxWidth().weight(1f))
@@ -896,13 +901,13 @@ private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h
                     timeline(Modifier.fillMaxWidth().height((h * 0.34f).coerceIn(96.dp, 170.dp)))
                 }
             }
-            Column(Modifier.fillMaxSize().pane().padding(vertical = 8.dp)) { TransformControls(vm) }
+            Column(Modifier.fillMaxSize().graphicsLayer { translationX = away.value * size.width }.pane().padding(vertical = 8.dp)) { TransformControls(vm, close) }
         } else ResizableSplit(false, 470.dp, Modifier.fillMaxWidth().weight(1f)) {
             picture(Modifier.fillMaxSize().padding(bottom = 5.dp))
-            Column(Modifier.fillMaxSize().pane().padding(top = 10.dp, bottom = 8.dp)) {
+            Column(Modifier.fillMaxSize().graphicsLayer { translationY = away.value * size.height }.pane().padding(top = 10.dp, bottom = 8.dp)) {
                 deck()
-                if (!vm.curveGraphOpen) timeline(Modifier.fillMaxWidth().height(118.dp))
-                TransformControls(vm)
+                if (!vm.curveGraphOpen) timeline(Modifier.fillMaxWidth().height(100.dp))
+                TransformControls(vm, close)
             }
         }
     }
@@ -1005,22 +1010,16 @@ private fun HostBar(vm: EditorViewModel, soon: (String) -> Unit, onClose: () -> 
     com.graden.editor.RecomposeProbe.hit("HostBar")
     BoxWithConstraints(Modifier.fillMaxWidth().height(44.dp).padding(start = 4.dp, end = 6.dp)) {
     // The buttons draw together a little on a narrow bar, to leave room for the name.
-    val slot = ((maxWidth - 132.dp) / 6).coerceIn(32.dp, 38.dp)
-    val named = maxWidth - slot * 6 >= 129.dp
+    val slot = ((maxWidth - 120.dp) / 6).coerceIn(30.dp, 38.dp)
     androidx.compose.runtime.CompositionLocalProvider(LocalBarSlot provides slot) {
     Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-        // Back to the projects: the arrow with the app's mark and name, one key. (The project's own name is in the "i" panel.)
-        Row(
-            Modifier.height(38.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onClose).padding(end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // Back to the projects. (The project's own name is in the "i" panel.)
+        Box(
+            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onClose),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.padding(start = 3.dp).size(27.dp).raised(RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(27.dp).raised(RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
                 Icon(Lucide.ChevronLeft, "Back to projects", tint = Palette.Text, modifier = Modifier.padding(end = 1.dp).size(15.dp))
-            }
-            Logo(22.dp, Modifier.padding(start = 9.dp))
-            if (named) InInter {
-                Text("Graden", color = Palette.Text, fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, maxLines = 1, softWrap = false,
-                    modifier = Modifier.padding(start = 6.dp))
             }
         }
         Spacer(Modifier.weight(1f))
@@ -1039,6 +1038,11 @@ private fun HostBar(vm: EditorViewModel, soon: (String) -> Unit, onClose: () -> 
         BarIcon(Lucide.Info, "Project and clip details", tint = if (vm.infoOpen) Palette.Accent else Palette.Text) { vm.infoOpen = !vm.infoOpen }
         SaveButton(vm)
         ExportMenu(vm)
+        Text(
+            "Effects", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+            modifier = Modifier.padding(start = 4.dp).clip(RoundedCornerShape(10.dp)).background(Palette.Accent)
+                .clickable { vm.openEffects() }.padding(horizontal = 10.dp, vertical = 8.dp),
+        )
     }
     }
     }
@@ -2625,7 +2629,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     if (kind == Selection.ADJUSTMENT) {
         // An adjustment layer: Transform (with presets), split, delete, duplicate and copy.
         // Its length in frames is set in Transform; its edges trim on the timeline.
-        Tool(Lucide.Move, "Transform", width = 64.dp, tinted = true) { vm.openTransform() }
+        Tool(Lucide.Sparkles, "Effects", width = 64.dp, tinted = true) { vm.openTransform() }
         Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
         val canSplit by remember { derivedStateOf { vm.canSplit } }
         Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
@@ -2645,7 +2649,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         Tool(Lucide.FontAa, "Font", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 1) } }
         Tool(Lucide.Palette, "Style", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 2) } }
         Tool(Lucide.AnimIn, "Animate", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 3) } }
-        Tool(Lucide.Move, "Transform", width = 64.dp) { vm.openTransform() }
+        Tool(Lucide.Sparkles, "Effects", width = 64.dp) { vm.openTransform() }
         val canSplit by remember { derivedStateOf { vm.canSplit } }
         Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
         CutTools(vm, canSplit)
@@ -2667,7 +2671,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
     if (vm.selectedLinked) Tool(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
     if (kind != Selection.PICTURE) Tool(Lucide.Gauge, "Speed") { vm.openTrim(bySpeed = true) }
-    if (picture) Tool(Lucide.Move, "Transform", width = 64.dp) { vm.openTransform() }
+    if (picture) Tool(Lucide.Sparkles, "Effects", width = 64.dp) { vm.openTransform() }
     if (picture) Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
     if (picture) {
         Tool(Lucide.Palette, "Color", tinted = true) { vm.openColor() }

@@ -60,119 +60,137 @@ import androidx.compose.ui.unit.sp
 import com.graden.editor.Clip
 import com.graden.editor.Efx
 import com.graden.editor.EditorViewModel
+import com.graden.editor.Mirror
 import com.graden.editor.Tf
 import com.graden.editor.TransformPreset
 import kotlin.math.abs
 
 /**
- * Transform, on a page of its own like Trim: Move (a drag pad plus exact position, scale, rotation and
- * opacity, with keyframe add/remove and jumps), Pivot (the fixed anchor point the picture scales and turns
- * about), Crop, Curve (the stretch's timing, per property if picked) and Blur (Motion Blur from the keyframed
- * movement). Presets is a tab of its own, with the saved and imported library in folders, including
- * Premiere `.prfpset` import; the tabs sit in a bar at the bottom. Move goes through the same path as dragging on the preview, so on a clip with keyframes
- * it sets the keyframe at the playhead; the pivot is fixed for the whole clip and moving it compensates
- * position so the picture stays where it is. ✕ takes the visit back, Done keeps it as one undo step.
+ * The Effects panel of the selected clip: each effect is a section that opens and closes, one at a time. Curve and
+ * Presets take the whole panel, with a way back. Changes apply at once; undo takes them back.
  */
 @Composable
-internal fun ColumnScope.TransformControls(vm: EditorViewModel) {
+internal fun ColumnScope.TransformControls(vm: EditorViewModel, onClose: () -> Unit) {
     val clip = vm.transformClip()
     LaunchedEffect(vm.transformClipId, clip == null) { if (vm.transformClipId != null && clip == null) vm.closeTransform(keep = true) }
+    LaunchedEffect(vm.selectedClipId) { vm.followSelectionInEffects() }
     var last by remember { mutableStateOf(clip) }
     if (clip != null) last = clip
     val c = last ?: return
-    var tab by remember(vm.transformClipId) { mutableIntStateOf(0) }
+    var view by remember(vm.transformClipId) { mutableIntStateOf(VIEW_LIST) }
+    var open by remember { mutableStateOf("Motion") }
     var expandedFolders by remember(vm.transformClipId) { mutableStateOf(setOf(MY_PRESETS)) }
     val tf = vm.shownTf(c)
     val inside = vm.playheadUs >= c.startUs && vm.playheadUs < c.endUs
     val locked = vm.locate(c.id)?.trackId in vm.lockedTracks
-    // No standing explanation for adjustment layers or presets: the row only appears when
-    // there is something to say, or a Reset to offer at the top right.
-    val note = when {
-        locked -> "Layer locked"
-        tab == 5 || tab == 6 -> null
-        c.isAdjustment && tab == 0 -> null
-        !inside -> "Playhead is outside this clip"
-        c.keys.isNotEmpty() -> "◆ Sets the keyframe at the playhead"
-        else -> "Drag the pad, or set exact values"
+    val enabled = !locked
+    androidx.activity.compose.BackHandler(enabled = view != VIEW_LIST) { view = VIEW_LIST }
+
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (view != VIEW_LIST) BarKey(Lucide.ChevronLeft, "Back to effects", 32.dp) { view = VIEW_LIST }
+        Column(Modifier.weight(1f).padding(start = 6.dp)) {
+            Text(
+                when (view) { VIEW_CURVE -> "Curve"; VIEW_PRESETS -> "Presets"; else -> "Effects" },
+                color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                when { c.isAdjustment -> "Adjustment layer"; c.isCaption -> "Text"; else -> "Clip" } +
+                    if (locked) " · Layer locked" else "",
+                color = Palette.TextDim, fontSize = 11.sp,
+            )
+        }
+        if (view == VIEW_LIST) PanelChip("Presets", true) { view = VIEW_PRESETS }
+        Spacer(Modifier.width(8.dp))
+        BarKey(Lucide.X, "Close effects", 32.dp) { onClose() }
     }
-    val changed = when (tab) {
-        0 -> tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f || tf.skew != 0f || vm.shownOpacity(c) != 1f
-        1 -> c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
-        2 -> c.tf.cropped
-        4 -> c.motionBlur.tune > 0f
-        6 -> c.efx != Efx()
-        else -> false
-    }
-    if (!(tab == 3 && vm.curveGraphOpen) && (note != null || (changed && !locked && tab != 0 && tab != 5))) Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (note != null) Text(note, color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
-        else Spacer(Modifier.weight(1f))
-        if (changed && !locked && tab != 0 && tab != 5) Text(
-            "Reset", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-            modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
-                .clickable {
-                    when (tab) {
-                        0 -> {
-                            vm.editTransform { it.copy(x = 0f, y = 0f, scale = 1f, rot = 0f, skew = 0f, skewAxis = 0f) }
-                            vm.setTransformOpacity(1f)
-                        }
-                        1 -> vm.setPivot(0.5f, 0.5f)
-                        2 -> vm.setTransformCrop { it.copy(cropL = 0f, cropT = 0f, cropR = 0f, cropB = 0f) }
-                        6 -> vm.setEfx { Efx() }
-                        else -> vm.setMotionBlur(c.motionBlur.copy(tune = 0f))
-                    }
-                }.padding(horizontal = 12.dp, vertical = 8.dp),
-        )
-    }
-    // No length controls here: the length is picked when the layer is created and trimmed
-    // by its handles on the timeline.
-    when (tab) {
-        0 -> MoveTab(vm, c, tf, inside && !locked, locked, Modifier.weight(1f))
-        1 -> PivotTab(vm, c, !locked, Modifier.weight(1f))
-        2 -> CropTab(vm, c, !locked, Modifier.weight(1f))
-        3 -> CurveTab(vm, c, !locked)
-        4 -> BlurTab(vm, c, !locked, Modifier.weight(1f))
-        6 -> EffectsTab(vm, c, !locked, Modifier.weight(1f))
-        else -> PresetPanel(vm, Modifier.weight(1f), expandedFolders) { expandedFolders = it }
-    }
-    TransformTabBar(tab, caption = c.isCaption, adjustment = c.isAdjustment) {
-        tab = it
-        if (it == 3) vm.prepareTransformCurve()
+
+    when (view) {
+        VIEW_CURVE -> CurveTab(vm, c, enabled)
+        VIEW_PRESETS -> PresetPanel(vm, Modifier.weight(1f), expandedFolders) { expandedFolders = it }
+        else -> Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+            if (!inside) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Playhead is outside this clip", color = Palette.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                PanelChip("Go to clip", true) { vm.seek(c.startUs) }
+            }
+            fun toggle(name: String) { open = if (open == name) "" else name }
+
+            val moved = tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f || tf.skew != 0f || vm.shownOpacity(c) != 1f ||
+                c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
+            EffectSection("Motion", if (c.keys.isNotEmpty()) "◆ ${c.keys.size}" else if (moved) "changed" else "", open == "Motion", { toggle("Motion") }) {
+                MotionContent(vm, c, tf, inside && enabled, locked) { view = VIEW_CURVE; vm.prepareTransformCurve() }
+            }
+            // Crop and Motion Blur do not draw on text.
+            if (!c.isCaption) {
+                EffectSection("Crop", if (c.tf.cropped) "on" else "", open == "Crop", { toggle("Crop") }) { CropContent(vm, c, enabled) }
+                EffectSection("Motion Blur", if (c.motionBlur.tune > 0f) "on" else "", open == "Motion Blur", { toggle("Motion Blur") }) { BlurContent(vm, c, enabled) }
+            }
+            if (c.isAdjustment) {
+                if (c.mirrors.isNotEmpty()) EffectSection("Mirror", "${c.mirrors.size}", open == "Mirror", { toggle("Mirror") }) {
+                    Column(Modifier.padding(horizontal = 16.dp)) { c.mirrors.forEachIndexed { i, m -> MirrorControls(vm, i, m, enabled) } }
+                }
+                EffectSection("Deep Glow", if (c.efx.glow) "on" else "", open == "Deep Glow", { toggle("Deep Glow") }) { GlowContent(vm, c, enabled) }
+                EffectSection("RGB Split", if (c.efx.split != 0f) "on" else "", open == "RGB Split", { toggle("RGB Split") }) { SplitContent(vm, c, enabled) }
+            }
+            AppliedElsewhere(vm, c)
+        }
     }
 }
 
-/** The Transform tabs along the bottom: icon over label, the picked one lit. */
+private const val VIEW_LIST = 0
+private const val VIEW_CURVE = 1
+private const val VIEW_PRESETS = 2
+
+/** A small rounded button of the panel. */
 @Composable
-private fun TransformTabBar(tab: Int, caption: Boolean = false, adjustment: Boolean = false, onPick: (Int) -> Unit) {
-    // Crop and Motion Blur do not draw on text, so a caption does not offer them.
-    val tabs = listOf(
-        0 to (Lucide.Move to "Move"), 1 to (Lucide.Gyro to "Pivot"), 2 to (Lucide.Crop to "Crop"),
-        3 to (Lucide.Activity to "Curve"), 4 to (Lucide.Droplet to "Blur"), 5 to (Lucide.Settings to "Presets"),
-        6 to (Lucide.Sparkles to "Effects"),
-    ).filter { (!caption || (it.first != 2 && it.first != 4)) && (adjustment || it.first != 6) }
+private fun PanelChip(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Text(
+        label, color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+        modifier = Modifier.alpha(if (enabled) 1f else 0.45f).clip(CircleShape).background(Kit.RaisedFill)
+            .border(1.dp, Kit.Rim, CircleShape).clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    )
+}
+
+/** One effect: its header row and, when open, its controls. */
+@Composable
+private fun EffectSection(name: String, note: String, open: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier.fillMaxWidth().clickable { onToggle() }.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        tabs.forEach { (i, iconLabel) ->
-            val (icon, label) = iconLabel
-            val on = tab == i
-            Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                    .background(if (on) SolidColor(Palette.Accent) else Kit.RaisedFill)
-                    .border(1.dp, if (on) SolidColor(Palette.Accent) else Kit.Rim, RoundedCornerShape(12.dp))
-                    .clickable { onPick(i) }.padding(vertical = 7.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(icon, label, tint = if (on) Color.White else Palette.TextDim, modifier = Modifier.size(18.dp))
-                Text(
-                    label, color = if (on) Color.White else Palette.TextDim, fontSize = 10.5.sp,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
+        Icon(if (open) Lucide.ChevronDown else Lucide.ChevronRight, null, tint = Palette.TextDim, modifier = Modifier.size(16.dp))
+        Text(name, color = Palette.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp).weight(1f))
+        Text(note, color = Palette.Accent, fontSize = 11.5.sp)
+    }
+    if (open) content()
+}
+
+/** What the clip has applied from the tools that keep their own page, each a tap away. */
+@Composable
+private fun AppliedElsewhere(vm: EditorViewModel, c: Clip) {
+    val items = ArrayList<Pair<String, () -> Unit>>()
+    if (c.isCaption) items += "Text" to { vm.openText(c.id, 0) }
+    if (!c.isCaption && !c.isAdjustment) {
+        if (!c.grade.isIdentity) items += "Color" to { vm.openColor() }
+        if (c.speed != 1f || c.ramp.isNotEmpty()) items += "Speed" to { vm.openTrim(bySpeed = true); Unit }
+        if (!c.snd.isDefault) items += "Sound" to { vm.openSound(); Unit }
+        if (c.stab != null) items += "Stabilize" to { vm.openStab(); Unit }
+        if (c.cinema != null) items += "Cinema DOF" to { vm.openCinema(); Unit }
+        if (c.blend != com.graden.editor.Blend.NORMAL) items += "Blend" to { vm.openBlend() }
+    }
+    if (c.transition != null) items += "Transition" to { vm.openFx(c.id, EditorViewModel.FxSlot.TRANSITION) }
+    if (c.animIn != null) items += "Animation in" to { vm.openFx(c.id, EditorViewModel.FxSlot.IN) }
+    if (c.animOut != null) items += "Animation out" to { vm.openFx(c.id, EditorViewModel.FxSlot.OUT) }
+    for ((name, go) in items) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+        Row(
+            Modifier.fillMaxWidth().clickable { vm.leaveEffects(); go() }.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(name, color = Palette.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 24.dp).weight(1f))
+            Text("Open", color = Palette.TextDim, fontSize = 12.sp)
+            Icon(Lucide.ChevronRight, null, tint = Palette.TextDim, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -200,6 +218,7 @@ private fun PresetPanel(
     var query by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var deleteFolder by remember { mutableStateOf<PresetFolder?>(null) }
+    var deletePreset by remember { mutableStateOf<TransformPreset?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) vm.importTransformPresets(uris)
     }
@@ -267,12 +286,28 @@ private fun PresetPanel(
                 )
             } else if (searching) {
                 itemsIndexed(shown, key = { i, p -> "s$i-${p.name}" }) { _, p ->
-                    PresetRow(vm, p, depth = 0, showPath = true) { vm.applyTransformPreset(p) }
+                    PresetRow(vm, p, depth = 0, showPath = true, onDelete = { deletePreset = p }) { vm.applyTransformPreset(p) }
                 }
             } else {
-                for (folder in orderedRoots) folderItems(vm, folder, 0, expanded, onExpanded) { deleteFolder = it }
+                for (folder in orderedRoots) folderItems(vm, folder, 0, expanded, onExpanded, { deletePreset = it }) { deleteFolder = it }
             }
         }
+    }
+    deletePreset?.let { preset ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { deletePreset = null },
+            title = { Text("Delete preset?") },
+            text = { Text("Delete \"${preset.name.split(" ▸ ").last()}\"? This cannot be undone.") },
+            confirmButton = {
+                Text("Delete", color = Palette.Accent, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable { vm.deleteTransformPreset(preset.name); deletePreset = null }
+                        .padding(horizontal = 12.dp, vertical = 8.dp))
+            },
+            dismissButton = {
+                Text("Cancel", color = Palette.TextDim,
+                    modifier = Modifier.clickable { deletePreset = null }.padding(horizontal = 12.dp, vertical = 8.dp))
+            },
+        )
     }
     deleteFolder?.let { folder ->
         androidx.compose.material3.AlertDialog(
@@ -296,6 +331,7 @@ private fun PresetPanel(
 private fun androidx.compose.foundation.lazy.LazyListScope.folderItems(
     vm: EditorViewModel, folder: PresetFolder, depth: Int,
     expanded: Set<String>, onExpanded: (Set<String>) -> Unit,
+    onDeletePreset: (TransformPreset) -> Unit,
     onDeleteFolder: (PresetFolder) -> Unit,
 ) {
     val open = folder.path in expanded
@@ -324,9 +360,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.folderItems(
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
     }
     if (open) {
-        for (sub in folder.folders.values) folderItems(vm, sub, depth + 1, expanded, onExpanded, onDeleteFolder)
+        for (sub in folder.folders.values) folderItems(vm, sub, depth + 1, expanded, onExpanded, onDeletePreset, onDeleteFolder)
         itemsIndexed(folder.presets, key = { i, p -> "${folder.path}-$i-${p.name}" }) { _, p ->
-            PresetRow(vm, p, depth = depth + 1, showPath = false) { vm.applyTransformPreset(p) }
+            PresetRow(vm, p, depth = depth + 1, showPath = false, onDelete = { onDeletePreset(p) }) { vm.applyTransformPreset(p) }
         }
     }
 }
@@ -350,7 +386,7 @@ private fun CompactField(value: String, onValue: (String) -> Unit, placeholder: 
 }
 
 @Composable
-private fun PresetRow(vm: EditorViewModel, p: TransformPreset, depth: Int, showPath: Boolean, onApply: () -> Unit) {
+private fun PresetRow(vm: EditorViewModel, p: TransformPreset, depth: Int, showPath: Boolean, onDelete: () -> Unit, onApply: () -> Unit) {
     val parts = p.name.split(" ▸ ")
     val mode = when (p.anchorMode) {
         TransformPreset.ANCHOR_IN -> "Anchor in"
@@ -384,7 +420,7 @@ private fun PresetRow(vm: EditorViewModel, p: TransformPreset, depth: Int, showP
                 )
                 Text(
                     "Delete", color = Palette.TextDim, fontSize = 12.sp,
-                    modifier = Modifier.clip(CircleShape).clickable { vm.deleteTransformPreset(p.name) }
+                    modifier = Modifier.clip(CircleShape).clickable { onDelete() }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
             }
@@ -393,18 +429,10 @@ private fun PresetRow(vm: EditorViewModel, p: TransformPreset, depth: Int, showP
     }
 }
 
-/** Crop values for the Transform clip; the visual Crop page is one tap away for the frame itself. */
+/** Crop values; the visual Crop page is one tap away for the frame itself. */
 @Composable
-private fun CropTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Modifier) {
-    Column(
-        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text("Crop", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        Text(
-            "Percent of the picture cut off each side. Imported Crop presets land here.",
-            color = Palette.TextDim, fontSize = 11.5.sp, lineHeight = 15.sp,
-        )
+private fun CropContent(vm: EditorViewModel, c: Clip, enabled: Boolean) {
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         ValueSlider("Left", c.tf.cropL * 100f, 0f, 95f, "%.0f%%", enabled, 0f, 95f) { v ->
             vm.setTransformCrop { it.copy(cropL = (v.coerceAtMost((0.98f - c.tf.cropR) * 100f) / 100f).coerceAtLeast(0f)) }
         }
@@ -417,28 +445,22 @@ private fun CropTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Mo
         ValueSlider("Bottom", c.tf.cropB * 100f, 0f, 95f, "%.0f%%", enabled, 0f, 95f) { v ->
             vm.setTransformCrop { it.copy(cropB = (v.coerceAtMost((0.98f - c.tf.cropT) * 100f) / 100f).coerceAtLeast(0f)) }
         }
-        Spacer(Modifier.height(4.dp))
-        if (!c.isAdjustment) Text(
-            "Open Crop page", color = Palette.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
-            modifier = Modifier.alpha(if (enabled) 1f else 0.45f).clip(CircleShape).background(Kit.RaisedFill)
-                .border(1.dp, Kit.Rim, CircleShape)
-                .clickable(enabled = enabled) { vm.openCropFromTransform() }
-                .padding(horizontal = 14.dp, vertical = 9.dp),
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!c.isAdjustment) PanelChip("Open Crop page", enabled) { vm.openCropFromTransform() }
+            if (c.tf.cropped) PanelChip("Reset", enabled) { vm.setTransformCrop { it.copy(cropL = 0f, cropT = 0f, cropR = 0f, cropB = 0f) } }
+        }
     }
 }
 
 @Composable
-private fun EffectsTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Modifier) {
+private fun GlowContent(vm: EditorViewModel, c: Clip, enabled: Boolean) {
     val e = c.efx
-    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text(
-            if (e.glow) "Deep Glow: On" else "Deep Glow: Off",
-            color = if (e.glow) Palette.Accent else Palette.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
-            modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
-                .clickable(enabled = enabled) { vm.setEfx { it.copy(glow = !it.glow) } }
-                .padding(horizontal = 14.dp, vertical = 9.dp),
-        )
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PanelChip(if (e.glow) "Deep Glow: On" else "Deep Glow: Off", enabled) { vm.setEfx { it.copy(glow = !it.glow) } }
+            // Only the glow: RGB split keeps its values.
+            PanelChip("Reset", enabled) { vm.setEfx { Efx(split = it.split, angle = it.angle) } }
+        }
         if (e.glow) {
             ValueSlider("Exposure", e.exposure, -6f, 6f, "%+.2f", enabled, -6f, 6f) { v -> vm.setEfx { it.copy(exposure = v) } }
             ValueSlider("Radius", e.radius * 100f, 0.5f, 30f, "%.1f%%", enabled, 0.5f, 50f) { v -> vm.setEfx { it.copy(radius = v / 100f) } }
@@ -464,52 +486,67 @@ private fun EffectsTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier:
             }
             ValueSlider("Tint", e.tint * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setEfx { it.copy(tint = v / 100f) } }
         }
-        Spacer(Modifier.height(10.dp))
-        // In AbsentMotion's units: 1 moves red and blue an eighth of the picture.
-        ValueSlider("RGB split", e.split * 8f, 0f, 2f, "%.2f", enabled, -8f, 8f) { v -> vm.setEfx { it.copy(split = v / 8f) } }
-        ValueSlider("Angle", e.angle, -180f, 180f, "%+.0f°", enabled, -180f, 180f) { v -> vm.setEfx { it.copy(angle = v) } }
     }
 }
 
 @Composable
-private fun MoveTab(vm: EditorViewModel, c: Clip, tf: Tf, enabled: Boolean, locked: Boolean, modifier: Modifier) {
-    Column(modifier.fillMaxWidth()) {
-        KeyBar(vm, c, !locked)
-        Row(
-            Modifier.fillMaxWidth().weight(1f).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-        MovePad(tf, enabled, c.id, Modifier.weight(1.05f).fillMaxHeight()) { x, y ->
-            vm.editTransform { it.copy(x = x, y = y) }
-        }
-        Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
-            if (!enabled) Text(
-                "Go to clip", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                modifier = Modifier.clip(CircleShape).background(Kit.RaisedFill).border(1.dp, Kit.Rim, CircleShape)
-                    .clickable { vm.seek(c.startUs) }.padding(horizontal = 12.dp, vertical = 7.dp),
-            )
-            ValueSlider("X", tf.x * 100f, -100f, 100f, "%+.1f%%", enabled, -300f, 300f) { v ->
-                vm.editTransform { it.copy(x = v / 100f) }
-            }
-            ValueSlider("Y", tf.y * 100f, -100f, 100f, "%+.1f%%", enabled, -300f, 300f) { v ->
-                vm.editTransform { it.copy(y = v / 100f) }
-            }
-            ValueSlider("Scale", tf.scale * 100f, 10f, 300f, "%.0f%%", enabled, 5f, 2000f) { v ->
-                vm.editTransform { it.copy(scale = (v / 100f).coerceIn(0.05f, 20f)) }
-            }
-            ValueSlider("Rotation", tf.rot, -180f, 180f, "%+.0f°", enabled, -720f, 720f) { v ->
-                vm.editTransform { it.copy(rot = v) }
-            }
-            ValueSlider("Opacity", vm.shownOpacity(c) * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v ->
-                vm.setTransformOpacity(v / 100f)
-            }
+private fun SplitContent(vm: EditorViewModel, c: Clip, enabled: Boolean) {
+    val e = c.efx
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+        // In AbsentMotion's units: 1 moves red and blue an eighth of the picture.
+        ValueSlider("RGB split", e.split * 8f, 0f, 2f, "%.2f", enabled, -8f, 8f) { v -> vm.setEfx { it.copy(split = v / 8f) } }
+        ValueSlider("Angle", e.angle, -180f, 180f, "%+.0f°", enabled, -180f, 180f) { v -> vm.setEfx { it.copy(angle = v) } }
+        PanelChip("Reset", enabled) { vm.setEfx { it.copy(split = 0f, angle = 0f) } }
+    }
+}
+
+/** One Mirror effect of an adjustment layer (presets add them): its line's angle and centre, and Remove. */
+@Composable
+private fun MirrorControls(vm: EditorViewModel, index: Int, m: Mirror, enabled: Boolean) {
+    fun change(f: (Mirror) -> Mirror) = vm.setMirrors { list -> list.mapIndexed { i, old -> if (i == index) f(old) else old } }
+    // An imported angle may lie outside the slider: show the same direction within -180..180.
+    val angle = if (m.angle in -180f..180f) m.angle else (m.angle + 180f).mod(360f) - 180f
+    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Mirror ${index + 1}", color = Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Text(
-                if (c.keys.isNotEmpty()) "Curve still shapes the stretch between keyframes." else "Add a keyframe, then Move writes the next one at the playhead.",
-                color = Palette.TextDim, fontSize = 10.5.sp, lineHeight = 14.sp,
-                modifier = Modifier.padding(top = 4.dp),
+                "Remove", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.alpha(if (enabled) 1f else 0.45f).clip(CircleShape).background(Kit.RaisedFill)
+                    .border(1.dp, Kit.Rim, CircleShape)
+                    .clickable(enabled = enabled) { vm.setMirrors { list -> list.filterIndexed { i, _ -> i != index } } }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
             )
         }
+        ValueSlider("Angle", angle, -180f, 180f, "%+.0f°", enabled, -180f, 180f) { v -> change { it.copy(angle = v) } }
+        ValueSlider("Center X", m.cx * 100f, 0f, 100f, "%.1f%%", enabled, -100f, 200f) { v -> change { it.copy(cx = v / 100f) } }
+        ValueSlider("Center Y", m.cy * 100f, 0f, 100f, "%.1f%%", enabled, -100f, 200f) { v -> change { it.copy(cy = v / 100f) } }
+    }
+}
+
+@Composable
+private fun MotionContent(vm: EditorViewModel, c: Clip, tf: Tf, enabled: Boolean, locked: Boolean, onCurve: () -> Unit) {
+    var anchor by remember(c.id) { mutableStateOf(false) }
+    KeyBar(vm, c, !locked)
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp)) {
+        MovePad(tf, enabled, c.id, Modifier.fillMaxWidth().height(140.dp)) { x, y -> vm.editTransform { it.copy(x = x, y = y) } }
+        Spacer(Modifier.height(8.dp))
+        ValueSlider("X", tf.x * 100f, -100f, 100f, "%+.1f%%", enabled, -300f, 300f) { v -> vm.editTransform { it.copy(x = v / 100f) } }
+        ValueSlider("Y", tf.y * 100f, -100f, 100f, "%+.1f%%", enabled, -300f, 300f) { v -> vm.editTransform { it.copy(y = v / 100f) } }
+        ValueSlider("Scale", tf.scale * 100f, 10f, 300f, "%.0f%%", enabled, 5f, 2000f) { v ->
+            vm.editTransform { it.copy(scale = (v / 100f).coerceIn(0.05f, 20f)) }
         }
+        ValueSlider("Rotation", tf.rot, -180f, 180f, "%+.0f°", enabled, -720f, 720f) { v -> vm.editTransform { it.copy(rot = v) } }
+        ValueSlider("Opacity", vm.shownOpacity(c) * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setTransformOpacity(v / 100f) }
+        // Skew is only drawn on adjustment layers.
+        if (c.isAdjustment) {
+            ValueSlider("Skew", tf.skew, -70f, 70f, "%+.1f°", enabled, -80f, 80f) { v -> vm.editTransform { it.copy(skew = v) } }
+            ValueSlider("Skew axis", tf.skewAxis, -180f, 180f, "%+.0f°", enabled, -360f, 360f) { v -> vm.editTransform { it.copy(skewAxis = v) } }
+        }
+        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PanelChip("Curve", !locked) { onCurve() }
+            PanelChip(if (anchor) "Hide anchor point" else "Anchor point", true) { anchor = !anchor }
+        }
+        if (anchor) AnchorContent(vm, c, !locked)
     }
 }
 
@@ -540,7 +577,7 @@ private fun KeyBar(vm: EditorViewModel, c: Clip, enabled: Boolean) {
         }
         BarKey(Lucide.ChevronRight, "Next keyframe", 32.dp, enabled = c.keys.isNotEmpty()) { vm.jumpTransformKey(true) }
         val tf = vm.shownTf(c)
-        if (enabled && (tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f || tf.skew != 0f || vm.shownOpacity(c) != 1f)) {
+        if (enabled && (tf.x != 0f || tf.y != 0f || tf.scale != 1f || tf.rot != 0f || tf.skew != 0f || tf.skewAxis != 0f || vm.shownOpacity(c) != 1f)) {
             Spacer(Modifier.weight(1f))
             Text(
                 "Reset", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
@@ -598,15 +635,14 @@ private fun ColumnScope.CurveTab(vm: EditorViewModel, c: Clip, enabled: Boolean)
 
 /** Motion Blur from the transform: Tune is the shutter in frames, as AbsentMotion's effect. */
 @Composable
-private fun BlurTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Modifier) {
+private fun BlurContent(vm: EditorViewModel, c: Clip, enabled: Boolean) {
     val mb = c.motionBlur
     Column(
-        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Motion Blur", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     if (c.keys.isEmpty()) "Add keyframes first: the blur follows the movement between them."
                     else "The picture smears along its keyframed movement, in the preview and the export.",
@@ -650,40 +686,35 @@ private fun BlurToggle(label: String, on: Boolean, enabled: Boolean, onChange: (
 }
 
 @Composable
-private fun PivotTab(vm: EditorViewModel, c: Clip, enabled: Boolean, modifier: Modifier) {
-    Row(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        PivotPad(c.tf, enabled, c.id, Modifier.weight(1.05f).fillMaxHeight()) { x, y -> vm.setPivot(x, y) }
-        Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
-            ValueSlider("Pivot X", c.tf.pivotX * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v ->
-                vm.setPivot(v / 100f, c.tf.pivotY)
-            }
-            ValueSlider("Pivot Y", c.tf.pivotY * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v ->
-                vm.setPivot(c.tf.pivotX, v / 100f)
-            }
-            // The nine anchor presets: corners, edges and centre of the whole picture.
-            Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (py in listOf(0f, 0.5f, 1f)) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (px in listOf(0f, 0.5f, 1f)) {
-                        val on = abs(c.tf.pivotX - px) < 0.001f && abs(c.tf.pivotY - py) < 0.001f
-                        Box(
-                            Modifier.weight(1f).height(30.dp).alpha(if (enabled) 1f else 0.38f)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (on) SolidColor(Palette.Accent.copy(alpha = 0.22f)) else Kit.RaisedFill)
-                                .border(1.dp, if (on) SolidColor(Palette.Accent) else Kit.Rim, RoundedCornerShape(9.dp))
-                                .clickable(enabled = enabled) { vm.setPivot(px, py) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(Modifier.size(if (on) 8.dp else 6.dp).clip(CircleShape).background(if (on) Palette.Accent else Palette.TextDim))
-                        }
+private fun AnchorContent(vm: EditorViewModel, c: Clip, enabled: Boolean) {
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+        PivotPad(c.tf, enabled, c.id, Modifier.fillMaxWidth().height(140.dp)) { x, y -> vm.setPivot(x, y) }
+        Spacer(Modifier.height(8.dp))
+        ValueSlider("Pivot X", c.tf.pivotX * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setPivot(v / 100f, c.tf.pivotY) }
+        ValueSlider("Pivot Y", c.tf.pivotY * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v -> vm.setPivot(c.tf.pivotX, v / 100f) }
+        // The nine anchor presets: corners, edges and centre of the whole picture.
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (py in listOf(0f, 0.5f, 1f)) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (px in listOf(0f, 0.5f, 1f)) {
+                    val on = abs(c.tf.pivotX - px) < 0.001f && abs(c.tf.pivotY - py) < 0.001f
+                    Box(
+                        Modifier.weight(1f).height(30.dp).alpha(if (enabled) 1f else 0.38f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (on) SolidColor(Palette.Accent.copy(alpha = 0.22f)) else Kit.RaisedFill)
+                            .border(1.dp, if (on) SolidColor(Palette.Accent) else Kit.Rim, RoundedCornerShape(9.dp))
+                            .clickable(enabled = enabled) { vm.setPivot(px, py) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(Modifier.size(if (on) 8.dp else 6.dp).clip(CircleShape).background(if (on) Palette.Accent else Palette.TextDim))
                     }
                 }
             }
-            Text(
-                "Scale and rotation turn about this point, on the preview and in the export.",
-                color = Palette.TextDim, fontSize = 10.5.sp, lineHeight = 14.sp,
-                modifier = Modifier.padding(top = 8.dp),
-            )
         }
+        Text(
+            "Scale and rotation turn about this point, on the preview and in the export.",
+            color = Palette.TextDim, fontSize = 10.5.sp, lineHeight = 14.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
     }
 }
 
