@@ -849,10 +849,11 @@ private fun Modifier.resizeBar(hPx: Float, share: Float, lo: Float, hi: Float, o
 private enum class EditorLayout { PHONE, TALL, SIDE, MINI, TABLETOP, STUDIO }
 
 /**
- * Transform on a page of its own, as Trim has: the picture, a lean deck and timeline, and the controls, with
- * the white grip between picture and panel to share the height by hand. The timeline is the project's own
- * (lean: lane names only, no Scenes, no action bars), so picture clips play and scrub like everything else.
- * On its side the controls sit beside the picture instead of under the timeline.
+ * Effects (the clip's transform, blur and effects; once just Transform) on a page of its own, as Trim has: the
+ * picture, a lean deck and timeline, and the controls, with the white grip between picture and panel to share the
+ * height by hand. The timeline is the project's own (lean: lane names only, no Scenes, no action bars), so picture
+ * clips play and scrub like everything else. On its side the controls sit beside the picture instead of under the
+ * timeline.
  */
 @Composable
 private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h: androidx.compose.ui.unit.Dp, onTimelineBounds: (Rect) -> Unit) {
@@ -884,8 +885,8 @@ private fun TransformPage(vm: EditorViewModel, w: androidx.compose.ui.unit.Dp, h
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth().height(48.dp).pane().padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { BarKey(Lucide.X, "Cancel Transform") { vm.closeTransform(keep = false) } }
-            Text("Transform", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Box(Modifier.weight(1f)) { BarKey(Lucide.X, "Cancel Effects") { vm.closeTransform(keep = false) } }
+            Text("Effects", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { DoneKey { vm.closeTransform(keep = true) } }
         }
         if (w > h) ResizableSplit(true, 0.dp, Modifier.fillMaxWidth().weight(1f)) {
@@ -2623,9 +2624,9 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     val picture = video || kind == Selection.PICTURE
     val sound = kind == Selection.AUDIO || kind == Selection.VIDEO
     if (kind == Selection.ADJUSTMENT) {
-        // An adjustment layer: Transform (with presets), split, delete, duplicate and copy.
-        // Its length in frames is set in Transform; its edges trim on the timeline.
-        Tool(Lucide.Move, "Transform", width = 64.dp, tinted = true) { vm.openTransform() }
+        // An adjustment layer: Effects (motion, glow, presets), split, delete, duplicate and copy.
+        // Its length in frames is set in Effects; its edges trim on the timeline.
+        Tool(Lucide.Sparkles, "Effects", width = 64.dp, tinted = true) { vm.openTransform() }
         Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
         val canSplit by remember { derivedStateOf { vm.canSplit } }
         Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
@@ -2645,7 +2646,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         Tool(Lucide.FontAa, "Font", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 1) } }
         Tool(Lucide.Palette, "Style", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 2) } }
         Tool(Lucide.AnimIn, "Animate", tinted = true) { vm.selectedClipId?.let { vm.openText(it, 3) } }
-        Tool(Lucide.Move, "Transform", width = 64.dp) { vm.openTransform() }
+        Tool(Lucide.Sparkles, "Effects", width = 64.dp, tinted = true) { vm.openTransform() }
         val canSplit by remember { derivedStateOf { vm.canSplit } }
         Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
         CutTools(vm, canSplit)
@@ -2667,7 +2668,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
     if (vm.selectedLinked) Tool(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
     if (kind != Selection.PICTURE) Tool(Lucide.Gauge, "Speed") { vm.openTrim(bySpeed = true) }
-    if (picture) Tool(Lucide.Move, "Transform", width = 64.dp) { vm.openTransform() }
+    if (picture) Tool(Lucide.Sparkles, "Effects", width = 64.dp, tinted = true) { vm.openTransform() }
     if (picture) Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
     if (picture) {
         Tool(Lucide.Palette, "Color", tinted = true) { vm.openColor() }

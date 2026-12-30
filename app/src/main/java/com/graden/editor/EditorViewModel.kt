@@ -4818,11 +4818,26 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Glow and RGB split from the Transform page's Effects tab, as part of the sheet's visit. */
+    /** Glow and RGB split from the Effects page's controls, as part of the sheet's visit. */
     fun setEfx(change: (Efx) -> Efx) {
         canvasEditStart()
         // Applied to the clip as it is now, so one control never writes back another's old value.
         editTransformClip { it.copy(efx = change(it.efx)) }
+    }
+
+    /** Takes away every Mirror effect a preset left on the Effects clip, as part of the sheet's visit. */
+    fun resetMirrors() {
+        canvasEditStart()
+        editTransformClip { it.copy(mirrors = emptyList()) }
+    }
+
+    /** Keeps the Effects visit and opens the text editor on the same clip. */
+    fun openTextFromTransform() {
+        val c = transformClip() ?: return
+        if (!c.isCaption) return
+        selectedClipId = c.id
+        closeTransform(keep = true)
+        openText(c.id, 0)
     }
 
     /** Crop from the Transform page's Crop tab, as part of the sheet's visit. */

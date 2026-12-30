@@ -224,6 +224,17 @@ object Lucide {
     }
     val AudioLines by lazy { icon("M2 10 v3", "M6 6 v11", "M10 3 v18", "M14 8 v7", "M18 5 v13", "M22 10 v3") }
 
+    // Effects page
+    /** A sun: Deep Glow. */
+    val Sun by lazy {
+        icon(
+            circle(12f, 12f, 4f), "M12 2 v2", "M12 20 v2", "M4.93 4.93 l1.41 1.41", "M17.66 17.66 l1.41 1.41",
+            "M2 12 h2", "M20 12 h2", "M6.34 17.66 l-1.41 1.41", "M19.07 4.93 l-1.41 1.41",
+        )
+    }
+    /** Two frames offset from each other: RGB Split. */
+    val RgbSplit by lazy { icon(rect(3.5f, 3.5f, 13f, 13f, 2f), rect(7.5f, 7.5f, 13f, 13f, 2f)) }
+
     // Color page
     val Settings by lazy {
         icon("M20 7 h-9", "M14 17 H5", circle(17f, 17f, 3f), circle(7f, 7f, 3f))
