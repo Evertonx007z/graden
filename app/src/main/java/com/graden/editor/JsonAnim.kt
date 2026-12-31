@@ -270,6 +270,7 @@ object JsonAnim {
             main = section(o, o, units, fit == "stretch", "animation:", ignored, checkUnknown = false)
             if (loop != "none") {
                 require(fit != "stretch") { "\"loop\" cannot be used with \"fit\": \"stretch\"" }
+                require(fit != "end") { "\"loop\" cannot be used with \"fit\": \"end\"" }
                 require(main.duration >= 0.1) { "a looping animation needs at least 0.1 s" }
             }
         } else {
@@ -493,7 +494,8 @@ object JsonAnim {
             val total = main.total * 1e6
             val squeeze = if (a.fit == "stretch") len / total else min(1.0, len / total)
             val shift = if (a.fit == "end") len - total * squeeze else 0.0
-            val offset = if (a.fit == "end") 0.0 else main.delay * 1e6
+            // O delay é espera antes da animação também no "end": ela termina junto com o clipe.
+            val offset = main.delay * 1e6
             for ((p, pts) in main.tracks) {
                 out[p] = if (a.loop != "none") looped(pts, main, a.loop == "pingpong", len)
                 else tidy(pts.map { Timed((shift + (offset + it.t * 1e6) * squeeze).roundToLong(), it.v, it.ease) })
@@ -514,7 +516,7 @@ object JsonAnim {
             val outTrack = exit?.tracks?.get(p)
             if (exit != null && outTrack != null) {
                 val start = len - exit.total * 1e6 * squeeze
-                second = outTrack.map { Timed((start + it.t * 1e6 * squeeze).roundToLong(), it.v, it.ease) }
+                second = outTrack.map { Timed((start + (exit.delay + it.t) * 1e6 * squeeze).roundToLong(), it.v, it.ease) }
             }
             // Entre o fim da entrada e o começo da saída o caminho é reto (parado, se os valores forem iguais).
             if (first.isNotEmpty() && second.isNotEmpty()) {
