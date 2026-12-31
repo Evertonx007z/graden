@@ -46,7 +46,8 @@ internal class EfxPreview {
             glow.setFloatUniform("uTint", (t shr 16 and 255) / 255f, (t shr 8 and 255) / 255f, (t and 255) / 255f, e.tint)
             out = then(base, run(glow))
         }
-        val s = e.split * opacity
+        // Off: the split draws nothing, but its amount is kept for when it is switched back on.
+        val s = (if (e.splitOn) e.split else 0f) * opacity
         if (s != 0f) {
             val a = Math.toRadians(e.angle.toDouble())
             split.setFloatUniform("uSize", width, height)

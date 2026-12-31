@@ -132,7 +132,7 @@ internal class EfxPass(
         GLES20.glUniform4f(loc(mix, "uRect"), canvas[0].toFloat() / outW, canvas[1].toFloat() / outH,
             canvas[2].toFloat() / outW, canvas[3].toFloat() / outH)
         val a = Math.toRadians(e.angle.toDouble())
-        val split = e.split * opacity
+        val split = (if (e.splitOn) e.split else 0f) * opacity
         GLES20.glUniform2f(loc(mix, "uSplit"), (cos(a) * split).toFloat(), (sin(a) * split).toFloat())
         fun f(n: String, v: Float) = GLES20.glUniform1f(loc(mix, n), v)
         f("uOn", if (e.glow) 1f else 0f)

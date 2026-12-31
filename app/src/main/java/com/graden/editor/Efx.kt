@@ -32,13 +32,16 @@ data class Efx(
     val tint: Float = 0f,
     val split: Float = 0f,
     val angle: Float = 0f,
+    /** Whether RGB Split is switched on; [split] keeps its amount while it is off. */
+    val splitOn: Boolean = true,
 ) {
-    val active: Boolean get() = glow || split != 0f
+    val active: Boolean get() = glow || (splitOn && split != 0f)
 
     fun toJson(): JSONObject = JSONObject().put("on", glow).put("e", exposure.toDouble()).put("r", radius.toDouble())
         .put("f", falloff.toDouble()).put("t", threshold.toDouble()).put("k", softness.toDouble()).put("go", glowOpacity.toDouble())
         .put("o", original.toDouble()).put("out", outside.toDouble()).put("sat", saturation.toDouble()).put("vib", vibrance.toDouble())
         .put("h", hue.toDouble()).put("tc", tintColor).put("ti", tint.toDouble()).put("s", split.toDouble()).put("a", angle.toDouble())
+        .put("so", splitOn)
 
     companion object {
         fun fromJson(j: JSONObject?): Efx {
@@ -50,6 +53,8 @@ data class Efx(
                 j.optBoolean("on", old > 0f), f("e", if (old > 0f) log2(old) else 0f), f("r", 0.055f), f("f", 0.5f), f("t", 0.4f),
                 f("k", 0.3f), f("go", 1f), f("o", 1f), f("out", 1f), f("sat", 0f), f("vib", 0f), f("h", 0f),
                 j.optInt("tc", 0xFFFF8A3D.toInt()), f("ti", 0f), f("s", 0f), f("a", 0f),
+                // Projects saved before the split had a switch read as switched on, as they were drawn then.
+                splitOn = j.optBoolean("so", true),
             )
         }
     }
