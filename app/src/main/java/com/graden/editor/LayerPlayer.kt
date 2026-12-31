@@ -27,7 +27,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
  * arriving after a gap, does not wait for a decoder.
  */
 @OptIn(UnstableApi::class)
-class LayerPlayer(context: Context, audioOnly: Boolean = false, val probeName: String = "", private val onActiveChanged: (Int) -> Unit) {
+class LayerPlayer(context: Context, private val audioOnly: Boolean = false, val probeName: String = "", private val onActiveChanged: (Int) -> Unit) {
     private fun probe(msg: String) = android.util.Log.d("PlayProbe", "$probeName $msg")
     /** [imageMime] is set for a still picture, which plays for the clip's length instead of being cut from a file. */
     class Item(val clip: Clip, val source: String, val toEnd: Boolean, val imageMime: String? = null) {
@@ -233,7 +233,9 @@ class LayerPlayer(context: Context, audioOnly: Boolean = false, val probeName: S
                 val p = players[active]
                 if (p.isPlaying) {
                     val err = current.clip.localOfSrc(current.clip.inUs + p.currentPosition * 1000L) - (clockUs - current.clip.startUs)
-                    startLeadUs = (startLeadUs - err / 2).coerceIn(0L, 900_000L)
+                    // An audio lane's parked clip waits at its own volume, so a long lead is heard as the next
+                    // piece starting early over the tail of this one; cap it well under a video lane's.
+                    startLeadUs = (startLeadUs - err / 2).coerceIn(0L, if (audioOnly) 400_000L else 900_000L)
                     probe("SWITCH err ${err / 1000}ms -> lead ${startLeadUs / 1000}ms")
                 } else probe("SWITCH to a player not yet playing")
             }
@@ -305,12 +307,15 @@ class LayerPlayer(context: Context, audioOnly: Boolean = false, val probeName: S
                 p.seekTo((c.srcAt(localUs + seekAheadUs) - c.inUs) / 1000L)
             }
             // Within the better part of a second either way: catch up by running a little faster or slower (the
-            // pitch is kept). A seek would freeze the picture while it buffers; this never stops it.
-            error < -150_000L -> setSpeed(k, 1.12f)
-            error < -40_000L -> setSpeed(k, 1.05f)
-            error > 150_000L -> setSpeed(k, 0.88f)
-            error > 40_000L -> setSpeed(k, 0.95f)
-            abs(error) < 12_000L -> setSpeed(k, 1f)
+            // pitch is kept). A seek would freeze the picture while it buffers; this never stops it. On an audio
+            // lane the correction itself is heard as a wobble after every cut, so it runs gentler there and
+            // lets a small offset ride: a few tens of milliseconds against the picture is less audible than
+            // the time-stretching that would chase it.
+            error < -150_000L -> setSpeed(k, if (audioOnly) 1.06f else 1.12f)
+            error < -40_000L -> setSpeed(k, if (audioOnly) 1.03f else 1.05f)
+            error > 150_000L -> setSpeed(k, if (audioOnly) 0.94f else 0.88f)
+            error > 40_000L -> setSpeed(k, if (audioOnly) 0.97f else 0.95f)
+            abs(error) < if (audioOnly) 20_000L else 12_000L -> setSpeed(k, 1f)
         }
         // Where the last resync seek really landed, once the player is running again: aim the next one by it.
         if (!fresh && measureLanding[k] && !seekInFlight(k) && p.isPlaying) {

@@ -3472,11 +3472,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val other = leaving ?: next?.takeIf { coming != null }
             val cur = current?.let { soundOf(it) }
             // Numa faixa de áudio, o próximo pedaço já espera no volume dele: se esperar mudo, o começo sai mudo.
+            // Mas se ele chega por uma transição de áudio, o que espera é o handle antes da janela, que tem de
+            // ser silêncio: no volume cheio ele vazava antes do crossfade e depois caía pra curva, um fade
+            // in-out audível em volta do corte. A curva começa do zero, então esperar mudo não come o começo.
             val parked = if (mix == null && !t.video) next else null
+            val parkedGain = if (parked?.transition?.isAudioTransition == true && current?.endUs == parked.startUs) 0f else 1f
             val oth = if (mix != null) other?.let { soundOf(it) } else parked?.let { soundOf(it) }
             lp.setSound(
                 cur?.let { it.copy(gain = it.gain * (mix?.first ?: 1f)) }, current?.snd?.pitch ?: 0f,
-                oth?.let { it.copy(gain = it.gain * (mix?.second ?: 1f)) }, (parked ?: other)?.snd?.pitch ?: 0f,
+                oth?.let { it.copy(gain = it.gain * (mix?.second ?: parkedGain)) }, (parked ?: other)?.snd?.pitch ?: 0f,
             )
             val visible = t.video && current != null && current.assetId >= 0 && assets[current.assetId]?.offline != true
             if (trackVisible[t.id] != visible) trackVisible[t.id] = visible
