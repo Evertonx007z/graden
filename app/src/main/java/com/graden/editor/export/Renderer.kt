@@ -1132,7 +1132,10 @@ class Compositor(private val context: Context, private val project: ExportProjec
         val cine = project.cinema[p.clip.id]?.takeIf { !a.isImage }
         val src = if (cine == null) raw else copies[p.clip.id]?.let { c -> cinemaGl.render(raw, c[2], c[3], true, cine, srcAt(p, us), true, 0) } ?: raw
 
-        // Local (canvas) point q to canvas: c + t + R·S·(q - pivot).
+        // Local (canvas) point q to canvas: c + t + R·Shear·S·(q - pivot), the shear being Premiere
+        // Transform's Skew about its axis, in aspect-corrected picture space as the adjustment shader
+        // does it. The preview shears in the grade shader instead (uSkewP), inside the picture's
+        // rectangle; here the quad itself shears, so the corners can leave that rectangle.
         val cx = cw / 2f
         val cy = ch / 2f
         val (pivotDx, pivotDy) = CanvasGeoMath.pivotOffset(cw, ch, aspect, fillMode, tf)
@@ -1140,10 +1143,29 @@ class Compositor(private val context: Context, private val project: ExportProjec
         val pivotY = cy + pivotDy
         val cr = cos(rot).toFloat()
         val sr = sin(rot).toFloat()
+        val k = com.graden.editor.skewFactor(tf.skew)
+        val axis = Math.toRadians(tf.skewAxis.toDouble())
+        val ca = cos(axis).toFloat()
+        val sa = sin(axis).toFloat()
+        // Where a step of (dx, dy) canvas pixels from the pivot lands, before the centre and slide.
+        fun step(dx: Float, dy: Float): Pair<Float, Float> {
+            // Into aspect-corrected picture space, shear along the axis, and back.
+            val px = dx / bw * aspect
+            val py = dy / bh
+            val u = ca * px + sa * py
+            val v = -sa * px + ca * py
+            val su = u + k * v
+            val qx = (ca * su - sa * v) / aspect * bw * sx
+            val qy = (sa * su + ca * v) * bh * sy
+            return (cr * qx - sr * qy) to (sr * qx + cr * qy)
+        }
+        val ex = step(1f, 0f)
+        val ey = step(0f, 1f)
         val m = floatArrayOf(
-            cr * sx, sr * sx, 0f,
-            -sr * sy, cr * sy, 0f,
-            cx + tx - (cr * sx * pivotX - sr * sy * pivotY), cy + ty - (sr * sx * pivotX + cr * sy * pivotY), 1f,
+            ex.first, ex.second, 0f,
+            ey.first, ey.second, 0f,
+            cx + tx - (ex.first * pivotX + ey.first * pivotY),
+            cy + ty - (ex.second * pivotX + ey.second * pivotY), 1f,
         )
         GLES20.glViewport(canvas[0], outH - canvas[1] - canvas[3], canvas[2], canvas[3])
         val mb = p.clip.motionBlurUniforms(

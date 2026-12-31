@@ -4910,6 +4910,19 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /**
+     * The grade shader's Skew uniforms for a picture clip at the playhead (shear factor, skew axis in
+     * radians, pivot), or null when there is none. An adjustment clip's skew is drawn by its own shader
+     * over the composition, and text does not draw it.
+     */
+    fun skewFor(c: Clip?): FloatArray? {
+        if (c == null || c.isAdjustment || c.isCaption) return null
+        val local = (playheadUs - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
+        val tf = c.tfAt(local)
+        if (tf.skew == 0f) return null
+        return floatArrayOf(skewFactor(tf.skew), Math.toRadians(tf.skewAxis.toDouble()).toFloat(), tf.pivotX, tf.pivotY)
+    }
+
     /** The shutter sub-time transforms for an adjustment clip at the playhead, or null when still/off. */
     fun shutterTapsFor(c: Clip?): FloatArray? {
         if (c == null || !c.isAdjustment) return null

@@ -196,6 +196,7 @@ private fun ControlsList(
         if (tf.x != 0f || tf.y != 0f) add("moved")
         if (tf.scale != 1f) add("scale %.0f%%".format(tf.scale * 100f))
         if (tf.rot != 0f) add("%+.0f°".format(tf.rot))
+        if (tf.skew != 0f) add("skew %+.0f°".format(tf.skew))
         if (opacity != 1f) add("opacity %.0f%%".format(opacity * 100f))
     }
     val pivotMoved = c.tf.pivotX != 0.5f || c.tf.pivotY != 0.5f
@@ -230,7 +231,7 @@ private fun ControlsList(
         ))
         // Crop and Motion Blur do not draw on text, so a caption does not offer them.
         if (!c.isCaption) add(SectionHead(
-            Section.BLUR, Lucide.Droplet, "Motion Blur", if (mb.tune > 0f) "On · tune %.2f".format(mb.tune) else "Off",
+            Section.BLUR, Lucide.Droplet, "Motion Blur", if (mb.tune > 0f) "On · shutter %.0f°".format(mb.tune * 360f) else "Off",
             changed = mb.tune > 0f, onReset = { vm.setMotionBlur(mb.copy(tune = 0f)) },
             switched = mb.tune > 0f,
             onSwitch = {
@@ -726,6 +727,15 @@ private fun MoveTab(vm: EditorViewModel, c: Clip, tf: Tf, enabled: Boolean, lock
                 ValueSlider("Rotation", tf.rot, -180f, 180f, "%+.0f°", enabled, -720f, 720f) { v ->
                     vm.editTransform { it.copy(rot = v) }
                 }
+                // Premiere Transform's Skew and Skew Axis; text does not draw them.
+                if (!c.isCaption) {
+                    ValueSlider("Skew", tf.skew, -80f, 80f, "%+.0f°", enabled, -80f, 80f) { v ->
+                        vm.editTransform { it.copy(skew = v.coerceIn(-80f, 80f)) }
+                    }
+                    ValueSlider("Skew Axis", tf.skewAxis, -180f, 180f, "%+.0f°", enabled, -180f, 180f) { v ->
+                        vm.editTransform { it.copy(skewAxis = v) }
+                    }
+                }
                 ValueSlider("Opacity", vm.shownOpacity(c) * 100f, 0f, 100f, "%.0f%%", enabled, 0f, 100f) { v ->
                     vm.setTransformOpacity(v / 100f)
                 }
@@ -817,7 +827,11 @@ private fun ColumnScope.CurveTab(vm: EditorViewModel, c: Clip, enabled: Boolean)
     } else CurveDock(vm, embedded = true)
 }
 
-/** Motion Blur's controls; its on switch is on the section's header. Tune is the shutter in frames, as AbsentMotion's effect. */
+/**
+ * Motion Blur's controls; its on switch is on the section's header. Tune is the shutter in frames, as
+ * AbsentMotion's effect; Shutter Angle is the same shutter as Premiere's Transform shows it (360° is a
+ * full frame, so angle = tune × 360), and either slider moves the other.
+ */
 @Composable
 private fun BlurBody(vm: EditorViewModel, c: Clip, enabled: Boolean) {
     val mb = c.motionBlur
@@ -825,8 +839,11 @@ private fun BlurBody(vm: EditorViewModel, c: Clip, enabled: Boolean) {
         ValueSlider("Tune", mb.tune, 0f, 2f, "%.2f", enabled, 0f, 4f) { v ->
             vm.setMotionBlur(mb.copy(tune = v.coerceIn(0f, 4f)))
         }
+        ValueSlider("Shutter Angle", mb.tune * 360f, 0f, 720f, "%.0f°", enabled, 0f, 1440f) { v ->
+            vm.setMotionBlur(mb.copy(tune = (v / 360f).coerceIn(0f, 4f)))
+        }
         Text(
-            "Tune 1.00 is a full frame of shutter. Higher smears further, past one frame.",
+            "Tune 1.00 is a full frame of shutter (360°). Higher smears further, past one frame.",
             color = Palette.TextDim, fontSize = 11.sp, lineHeight = 14.sp,
         )
         // Which parts of the movement smear: three small keys side by side, each lit while its part blurs.
@@ -1035,7 +1052,7 @@ private fun ValueSlider(
     var typing by remember(label) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().height(42.dp).alpha(if (enabled) 1f else 0.45f)) {
         Row(Modifier.fillMaxWidth().height(18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = Palette.Text, fontSize = 12.sp, modifier = Modifier.width(58.dp))
+            Text(label, color = Palette.Text, fontSize = 12.sp, maxLines = 1, modifier = Modifier.width(82.dp))
             Spacer(Modifier.weight(1f))
             Text(
                 format.format(value), color = Palette.Accent, fontSize = 12.sp, fontFamily = FontFamily.Monospace,

@@ -81,7 +81,7 @@ data class Tf(
     /** The fixed anchor point for scaling and turning, across the whole picture (0..1). */
     val pivotX: Float = 0.5f,
     val pivotY: Float = 0.5f,
-    /** Premiere Transform's Skew and Skew Axis, in degrees. Drawn by adjustment clips only. */
+    /** Premiere Transform's Skew and Skew Axis, in degrees. Drawn on picture and adjustment clips, not text. */
     val skew: Float = 0f,
     val skewAxis: Float = 0f,
 ) {

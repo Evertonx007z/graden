@@ -310,6 +310,10 @@ uniform float uTime;
 // Transform motion blur: uMB[0] = (slide x, slide y, zoom rate, turn rate), uMB[1] = (pivot x, pivot y, samples, on).
 uniform vec4 uMB[2];
 float mbAlpha = 1.0;
+// Premiere Transform's Skew on a picture clip, for the preview: (shear factor, skew axis in radians, pivot x, pivot y).
+// The export shears the quad itself instead and leaves this at zero, so the corners can leave the picture's rectangle.
+uniform vec4 uSkewP;
+float skewAlpha = 1.0;
 // Earlier frames (temporal noise reduction and motion blur), in picture coordinates, newest first; and how many.
 uniform sampler2D uH1;
 uniform sampler2D uH2;
@@ -517,7 +521,22 @@ vec3 transformBlur(vec2 q) {
 }
 
 vec3 inputAt(vec2 p0) {
-    vec2 p = weave(p0);
+    vec2 p = p0;
+    if (uSkewP.x != 0.0) {
+        // Undo the shear about the pivot, in aspect-corrected picture space, the same mapping the
+        // adjustment shaders use; where the sheared picture does not reach, the clip is see-through.
+        vec2 rel = (pic(p0) - uSkewP.zw) * vec2(aspect(), 1.0);
+        float ca = cos(uSkewP.y);
+        float sa = sin(uSkewP.y);
+        vec2 k = vec2(ca * rel.x + sa * rel.y, -sa * rel.x + ca * rel.y);
+        k.x -= uSkewP.x * k.y;
+        rel = vec2(ca * k.x - sa * k.y, sa * k.x + ca * k.y);
+        vec2 q = uSkewP.zw + rel / vec2(aspect(), 1.0);
+        vec2 e = smoothstep(vec2(-0.0015), vec2(0.0015), q) * smoothstep(vec2(-0.0015), vec2(0.0015), 1.0 - q);
+        skewAlpha = e.x * e.y;
+        p = vec2(q.x, uL[71].y > 0.5 ? 1.0 - q.y : q.y);
+    }
+    p = weave(p);
     vec2 q = lensUv(p);
     vec3 c;
     if (uMB[1].w > 0.5) c = transformBlur(q);
@@ -982,7 +1001,8 @@ void main() {
     vec3 o = fin(c);
     // Highlight: what the secondary selects in its colours, the rest a flat grey, as in Resolve.
     if (uL[71].w > 0.5) o = mix(vec3(0.16 + luma(o) * 0.2), o, gSecMask);
-    gl_FragColor = vec4(o * mbAlpha, mbAlpha);
+    float a = mbAlpha * skewAlpha;
+    gl_FragColor = vec4(o * a, a);
 }
 """
 }

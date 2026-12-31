@@ -1200,6 +1200,10 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
         val scrubMb by remember { derivedStateOf { vm.motionBlurFor(vm.scrubClip ?: vm.shownTopClip) } }
         val topMbNow = topMb
         val scrubMbNow = scrubMb
+        val topSkew by remember { derivedStateOf { vm.skewFor(vm.shownTopClip) } }
+        val scrubSkew by remember { derivedStateOf { vm.skewFor(vm.scrubClip ?: vm.shownTopClip) } }
+        val topSkewNow = topSkew
+        val scrubSkewNow = scrubSkew
         val topAsset = top?.let { vm.assets[it.assetId] }
         val topAspect = topAsset?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: (16f / 9f)
         AndroidView(
@@ -1217,6 +1221,7 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
             update = {
                 it.setLook(vm.gradeFor(top), topAspect, vm.meta.scaling == "Fill", vm.cmFor(top, native = true), vm.layersFor(top))
                 it.motionBlur = topMbNow
+                it.skew = topSkewNow
                 it.setStab(vm.stabFor(top)) { _ -> vm.stabStillUs(top) }
                 it.cinema = vm.cinemaFor(top)
             },
@@ -1256,6 +1261,7 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
                 val sc = vm.scrubClip ?: top
                 it.setLook(vm.gradeFor(sc), aspect, vm.meta.scaling == "Fill", vm.cmFor(sc, native = false, scrub = true), vm.layersFor(sc))
                 it.motionBlur = scrubMbNow
+                it.skew = scrubSkewNow
                 // The scrub decoder stamps each frame with its own time.
                 it.setStab(vm.stabFor(sc)) { ns -> ns / 1000L }
                 it.cinema = vm.cinemaFor(sc)
@@ -1843,6 +1849,8 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                 val centreK = shownClip?.let(vm::centreScaleOf) ?: centre
                 val mb by remember(shownClip?.id, shownClip?.motionBlur) { derivedStateOf { vm.motionBlurFor(shownClip) } }
                 val mbNow = mb
+                val skew by remember(shownClip) { derivedStateOf { vm.skewFor(shownClip) } }
+                val skewNow = skew
                 val tf = shownClip?.tf ?: com.graden.editor.Tf()
                 val asset = shownClip?.let { vm.assets[it.assetId] }
                 val pictureAspect = asset?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: (16f / 9f)
@@ -1905,6 +1913,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                     update = {
                         it.setLook(vm.gradeFor(shownClip), pictureAspect, vm.meta.scaling == "Fill", vm.cmFor(shownClip, native = false), vm.layersFor(shownClip))
                         it.motionBlur = mbNow
+                        it.skew = skewNow
                         // A photo is drawn from its own file, whatever the player is up to.
                         it.setPhoto(asset?.takeIf { a -> a.isImage }?.uri)
                         it.setBlend(shownClip?.blend ?: com.graden.editor.Blend.NORMAL)
@@ -1925,6 +1934,8 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
             val restAspect = restAsset?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: (16f / 9f)
             val restMb by remember(here?.id, here?.motionBlur) { derivedStateOf { vm.motionBlurFor(here) } }
             val restMbNow = restMb
+            val restSkew by remember(here) { derivedStateOf { vm.skewFor(here) } }
+            val restSkewNow = restSkew
             AndroidView(
                 modifier = Modifier.fillMaxSize().zIndex(2f).graphicsLayer {
                     if ((here?.blend ?: 0) != com.graden.editor.Blend.NORMAL) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
@@ -1950,6 +1961,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                 update = {
                     it.setLook(vm.gradeFor(here), restAspect, vm.meta.scaling == "Fill", vm.cmFor(here, native = true), vm.layersFor(here))
                     it.motionBlur = restMbNow
+                    it.skew = restSkewNow
                     it.setBlend(here?.blend ?: com.graden.editor.Blend.NORMAL)
                     // At rest the original's own frame: its full resolution is there to show.
                     it.setDetail(zoomOf(here, centre), restAsset?.width ?: 0, shownFracOf(restAspect, (vm.meta.width.toFloat() / vm.meta.height.coerceAtLeast(1)), vm.meta.scaling == "Fill"))
