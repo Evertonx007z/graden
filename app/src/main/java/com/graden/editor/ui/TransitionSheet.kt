@@ -87,6 +87,10 @@ internal fun ColumnScope.FxDock(vm: EditorViewModel) {
     var last by remember { mutableStateOf(target) }
     if (target != null) last = target
     val t = last ?: return
+    if (vm.isAudioFx(t)) {
+        AudioFxDock(vm, t)
+        return
+    }
             val current = vm.fxOf(t)
             var group by remember { mutableStateOf("All") }
             val label = current?.let { c -> Transitions.all.firstOrNull { it.id == c.type }?.name } ?: "None"

@@ -3269,6 +3269,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 clip = clip.copy(inUs = clip.inUs - pre, startUs = clip.startUs - (pre / clip.speed).toLong())
             }
         }
+        if (lane != null && !lane.video) {
+            // Faixa de áudio: o clipe é esticado sobre a sobra do arquivo pelo tempo que a transição precisa.
+            val head = audioCrossAt(lane, c.startUs, assets)?.pre ?: 0L
+            val tail = audioCrossAt(lane, c.endUs, assets)?.post ?: 0L
+            if (head > 0L) clip = clip.copy(inUs = (clip.inUs - (head * clip.speed).toLong()).coerceAtLeast(0L), startUs = clip.startUs - head)
+            if (tail > 0L) clip = clip.copy(outUs = minOf(a.durationUs, clip.outUs + (tail * clip.speed).toLong()))
+        }
         val source = sourceOf(a) ?: return null
         return LayerPlayer.Item(clip, source, clip.outUs >= a.durationUs, if (a.isImage) a.mime else null)
     }
@@ -3433,6 +3440,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             lp.rate = playRate
             lp.setVolume(if (t.id in mutedTracks) 0f else 1f)
             val clips = playClips(t)
+            if (!t.video && t.clips.any { AudioFade.of(it.transition) != null }) {
+                syncAudioLane(t, lp, clips, playing, exact, reach, light)
+                if (trackVisible[t.id] != false) trackVisible[t.id] = false
+                continue
+            }
             // Found by halving the lane's clips (they are in time order), not by walking through all of them.
             val at = laneAt(clips, playheadUs)
             val current = clips.getOrNull(at)?.takeIf { playheadUs >= it.startUs }
@@ -3467,6 +3479,30 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (only == null) updateStill()
         scheduleRest(!playing && !scrubbing && trimOrig == null && moveOrig == null && !proxyBusy)
+    }
+
+    /** Uma faixa de áudio com transições: os dois players tocam juntos durante o corte, cada um na sua curva. */
+    private fun syncAudioLane(t: Track, lp: LayerPlayer, clips: List<Clip>, playing: Boolean, exact: Boolean, reach: Long, light: Boolean) {
+        val at = laneAt(clips, playheadUs)
+        val current = clips.getOrNull(at)?.takeIf { playheadUs >= it.startUs }
+        val after = clips.getOrNull(if (current != null) at + 1 else at)?.takeIf { it.startUs > playheadUs }
+        val into = current?.let { audioCrossAt(t, it.startUs, assets) }
+        val out = after?.let { audioCrossAt(t, it.startUs, assets) }
+        // Depois do corte, o clipe anterior ainda pode estar soando.
+        val leaving = if (current != null && into != null && playheadUs < into.outFrom + into.outLen) clips.getOrNull(at - 1)?.takeIf { it.endUs == current.startUs } else null
+        val next = after?.takeIf { it.startUs - (out?.pre ?: 0L) - playheadUs < reach }
+        // Antes do corte, o próximo pode já ter começado.
+        val coming = if (out != null && playheadUs >= out.inFrom) next else null
+        lp.sync(item(current, t), item(next, t), playheadUs, playing, exact, item(leaving ?: coming, t), light)
+        val second = leaving ?: next
+        val currentGain = (into?.inGain(playheadUs) ?: 1f) * (out?.outGain(playheadUs) ?: 1f)
+        val secondGain = if (leaving != null) into?.outGain(playheadUs) ?: 0f else out?.inGain(playheadUs) ?: 1f
+        val cur = current?.let { soundOf(it) }
+        val oth = second?.let { soundOf(it) }
+        lp.setSound(
+            cur?.let { it.copy(gain = it.gain * currentGain) }, current?.snd?.pitch ?: 0f,
+            oth?.let { it.copy(gain = it.gain * secondGain) }, second?.snd?.pitch ?: 0f,
+        )
     }
 
     /** Brings the full-resolution still to the playhead when at rest, and takes it away otherwise. */
@@ -4144,9 +4180,31 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** The clip on the same lane that ends exactly where [c] starts: the other side of a cut. */
     fun clipBefore(c: Clip): Clip? = tracks.firstOrNull { t -> t.clips.any { it.id == c.id } }?.clips?.firstOrNull { it.endUs == c.startUs }
 
+    /** O painel aberto é o de um corte numa faixa de áudio. */
+    fun isAudioFx(t: FxTarget): Boolean = locate(t.clipId)?.let { l -> tracks.firstOrNull { it.id == l.trackId }?.video == false } == true
+
+    private fun audioCrossFor(t: FxTarget): AudioCross? {
+        val l = locate(t.clipId) ?: return null
+        val lane = tracks.firstOrNull { it.id == l.trackId } ?: return null
+        return audioCrossAt(lane, l.clip.startUs, assets)
+    }
+
+    /** Aviso do painel quando os arquivos não têm sobra para a transição inteira. */
+    fun audioFxNote(t: FxTarget): String? {
+        val x = audioCrossFor(t) ?: return null
+        return when {
+            x.dips -> "No spare audio beyond this cut: fades out, then fades in (no overlap)."
+            x.pre + x.post < x.durationUs - 20_000L -> "Not enough spare audio: the crossfade lasts %.2fs.".format((x.pre + x.post) / 1e6)
+            else -> null
+        }
+    }
+
+    fun fxMinUs(t: FxTarget): Long = if (isAudioFx(t)) 40_000L else 100_000L
+
     fun fxOf(t: FxTarget): Fx? = locate(t.clipId)?.clip?.let {
         when (t.slot) {
-            FxSlot.TRANSITION -> it.transition
+            // Numa faixa de áudio só contam as transições de áudio.
+            FxSlot.TRANSITION -> it.transition?.takeIf { fx -> !isAudioFx(t) || AudioFade.of(fx) != null }
             FxSlot.IN -> it.animIn
             FxSlot.OUT -> it.animOut
         }
@@ -4165,8 +4223,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun openFx(clipId: Long, slot: FxSlot) {
         val l = locate(clipId) ?: return
         // Transitions and animations act on pictures and on adjustment layers (the effect
-        // arrives and leaves with them), so only clips on video layers have them.
-        if (tracks.firstOrNull { it.id == l.trackId }?.video != true) return
+        // arrives and leaves with them); audio lanes have their own transitions, but no animations.
+        val lane = tracks.firstOrNull { it.id == l.trackId } ?: return
+        if (!lane.video && slot != FxSlot.TRANSITION) return
         if (l.trackId in lockedTracks || (slot == FxSlot.TRANSITION && clipBefore(l.clip) == null)) return
         pause()
         fxBefore = tracks
@@ -4190,7 +4249,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** Picks a transition (null removes it) and plays it through once so it can be seen. */
     fun setFx(type: String?) {
         val t = fxTarget ?: return
-        writeFx(t, type?.let { Fx(it, (fxOf(t)?.durationUs ?: 500_000L).coerceAtMost(fxMaxUs(t)), fxOf(t)?.crossfade ?: true) })
+        val audio = isAudioFx(t)
+        val current = fxOf(t)
+        // Áudio começa em 1 s, como no Premiere.
+        val length = (current?.durationUs ?: if (audio) 1_000_000L else 500_000L).coerceAtMost(fxMaxUs(t))
+        if (audio && type != null) locate(t.clipId)?.let { l ->
+            tracks = tracks.map { if (it.id == l.trackId) it.withoutFadesAt(setOf(l.clip.startUs)) else it }
+        }
+        writeFx(t, type?.let { Fx(it, length, current?.crossfade ?: true) })
         if (type != null) previewFx()
     }
 
@@ -4203,7 +4269,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun setFxDuration(us: Long) {
         val t = fxTarget ?: return
         val cur = fxOf(t) ?: return
-        writeFx(t, cur.copy(durationUs = us.coerceIn(100_000L, fxMaxUs(t))))
+        writeFx(t, cur.copy(durationUs = us.coerceIn(fxMinUs(t), fxMaxUs(t))))
     }
 
     /** Puts the open transition on every cut of every unlocked lane, shortened where a clip is too short for it. */
@@ -4211,11 +4277,20 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val t = fxTarget ?: return
         val fx = fxOf(t) ?: return
         if (t.slot != FxSlot.TRANSITION) return
+        // Transição de áudio só vai para faixas de áudio, e de vídeo só para faixas de vídeo.
+        val video = !isAudioFx(t)
         tracks = tracks.map { tr ->
-            if (tr.id in lockedTracks) tr else tr.copy(clips = tr.clips.map { c ->
-                val prev = tr.clips.firstOrNull { it.endUs == c.startUs }
-                if (prev == null) c else c.copy(transition = fx.copy(durationUs = fx.durationUs.coerceAtMost(minOf(c.durationUs, prev.durationUs))))
-            })
+            if (tr.id in lockedTracks || tr.video != video) tr else {
+                val cuts = HashSet<Long>()
+                val done = tr.copy(clips = tr.clips.map { c ->
+                    val prev = tr.clips.firstOrNull { it.endUs == c.startUs }
+                    if (prev == null) c else {
+                        cuts += c.startUs
+                        c.copy(transition = fx.copy(durationUs = fx.durationUs.coerceAtMost(minOf(c.durationUs, prev.durationUs))))
+                    }
+                })
+                if (video) done else done.withoutFadesAt(cuts)
+            }
         }
         syncLayers(true)
     }
@@ -4225,8 +4300,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val t = fxTarget ?: return
         val c = locate(t.clipId)?.clip ?: return
         val d = fxOf(t)?.durationUs ?: return
+        val audio = audioCrossFor(t)
         val (from, to) = when (t.slot) {
-            FxSlot.TRANSITION -> c.startUs - d / 2 - 500_000L to c.startUs + d / 2 + 350_000L
+            FxSlot.TRANSITION ->
+                if (audio != null) audio.outFrom - 500_000L to audio.endUs + 350_000L
+                else c.startUs - d / 2 - 500_000L to c.startUs + d / 2 + 350_000L
             FxSlot.IN -> c.startUs - 150_000L to c.startUs + d + 350_000L
             FxSlot.OUT -> c.endUs - d - 500_000L to c.endUs
         }

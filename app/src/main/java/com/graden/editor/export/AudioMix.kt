@@ -12,9 +12,11 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.graden.editor.AudioCross
 import com.graden.editor.Clip
 import com.graden.editor.MediaAsset
 import com.graden.editor.Snd
+import com.graden.editor.audioCrossAt
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -47,6 +49,9 @@ private class Segment(
     val norm: Float,
     val duck: FloatArray?,
     val duckRate: Int,
+    /** As transições de áudio no começo e no fim do clipe (faixas de áudio). */
+    val crossIn: AudioCross?,
+    val crossOut: AudioCross?,
 ) {
     /** Gain at timeline time [us], exactly as the preview computes it. */
     fun gain(us: Long): Float {
@@ -57,6 +62,8 @@ private class Segment(
         if (sn.fadeOutUs > 0) e *= ((clip.endUs - us).toFloat() / sn.fadeOutUs).coerceIn(0f, 1f)
         fadeInFrom?.let { e *= ((us - it).toFloat() / xfadeUs).coerceIn(0f, 1f) }
         fadeOutFrom?.let { e *= (1f - (us - it).toFloat() / xfadeUs).coerceIn(0f, 1f) }
+        crossIn?.let { e *= it.inGain(us) }
+        crossOut?.let { e *= it.outGain(us) }
         duck?.takeIf { it.isNotEmpty() }?.let { d ->
             val pos = (us - clip.startUs).toDouble() * duckRate / 1e6
             val i = pos.toInt().coerceIn(0, d.size - 1); val j = (i + 1).coerceAtMost(d.size - 1)
@@ -71,7 +78,7 @@ private class Segment(
         if (us <= startUs) return this
         val src = if (clip.ramp.isEmpty()) srcIn + ((us - startUs) * clip.speed.toDouble()).toLong()
         else clip.srcAt(us - clip.startUs).coerceIn(srcIn, srcOut)
-        return Segment(path, asset, clip, src, srcOut, us, endUs, fadeInFrom, fadeOutFrom, xfadeUs, norm, duck, duckRate)
+        return Segment(path, asset, clip, src, srcOut, us, endUs, fadeInFrom, fadeOutFrom, xfadeUs, norm, duck, duckRate, crossIn, crossOut)
     }
 }
 
@@ -91,6 +98,19 @@ private fun segments(p: ExportProject): List<Segment> {
             var fadeInFrom: Long? = null
             var fadeOutFrom: Long? = null
             var xf = 1L
+            var crossIn: AudioCross? = null
+            var crossOut: AudioCross? = null
+            if (!t.video) {
+                crossIn = audioCrossAt(t, c.startUs, p.assets)
+                crossOut = audioCrossAt(t, c.endUs, p.assets)
+                val pre = crossIn?.pre ?: 0L
+                if (pre > 0L) {
+                    srcIn = (srcIn - (pre * c.speed).toLong()).coerceAtLeast(0L)
+                    start -= pre
+                }
+                val post = crossOut?.post ?: 0L
+                if (post > 0L) srcOut = minOf(a.durationUs, srcOut + (post * c.speed).toLong())
+            }
             if (t.video) {
                 val tIn = c.transition?.takeIf { tr -> tr.crossfade && clips.any { it.endUs == c.startUs } }
                 if (tIn != null) {
@@ -108,7 +128,7 @@ private fun segments(p: ExportProject): List<Segment> {
                 }
             }
             val end = if (c.ramp.isEmpty()) start + ((srcOut - srcIn) / c.speed).toLong() else start + (c.localOfSrc(srcOut) - c.localOfSrc(srcIn))
-            out += Segment(path, a, c, srcIn, srcOut, start, end, fadeInFrom, fadeOutFrom, xf, p.normGain[c.id] ?: 1f, p.duck[c.id], p.duckRate)
+            out += Segment(path, a, c, srcIn, srcOut, start, end, fadeInFrom, fadeOutFrom, xf, p.normGain[c.id] ?: 1f, p.duck[c.id], p.duckRate, crossIn, crossOut)
         }
     }
     return out.sortedBy { it.startUs }
