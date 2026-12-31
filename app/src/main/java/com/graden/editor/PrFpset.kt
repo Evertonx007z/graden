@@ -39,6 +39,10 @@ object PrFpset {
     private const val ASPECT = 16.0 / 9.0
     private const val BAKE_STEPS = 4
 
+    /** Sapphire's Shift is in pixels; the frame size is assumed, like parsePoint does for pixel positions. */
+    private const val FRAME_W = 1920.0
+    private const val FRAME_H = 1080.0
+
     fun parse(bytes: ByteArray): PrFpsetImportResult {
         require(bytes.isNotEmpty()) { "empty file" }
         require(bytes.size <= MAX_BYTES) { "preset file is too large" }
@@ -173,7 +177,7 @@ object PrFpset {
         }
     }
 
-    private enum class Kind { MOTION, TRANSFORM, OPACITY, CROP, OFFSET, MIRROR }
+    private enum class Kind { MOTION, TRANSFORM, OPACITY, CROP, OFFSET, MIRROR, SAPPHIRE_SHIFT }
 
     private class TransformData(
         val position: Track<Pair<Double, Double>>,
@@ -374,6 +378,7 @@ object PrFpset {
                     Kind.CROP -> "Crop"
                     Kind.OFFSET -> "Offset"
                     Kind.MIRROR -> "Mirror"
+                    Kind.SAPPHIRE_SHIFT -> "S_BlurMoCurves"
                 }
                 when (kind) {
                     Kind.MOTION, Kind.TRANSFORM -> {
@@ -403,6 +408,13 @@ object PrFpset {
                         ignored += notes
                         transforms += data
                         if (data.isStaticScaleMove()) tfSoFar += data else tfAnimatedSoFar = true
+                    }
+                    Kind.SAPPHIRE_SHIFT -> {
+                        val (data, notes) = sapphireShiftData(raws, anchorIn)
+                        ignored += notes
+                        transforms += data
+                        if (data.isStaticScaleMove()) tfSoFar += data else tfAnimatedSoFar = true
+                        data.shutterTune?.let { shutterTune = it }
                     }
                     Kind.MIRROR -> {
                         val (mirror, notes) = mirrorData(raws, anchorIn)
@@ -820,6 +832,64 @@ object PrFpset {
         }
 
         /**
+         * Boris FX Sapphire S_BlurMoCurves (the "S_TRANZ" transition packs): the picture is shifted
+         * by Shift X / Shift Y, in pixels, and the shutter turns that movement into motion blur.
+         * Positive X moves the picture right and positive Y moves it down, like Premiere's Position.
+         * Shutter Duration is a share of one frame, so 1.0 is the same as a 360 degree shutter.
+         * Mocha, mask and crop controls are not reproduced; only values that differ from
+         * Sapphire's defaults are reported.
+         */
+        private fun sapphireShiftData(raws: List<RawParam>, anchorIn: Long): Pair<TransformData, List<String>> {
+            val notes = LinkedHashSet<String>()
+            val finder = Finder(raws)
+            val xRaw = finder.find(Spec("shiftX", setOf(53), setOf("shiftx"), -1))
+            val yRaw = finder.find(Spec("shiftY", setOf(54), setOf("shifty"), -1))
+            val shutterRaw = finder.find(Spec("shutterDuration", emptySet(), setOf("shutterduration"), -1))
+            val x = floatTrack(xRaw, 0.0, anchorIn) { it }
+            val y = floatTrack(yRaw, 0.0, anchorIn) { it }
+
+            val defaults = listOf(
+                "shuttershift" to 0.0, "rotate" to 0.0, "zdist" to 1.0, "wrapx" to 0.0,
+                "wrapy" to 0.0, "opacity" to 1.0, "brightness" to 1.0, "exposurebias" to 0.5,
+            )
+            for ((key, default) in defaults) {
+                val raw = finder.find(Spec(key, emptySet(), setOf(key), -1)) ?: continue
+                val changed = raw.keyframes != null ||
+                    abs((parseDouble(raw.staticText()) ?: default) - default) > 0.001
+                if (changed) notes += "S_BlurMoCurves: ${raw.name.trim()}"
+            }
+
+            val tune = shutterRaw?.let {
+                val track = floatTrack(it, 1.0, anchorIn) { v -> v }
+                if (track.animated) track.keys.maxOf { k -> k.value } else track.staticValue
+            }
+
+            fun point(timeUs: Long) =
+                (0.5 + x.at(timeUs, ::lerpDouble) / FRAME_W) to (0.5 + y.at(timeUs, ::lerpDouble) / FRAME_H)
+            val times = (x.keys.map { it.timeUs } + y.keys.map { it.timeUs }).distinct().sorted()
+            val keys = times.map { time ->
+                val source = y.keys.firstOrNull { it.timeUs == time } ?: x.keys.firstOrNull { it.timeUs == time }
+                TrackKey(
+                    time, point(time),
+                    source?.interp ?: INTERP_LINEAR,
+                    source?.inInfluence ?: (1.0 / 3.0),
+                    source?.outInfluence ?: (1.0 / 3.0),
+                )
+            }
+            val position = Track((0.5 + x.staticValue / FRAME_W) to (0.5 + y.staticValue / FRAME_H), keys)
+            return TransformData(
+                position = position,
+                scale = Track(1.0, emptyList()),
+                rotation = Track(0.0, emptyList()),
+                anchor = Track(0.5 to 0.5, emptyList()),
+                skew = Track(0.0, emptyList()),
+                skewAxis = Track(0.0, emptyList()),
+                opacity = null,
+                shutterTune = tune,
+            ) to notes.toList()
+        }
+
+        /**
          * Premiere's Mirror: fold the picture across the line through Reflection Center whose
          * outward normal is Reflection Angle. On an adjustment layer this is what fills the frame
          * around a shrunken picture (the Finzar Main Preset's four mirrors).
@@ -935,6 +1005,7 @@ object PrFpset {
                 "ae.adbe aecrop" -> return Kind.CROP
                 "ae.adbe offset" -> return Kind.OFFSET
                 "ae.adbe mirror" -> return Kind.MIRROR
+                "ae.s_blurmocurves" -> return Kind.SAPPHIRE_SHIFT
             }
             if (match.contains("geometry")) return Kind.TRANSFORM
             if (match.endsWith("aecrop")) return Kind.CROP
@@ -945,6 +1016,7 @@ object PrFpset {
                 "crop", "cortar", "recortar" -> Kind.CROP
                 "offset", "deslocamento" -> Kind.OFFSET
                 "mirror", "espelho" -> Kind.MIRROR
+                "sblurmocurves" -> Kind.SAPPHIRE_SHIFT
                 else -> null
             }
         }
