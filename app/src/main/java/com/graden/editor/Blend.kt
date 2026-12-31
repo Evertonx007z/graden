@@ -1,10 +1,12 @@
 package com.graden.editor
 
 /**
- * How a picture mixes with what is under it (the lanes below, as composited so far). The modes and their maths are
- * the standard ones (W3C Compositing and Blending, as Android's [android.graphics.BlendMode] and every editor use):
- * the preview has Android draw each lane with its mode, and the export runs the same formulas in [GLSL], so the two
- * match. Mixed on the picture's display values, as phone editors do.
+ * How a picture mixes with what is under it (the lanes below, as composited so far). The list and its families are
+ * AbsentMotion's Opacity panel (without its Mask modes), and the maths are the standard ones (W3C Compositing and
+ * Blending for the modes Android has; AbsentMotion's own formulas for the rest). The export runs every formula in
+ * [GLSL]; the preview has Android draw each lane with its mode, and the nine modes Android has no mode for are
+ * drawn with the nearest one there (see [android]), so only the export is exact for those. Mixed on the picture's
+ * display values, as phone editors do.
  */
 object Blend {
     const val NORMAL = 0
@@ -24,21 +26,33 @@ object Blend {
     const val SATURATION = 14
     const val COLOR = 15
     const val LUMINOSITY = 16
-    const val COUNT = 17
+    // AbsentMotion's extra modes, after the ones Android has, so saved projects keep their numbers.
+    const val DARKER_COLOR = 17
+    const val LINEAR_BURN = 18
+    const val LIGHTER_COLOR = 19
+    const val SOFT_OVERLAY = 20
+    const val VIVID_LIGHT = 21
+    const val LINEAR_LIGHT = 22
+    const val PIN_LIGHT = 23
+    const val SUBTRACT = 24
+    const val DIVIDE = 25
+    const val COUNT = 26
 
     val NAMES = listOf(
-        "Normal", "Darken", "Multiply", "Color burn", "Lighten", "Screen", "Color dodge", "Add",
-        "Overlay", "Soft light", "Hard light", "Difference", "Exclusion", "Hue", "Saturation", "Color", "Luminosity",
+        "Normal", "Darken", "Multiply", "Color Burn", "Lighten", "Screen", "Color Dodge", "Linear Dodge",
+        "Overlay", "Soft Light", "Hard Light", "Difference", "Exclusion", "Hue", "Saturation", "Color", "Luminance",
+        "Darker Color", "Linear Burn", "Lighter Color", "Soft Overlay", "Vivid Light", "Linear Light", "Pin Light",
+        "Subtract", "Divide",
     )
 
-    /** The modes in families, as editors group them, each with what it is for. */
+    /** The modes in AbsentMotion's families, in its order. */
     val FAMILIES: List<Pair<String, List<Int>>> = listOf(
         "Normal" to listOf(NORMAL),
-        "Darken" to listOf(DARKEN, MULTIPLY, COLOR_BURN),
-        "Lighten" to listOf(LIGHTEN, SCREEN, COLOR_DODGE, ADD),
-        "Contrast" to listOf(OVERLAY, SOFT_LIGHT, HARD_LIGHT),
-        "Difference" to listOf(DIFFERENCE, EXCLUSION),
-        "Colour" to listOf(HUE, SATURATION, COLOR, LUMINOSITY),
+        "Darken" to listOf(MULTIPLY, DARKEN, DARKER_COLOR, COLOR_BURN, LINEAR_BURN),
+        "Lighten" to listOf(SCREEN, LIGHTEN, LIGHTER_COLOR, COLOR_DODGE, ADD),
+        "Contrast" to listOf(OVERLAY, SOFT_LIGHT, HARD_LIGHT, SOFT_OVERLAY, VIVID_LIGHT, LINEAR_LIGHT, PIN_LIGHT),
+        "Difference" to listOf(DIFFERENCE, EXCLUSION, SUBTRACT, DIVIDE),
+        "Color" to listOf(HUE, SATURATION, COLOR, LUMINOSITY),
     )
 
     val HINTS = listOf(
@@ -59,11 +73,25 @@ object Blend {
         "Its saturation on what is below",
         "Its colour on what is below's brightness",
         "Its brightness on what is below's colour",
+        "Keeps whichever whole colour is darker",
+        "Darkens hard; mid grey goes black",
+        "Keeps whichever whole colour is lighter",
+        "Halfway to Overlay; very gentle",
+        "Burns the darks, dodges the lights; strong",
+        "Linear Burn below mid grey, Linear Dodge above",
+        "Replaces where it is much darker or lighter",
+        "Takes its colour away from what is below",
+        "Divides what is below by its colour; brightens",
     )
 
     fun name(m: Int) = NAMES.getOrElse(m) { "Normal" }
 
-    /** Android's own mode for [m], which the preview draws the lane with; null for normal drawing. */
+    /**
+     * Android's own mode for [m], which the preview draws the lane with; null for normal drawing. Android has no
+     * Darker Color, Linear Burn, Lighter Color, Soft Overlay, Vivid Light, Linear Light, Pin Light, Subtract or
+     * Divide (and no custom blender to make one with), so those preview as the nearest mode Android has; the
+     * export's [GLSL] runs their real formulas.
+     */
     fun android(m: Int): android.graphics.BlendMode? = when (m) {
         DARKEN -> android.graphics.BlendMode.DARKEN
         MULTIPLY -> android.graphics.BlendMode.MULTIPLY
@@ -81,6 +109,15 @@ object Blend {
         SATURATION -> android.graphics.BlendMode.SATURATION
         COLOR -> android.graphics.BlendMode.COLOR
         LUMINOSITY -> android.graphics.BlendMode.LUMINOSITY
+        DARKER_COLOR -> android.graphics.BlendMode.DARKEN
+        LINEAR_BURN -> android.graphics.BlendMode.COLOR_BURN
+        LIGHTER_COLOR -> android.graphics.BlendMode.LIGHTEN
+        SOFT_OVERLAY -> android.graphics.BlendMode.SOFT_LIGHT
+        VIVID_LIGHT -> android.graphics.BlendMode.HARD_LIGHT
+        LINEAR_LIGHT -> android.graphics.BlendMode.HARD_LIGHT
+        PIN_LIGHT -> android.graphics.BlendMode.SOFT_LIGHT
+        SUBTRACT -> android.graphics.BlendMode.DIFFERENCE
+        DIVIDE -> android.graphics.BlendMode.COLOR_DODGE
         else -> null
     }
 
@@ -102,6 +139,15 @@ object Blend {
         SATURATION -> androidx.compose.ui.graphics.BlendMode.Saturation
         COLOR -> androidx.compose.ui.graphics.BlendMode.Color
         LUMINOSITY -> androidx.compose.ui.graphics.BlendMode.Luminosity
+        DARKER_COLOR -> androidx.compose.ui.graphics.BlendMode.Darken
+        LINEAR_BURN -> androidx.compose.ui.graphics.BlendMode.ColorBurn
+        LIGHTER_COLOR -> androidx.compose.ui.graphics.BlendMode.Lighten
+        SOFT_OVERLAY -> androidx.compose.ui.graphics.BlendMode.Softlight
+        VIVID_LIGHT -> androidx.compose.ui.graphics.BlendMode.Hardlight
+        LINEAR_LIGHT -> androidx.compose.ui.graphics.BlendMode.Hardlight
+        PIN_LIGHT -> androidx.compose.ui.graphics.BlendMode.Softlight
+        SUBTRACT -> androidx.compose.ui.graphics.BlendMode.Difference
+        DIVIDE -> androidx.compose.ui.graphics.BlendMode.ColorDodge
         else -> androidx.compose.ui.graphics.BlendMode.SrcOver
     }
 
@@ -116,6 +162,7 @@ varying vec2 vUv;
 uniform sampler2D uBack;
 uniform sampler2D uLayer;
 uniform int uMode;
+uniform float uAlphaScale;
 
 float lumOf(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
 vec3 clipColor(vec3 c) {
@@ -144,6 +191,11 @@ float soft1(float b, float s) {
     float d = b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(b);
     return b + (2.0 * s - 1.0) * (d - b);
 }
+float vivid1(float b, float s) {
+    return s <= 0.5 ? (b >= 1.0 ? 1.0 : 1.0 - min(1.0, (1.0 - b) / max(2.0 * s, 1e-6)))
+                    : (b <= 0.0 ? 0.0 : min(1.0, b / max(2.0 - 2.0 * s, 1e-6)));
+}
+float pin1(float b, float s) { return s <= 0.5 ? min(b, 2.0 * s) : max(b, 2.0 * s - 1.0); }
 vec3 blendOf(int m, vec3 b, vec3 s) {
     if (m == 1) return min(b, s);
     if (m == 2) return b * s;
@@ -160,11 +212,20 @@ vec3 blendOf(int m, vec3 b, vec3 s) {
     if (m == 14) return setLum(setSat(b, satOf(s)), lumOf(b));
     if (m == 15) return setLum(s, lumOf(b));
     if (m == 16) return setLum(b, lumOf(s));
+    if (m == 17) return lumOf(s) < lumOf(b) ? s : b;
+    if (m == 18) return s + b - 1.0;
+    if (m == 19) return lumOf(s) > lumOf(b) ? s : b;
+    if (m == 20) return 0.5 * (b + hardLight(s, b));
+    if (m == 21) return vec3(vivid1(b.r, s.r), vivid1(b.g, s.g), vivid1(b.b, s.b));
+    if (m == 22) return b + 2.0 * s - 1.0;
+    if (m == 23) return vec3(pin1(b.r, s.r), pin1(b.g, s.g), pin1(b.b, s.b));
+    if (m == 24) return b - s;
+    if (m == 25) return b / max(s, 1e-6);
     return s;
 }
 void main() {
     vec3 b = clamp(texture2D(uBack, vUv).rgb, 0.0, 1.0);
-    vec4 l = texture2D(uLayer, vUv);
+    vec4 l = texture2D(uLayer, vUv) * uAlphaScale;
     float a = clamp(l.a, 0.0, 1.0);
     if (a <= 0.0) { gl_FragColor = vec4(b, 1.0); return; }
     vec3 o;

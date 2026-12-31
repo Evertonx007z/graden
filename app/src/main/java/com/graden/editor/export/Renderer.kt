@@ -1006,6 +1006,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, layerTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(blendProg, "uLayer"), 1)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(blendProg, "uMode"), p.clip.blend)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(blendProg, "uAlphaScale"), 1f)
         drawQuad(blendProg)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
