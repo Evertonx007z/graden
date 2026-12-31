@@ -1228,6 +1228,9 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
         )
         // Proxy scrub frame, drawn over the players only while scrubbing or trimming.
         val aspect = vm.overlayAspect
+        val scrubEfxPreview = remember {
+            if (Build.VERSION.SDK_INT >= 33) runCatching { EfxPreview() }.getOrNull() else null
+        }
         AndroidView(
             // Laid out like the lanes' pictures (the whole canvas, the shape given to the view itself), so a new shape
             // takes effect with the first frame it belongs to, never on the previous clip's last frame.
@@ -1248,6 +1251,14 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
                         clip = true
                         shape = CropShape(aspect, vm.meta.scaling == "Fill", tf)
                     }
+                    // The scrub frame stands in for its clip, effects and all.
+                    val efxClip = vm.scrubClip ?: vm.shownTopClip
+                    renderEffect = if (scrubEfxPreview != null && efxClip != null && efxClip.efx.active) {
+                        scrubEfxPreview.apply(
+                            null, efxClip.efx, 1f, size.width.toFloat(), size.height.toFloat(),
+                            null, vm.meta.aspect, kotlin.math.abs(scaleX),
+                        )?.asComposeRenderEffect()
+                    } else null
                 },
             factory = { ctx ->
                 GradedVideoView(ctx, "scrub").apply {
@@ -1563,7 +1574,7 @@ private fun adjEffect(
     shader.setIntUniform("uMirrorOut", ms.count { !it.imageSpace })
     var effect = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
     if (efxPreview != null && c.efx.active) {
-        effect = efxPreview.apply(effect, c.efx, opacity, w, h, look, vm.meta.aspect)
+        effect = efxPreview.apply(effect, c.efx, opacity, w, h, look, vm.meta.aspect) ?: effect
     }
     return effect
 }
@@ -1855,6 +1866,9 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                 val asset = shownClip?.let { vm.assets[it.assetId] }
                 val pictureAspect = asset?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: (16f / 9f)
                 val cropShown = tf.cropped
+                val efxPreview = remember(t.id, k) {
+                    if (Build.VERSION.SDK_INT >= 33) runCatching { EfxPreview() }.getOrNull() else null
+                }
                 AndroidView(
                     modifier = Modifier.fillMaxSize().zIndex(fx?.z?.get(k) ?: 0f).graphicsLayer {
                         // A blended picture mixes with the lanes under it as it is drawn: no buffer of its own in between.
@@ -1881,6 +1895,16 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                             clip = true
                             shape = CropShape(pictureAspect, vm.meta.scaling == "Fill", tf)
                         }
+                        // Deep Glow / RGB Split / Chromatic Zoom Blur on the picture itself (Android 13+, as on an
+                        // adjustment layer). The clip is read fresh here, so editing the effect shows at once; the
+                        // layer's own alpha fades picture and effect together, as the export composites it.
+                        val efxClip = vm.tracks.firstOrNull { it.id == t.id }?.clips?.firstOrNull { it.id == shownClip?.id } ?: shownClip
+                        renderEffect = if (efxPreview != null && efxClip != null && efxClip.efx.active) {
+                            efxPreview.apply(
+                                null, efxClip.efx, 1f, size.width.toFloat(), size.height.toFloat(),
+                                null, vm.meta.aspect, kotlin.math.abs((look?.sx ?: 1f) * s),
+                            )?.asComposeRenderEffect()
+                        } else null
                         if (look == null) {
                             // Which player is on screen is read here, in the layer: a cut moves layers, it does not recompose.
                             val activeHere = vm.layerActive[t.id] == k
@@ -1888,7 +1912,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                             // At rest the original's frame covers this one; a blended or see-through picture under it would be
                             // mixed in twice, so it steps aside while that frame is up.
                             val restCovers = vm.restReady[t.id] != null && here?.id != null && here?.id == shownClip?.id &&
-                                ((shownClip?.blend ?: 0) != com.graden.editor.Blend.NORMAL || opacity < 0.999f)
+                                ((shownClip?.blend ?: 0) != com.graden.editor.Blend.NORMAL || opacity < 0.999f || shownClip?.efx?.active == true)
                             alpha = if (visible && !restCovers) opacity.coerceAtLeast(0.004f) else 0.004f
                             // A hidden player's picture is shrunk to a few pixels as well: it keeps taking frames (so
                             // it is ready the instant a cut shows it), but the GPU no longer composites a full-size
@@ -1936,6 +1960,9 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
             val restMbNow = restMb
             val restSkew by remember(here) { derivedStateOf { vm.skewFor(here) } }
             val restSkewNow = restSkew
+            val restEfxPreview = remember(t.id, "rest") {
+                if (Build.VERSION.SDK_INT >= 33) runCatching { EfxPreview() }.getOrNull() else null
+            }
             AndroidView(
                 modifier = Modifier.fillMaxSize().zIndex(2f).graphicsLayer {
                     if ((here?.blend ?: 0) != com.graden.editor.Blend.NORMAL) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
@@ -1951,6 +1978,13 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                         clip = true
                         shape = CropShape(restAspect, vm.meta.scaling == "Fill", restTf)
                     }
+                    val efxClip = vm.tracks.firstOrNull { it.id == t.id }?.clips?.firstOrNull { it.id == here?.id } ?: here
+                    renderEffect = if (restEfxPreview != null && efxClip != null && efxClip.efx.active) {
+                        restEfxPreview.apply(
+                            null, efxClip.efx, 1f, size.width.toFloat(), size.height.toFloat(),
+                            null, vm.meta.aspect, kotlin.math.abs(s),
+                        )?.asComposeRenderEffect()
+                    } else null
                     alpha = if (restOn) (here?.let { c -> if (c.keys.isEmpty()) c.opacity else c.opacityAt(vm.playheadUs - c.startUs) } ?: 1f).coerceAtLeast(0.004f) else 0.004f
                     if (!restOn) {
                         scaleX = HIDDEN_SCALE

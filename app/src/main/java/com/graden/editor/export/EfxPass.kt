@@ -11,8 +11,9 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /*
- * The export's Deep Glow and RGB Split: the bright light is taken out, halved down step by step, blurred at three
- * widths (radius/10, radius/3, radius) and added back in linear light.
+ * The export's Deep Glow, RGB Split and Chromatic Zoom Blur: the bright light is taken out, halved down step by
+ * step, blurred at three widths (radius/10, radius/3, radius) and added back in linear light; then the split, then
+ * the chromatic zoom, as in the preview.
  * Based on AbsentMotion by the AbsentMotion authors (Apache 2.0).
  */
 internal class EfxPass(
@@ -27,6 +28,7 @@ internal class EfxPass(
     private var copy = 0
     private var blur = 0
     private var mix = 0
+    private var chromatic = 0
 
     private fun target(name: String, w: Int, h: Int): Target {
         targets[name]?.let {
@@ -93,13 +95,18 @@ internal class EfxPass(
         return b.tex
     }
 
-    /** Draws [srcTex] with the effects into [main]. Blending and the scissor must be off. */
+    /**
+     * Draws [srcTex] with the effects into [main]. Blending and the scissor must be off. [srcTex] is the whole
+     * composition for an adjustment clip, or the picture alone (premultiplied, transparent around it) for a picture
+     * clip; either way the result keeps its alpha, the glow spilling past the picture's edge with its own.
+     */
     fun draw(e: Efx, opacity: Float, srcTex: Int, main: Int, canvas: IntArray, outW: Int, outH: Int, reveal: Look? = null) {
         if (mix == 0) {
             light = link(Compositor.COPY_VERTEX, LIGHT)
             copy = link(Compositor.COPY_VERTEX, COPY)
             blur = link(Compositor.COPY_VERTEX, BLUR)
             mix = link(Compositor.COPY_VERTEX, MIX)
+            chromatic = link(Compositor.COPY_VERTEX, CHROMATIC)
         }
         val gain = if (e.glow) e.glowOpacity * opacity else 0f
         var glows = intArrayOf(srcTex, srcTex, srcTex)
@@ -120,7 +127,12 @@ internal class EfxPass(
                 blurred(2, levels, r, outW, outH),
             )
         }
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, main)
+        val cz = e.czOn && e.czStrength > 0f
+        val splitAmt = (if (e.splitOn) e.split else 0f) * opacity
+        val needMix = e.glow || splitAmt != 0f || !cz
+        val mixOut = if (cz && needMix) target("czIn", outW, outH) else null
+        if (needMix) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, mixOut?.fbo ?: main)
         GLES20.glViewport(0, 0, outW, outH)
         GLES20.glUseProgram(mix)
         setRevealUniforms(mix, reveal, canvas)
@@ -132,8 +144,7 @@ internal class EfxPass(
         GLES20.glUniform4f(loc(mix, "uRect"), canvas[0].toFloat() / outW, canvas[1].toFloat() / outH,
             canvas[2].toFloat() / outW, canvas[3].toFloat() / outH)
         val a = Math.toRadians(e.angle.toDouble())
-        val split = (if (e.splitOn) e.split else 0f) * opacity
-        GLES20.glUniform2f(loc(mix, "uSplit"), (cos(a) * split).toFloat(), (sin(a) * split).toFloat())
+        GLES20.glUniform2f(loc(mix, "uSplit"), (cos(a) * splitAmt).toFloat(), (sin(a) * splitAmt).toFloat())
         fun f(n: String, v: Float) = GLES20.glUniform1f(loc(mix, n), v)
         f("uOn", if (e.glow) 1f else 0f)
         f("uGain", gain * 2f.pow(e.exposure) * 4f)
@@ -148,6 +159,23 @@ internal class EfxPass(
         val t = e.tintColor
         GLES20.glUniform4f(loc(mix, "uTint"), (t shr 16 and 255) / 255f, (t shr 8 and 255) / 255f, (t and 255) / 255f, e.tint)
         drawQuad(mix)
+        }
+        if (cz) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, main)
+            GLES20.glViewport(0, 0, outW, outH)
+            GLES20.glUseProgram(chromatic)
+            setRevealUniforms(chromatic, reveal, canvas)
+            bind(0, mixOut?.tex ?: srcTex)
+            GLES20.glUniform1i(loc(chromatic, "uSrc"), 0)
+            GLES20.glUniform4f(loc(chromatic, "uRect"), canvas[0].toFloat() / outW, canvas[1].toFloat() / outH,
+                canvas[2].toFloat() / outW, canvas[3].toFloat() / outH)
+            GLES20.glUniform2f(loc(chromatic, "uCenter"), e.czCenterX, e.czCenterY)
+            GLES20.glUniform1f(loc(chromatic, "uStrength"), e.czStrength * opacity)
+            GLES20.glUniform1f(loc(chromatic, "uSampling"), e.czSampling.toFloat())
+            GLES20.glUniform1f(loc(chromatic, "uStyle"), e.czStyle.toFloat())
+            GLES20.glUniform1f(loc(chromatic, "uAspect"), canvas[2].toFloat() / canvas[3].coerceAtLeast(1))
+            drawQuad(chromatic)
+        }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
     }
 
@@ -191,6 +219,89 @@ void main() {
     gl_FragColor = vec4(sum / total, 1.0);
 }
 """
+        // AbsentMotion's Chromatic Zoom Blur shader in canvas coordinates: Standard bands red outwards and blue
+        // inwards; Classic zooms each channel by its own weight, sampled Linear or along Rays. Positions are
+        // aspect-corrected (x times the canvas aspect), as the preview's pixel coordinates are.
+        const val CHROMATIC = """
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D uSrc;
+uniform vec4 uRect;
+uniform vec2 uCenter;
+uniform float uStrength;
+uniform float uSampling;
+uniform float uStyle;
+uniform float uAspect;
+""" + REVEAL_GLSL + """
+vec4 sampleUv(vec2 uv) {
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
+    vec2 o = uRect.xy + uv * uRect.zw;
+    return texture2D(uSrc, vec2(o.x, 1.0 - o.y));
+}
+vec4 sampleP(vec2 p) { return sampleUv(vec2(p.x / uAspect, p.y)); }
+vec2 band(vec2 c, vec2 d, float lo, float hi, float slope, int ch) {
+    float sum = 0.0;
+    float alpha = 0.0;
+    float total = 0.0;
+    for (int i = 0; i < 24; ++i) {
+        float u = (float(i) + 0.5) / 24.0;
+        float w = max(1.0 + slope * (u - 0.5), 0.0);
+        vec2 q = c + d * (1.0 + lo + (hi - lo) * u);
+        vec4 v = sampleUv(clamp(vec2(q.x / uAspect, q.y), vec2(0.0005), vec2(0.9995)));
+        sum += (ch == 0 ? v.r : ch == 1 ? v.g : v.b) * w;
+        alpha += v.a * w;
+        total += w;
+    }
+    return vec2(sum, alpha) / total;
+}
+vec4 effected(vec2 uv) {
+    vec2 c = vec2(uCenter.x * uAspect, uCenter.y);
+    vec2 d = vec2(uv.x * uAspect, uv.y) - c;
+    if (uStyle > 0.5) {
+        float s = clamp(uStrength, 0.0, 1.9);
+        vec2 r = band(c, d, 0.10 * s, 0.42 * s, -1.0, 0);
+        vec2 g = band(c, d, -0.12 * s, 0.22 * s, 0.0, 1);
+        vec2 b = band(c, d, -0.46 * s, 0.0, 1.5, 2);
+        float a = max(r.y, max(g.y, b.y));
+        float k = min(s / 0.1, 1.0);
+        return vec4(min(vec3(r.x * (1.0 - 0.09 * k), g.x, b.x * (1.0 + 0.087 * k)), vec3(a)), a);
+    }
+    if (uSampling > 0.5) {
+        float s = clamp(uStrength, 0.0, 1.9) * 4.54;
+        vec3 shift = vec3(0.38, 0.11, -0.215);
+        vec3 zoom = exp(s * shift);
+        vec3 sum = vec3(0.0);
+        float coverage = 0.0;
+        for (int i = 0; i < 32; ++i) {
+            float t = float(i) / 31.0 - 0.5365;
+            vec3 factor = zoom * (1.0 + s * (vec3(t) + shift));
+            vec4 r = sampleP(c + d * factor.r);
+            vec4 g = sampleP(c + d * factor.g);
+            vec4 b = sampleP(c + d * factor.b);
+            sum += vec3(r.r, g.g, b.b);
+            coverage += (r.a + g.a + b.a) / 3.0;
+        }
+        float a = coverage / 32.0;
+        return vec4(min(sum / 32.0, vec3(a)), a);
+    }
+    float s = clamp(uStrength, 0.0, 1.9);
+    vec4 sum = vec4(0.0);
+    vec4 weight = vec4(0.0);
+    for (int i = 0; i < 48; ++i) {
+        float t = float(i) / 47.0;
+        vec4 w = vec4(t, 1.0 - abs(2.0 * t - 1.0), 1.0 - t, 1.0);
+        sum += sampleP(c + d * (1.0 + s * (t - 0.5))) * w;
+        weight += w;
+    }
+    vec4 result = sum / weight;
+    return vec4(min(result.rgb, vec3(result.a)), result.a);
+}
+void main() {
+    vec2 uv = (vec2(vUv.x, 1.0 - vUv.y) - uRect.xy) / uRect.zw;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { gl_FragColor = texture2D(uSrc, vUv); return; }
+    gl_FragColor = mix(sampleUv(uv), effected(uv), revealCover(uv));
+}
+"""
         const val MIX = """
 precision highp float;
 varying vec2 vUv;
@@ -222,11 +333,12 @@ vec3 grade(vec3 g) {
     g = max(vec3(y) + (g - vec3(y)) * (1.0 + uSat) * (1.0 + uVib * (1.0 - chroma)), 0.0);
     return mix(g, luma(g) * uTint.rgb, uTint.a);
 }
-vec3 at(vec2 uv) {
+vec4 at(vec2 uv) {
     vec2 o = uRect.xy + clamp(uv, 0.0, 1.0) * uRect.zw;
     vec2 t = vec2(o.x, 1.0 - o.y);
-    vec3 c = texture2D(uSrc, t).rgb;
-    if (uOn < 0.5) return c;
+    vec4 src = texture2D(uSrc, t);
+    vec3 c = src.rgb;
+    if (uOn < 0.5) return src;
     vec3 a = texture2D(uCore, t).rgb;
     vec3 b = texture2D(uWide, t).rgb;
     vec3 d = texture2D(uWider, t).rgb;
@@ -239,14 +351,19 @@ vec3 at(vec2 uv) {
     vec3 base = c * c * (c * 0.2 + 0.8) * uOriginal;
     vec3 room = max(1.0 - base, 0.0001);
     vec3 y = base + room * (1.0 - exp(-g / room));
-    return pow(max(y, 0.0), vec3(1.0 / 2.2));
+    vec3 rgb = pow(max(y, 0.0), vec3(1.0 / 2.2));
+    // The glow spills past the picture's edge: where there was no picture, the glow's own strength is the
+    // alpha and the colour is premultiplied by it, as in the preview. On a full frame src.a is 1 throughout.
+    float a = max(src.a, clamp(max(g.r, max(g.g, g.b)), 0.0, 1.0));
+    return vec4(rgb * a, a);
 }
 void main() {
     vec2 uv = (vec2(vUv.x, 1.0 - vUv.y) - uRect.xy) / uRect.zw;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { gl_FragColor = texture2D(uSrc, vUv); return; }
     vec4 orig = texture2D(uSrc, vUv);
-    vec3 fx = vec3(at(uv - uSplit).r, at(uv).g, at(uv + uSplit).b);
-    gl_FragColor = vec4(mix(orig.rgb, fx, revealCover(uv)), 1.0);
+    vec4 mid = at(uv);
+    vec3 fx = vec3(at(uv - uSplit).r, mid.g, at(uv + uSplit).b);
+    gl_FragColor = mix(orig, vec4(fx, mid.a), revealCover(uv));
 }
 """
     }

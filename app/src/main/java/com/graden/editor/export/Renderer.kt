@@ -725,7 +725,10 @@ class Compositor(private val context: Context, private val project: ExportProjec
                 lp == null -> drawTexts(item.track, us)
                 else -> {
                     lp.first?.let { fill(it) }
-                    for (p in lp.second) if (p.clip.blend == com.graden.editor.Blend.NORMAL) drawPicture(p, us) else drawBlended(p, us, smooth)
+                    for (p in lp.second) {
+                        if (p.clip.blend == com.graden.editor.Blend.NORMAL && !p.clip.efx.active) drawPicture(p, us)
+                        else drawLayered(p, us, smooth)
+                    }
                 }
             }
         }
@@ -923,12 +926,14 @@ class Compositor(private val context: Context, private val project: ExportProjec
     private val stabTmp = FloatArray(9)
     private val stabGl = com.graden.editor.StabGl()
 
-    // Blend modes other than Normal: the layer is drawn on its own, then laid over a copy of what is under it by a shader
-    // with the same formulas as Android's blend modes (which the preview uses).
-    // ---- blend modes ----------------------------------------------------------------------------------------------
-    // A blended picture is drawn alone into a buffer of its own (transparent around it, multisampled when it is turned),
-    // what is under it is copied, and the two are mixed by the mode's formula ([com.graden.editor.Blend.GLSL]) back into
-    // the picture buffer. Made the first time a blended picture is met; most exports never need them.
+    // Blend modes other than Normal, and Deep Glow / RGB Split / Chromatic Zoom Blur on a picture clip: the layer
+    // is drawn on its own, effected, then laid over what is under it.
+    // ---- layered pictures -----------------------------------------------------------------------------------------
+    // A blended or effected picture is drawn alone into a buffer of its own (transparent around it, multisampled
+    // when it is turned) at full alpha, the effects run on it there, and it is composited back into the picture
+    // buffer scaled by the clip's opacity: plainly, or mixed with a copy of what is under it by the blend mode's
+    // formula ([com.graden.editor.Blend.GLSL]). Made the first time such a picture is met; most exports never
+    // need them.
     private var layerTex = 0
     private var layerFbo = 0
     private var layerMsaaRb = 0
@@ -936,6 +941,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
     private var backTex = 0
     private var backFbo = 0
     private var blendProg = 0
+    private var compositeProg = 0
 
     private fun blendBuffers() {
         if (layerFbo != 0) return
@@ -968,6 +974,13 @@ class Compositor(private val context: Context, private val project: ExportProjec
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, layerMsaaFbo)
         GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_RENDERBUFFER, layerMsaaRb)
         blendProg = link(COPY_VERTEX, com.graden.editor.Blend.GLSL)
+        compositeProg = link(COPY_VERTEX, """
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D uSrc;
+uniform float uAlphaScale;
+void main() { gl_FragColor = texture2D(uSrc, vUv) * uAlphaScale; }
+""")
     }
 
     private fun blit(from: Int, to: Int) {
@@ -976,10 +989,14 @@ class Compositor(private val context: Context, private val project: ExportProjec
         GLES30.glBlitFramebuffer(0, 0, outW, outH, 0, 0, outW, outH, GLES20.GL_COLOR_BUFFER_BIT, GLES20.GL_NEAREST)
     }
 
-    private fun drawBlended(p: Pic, us: Long, smooth: Boolean) {
+    private fun drawLayered(p: Pic, us: Long, smooth: Boolean) {
+        // The clip's opacity (and a transition look's alpha) scales the finished layer, as the preview's layer
+        // alpha does, so the effects themselves run at full strength on the picture.
+        val alphaScale = ((p.look?.alpha ?: 1f) * p.clip.opacityAt(us - p.clip.startUs)).coerceIn(0f, 1f)
+        if (alphaScale <= 0.001f) return
         blendBuffers()
         val main = drawFbo
-        // The picture alone, premultiplied, on transparent: drawn exactly as a normal picture is.
+        // The picture alone, premultiplied, on transparent: drawn exactly as a normal picture is, at full alpha.
         val alone = if (smooth) layerMsaaFbo else layerFbo
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, alone)
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
@@ -987,29 +1004,53 @@ class Compositor(private val context: Context, private val project: ExportProjec
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
         drawFbo = alone
-        try { drawPicture(p, us) } finally { drawFbo = main }
+        try { drawPicture(p, us, forceAlpha = true) } finally { drawFbo = main }
         // Blits are cut by the scissor: off while copying whole buffers.
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
         if (smooth) blit(layerMsaaFbo, layerFbo)
-        blit(main, backFbo)
+        var layer = layerTex
+        if (p.clip.efx.active) {
+            adjBuffers()
+            val wasBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            efxPass.draw(p.clip.efx, 1f, layerTex, adjFbo, canvas, outW, outH)
+            if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
+            layer = adjTex
+        }
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
-        // Mixed back over what was there, inside the canvas.
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, main)
         GLES20.glViewport(0, 0, outW, outH)
-        val wasBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
-        GLES20.glDisable(GLES20.GL_BLEND)
-        GLES20.glUseProgram(blendProg)
+        if (p.clip.blend == com.graden.editor.Blend.NORMAL) {
+            // Plainly over what is under it, inside the canvas.
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glUseProgram(compositeProg)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, layer)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProg, "uSrc"), 0)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProg, "uAlphaScale"), alphaScale)
+            drawQuad(compositeProg)
+        } else {
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+            blit(main, backFbo)
+            GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, main)
+            GLES20.glViewport(0, 0, outW, outH)
+            val wasBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glUseProgram(blendProg)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, backTex)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(blendProg, "uBack"), 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, layer)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(blendProg, "uLayer"), 1)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(blendProg, "uMode"), p.clip.blend)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(blendProg, "uAlphaScale"), alphaScale)
+            drawQuad(blendProg)
+            if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
+        }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, backTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(blendProg, "uBack"), 0)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, layerTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(blendProg, "uLayer"), 1)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(blendProg, "uMode"), p.clip.blend)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(blendProg, "uAlphaScale"), 1f)
-        drawQuad(blendProg)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
     }
 
     // ---- adjustment layers --------------------------------------------------------------------------------------
@@ -1096,7 +1137,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
         if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
     }
 
-    /** Glow and RGB split: a second pass over a copy of what the adjustment clip has just drawn. */
+    /** Glow, RGB split and Chromatic Zoom Blur: a second pass over a copy of what the adjustment clip has just drawn. */
     private fun drawEfx(e: Efx, opacity: Float, main: Int, look: Look?) {
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
         blit(main, adjFbo)
@@ -1104,7 +1145,8 @@ class Compositor(private val context: Context, private val project: ExportProjec
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
     }
 
-    private fun drawPicture(p: Pic, us: Long) {
+    /** [forceAlpha]: draw at full alpha (the layered path scales the finished layer by the clip's opacity). */
+    private fun drawPicture(p: Pic, us: Long, forceAlpha: Boolean = false) {
         val a = p.asset
         val cw = canvas[2].toFloat()
         val ch = canvas[3].toFloat()
@@ -1122,7 +1164,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
         val rot = Math.toRadians((tf.rot + (look?.rot ?: 0f)).toDouble())
         val tx = (tf.x + (look?.tx ?: 0f)) * cw
         val ty = (tf.y + (look?.ty ?: 0f)) * ch
-        val alpha = ((look?.alpha ?: 1f) * p.clip.opacityAt(local)).coerceIn(0f, 1f)
+        val alpha = if (forceAlpha) 1f else ((look?.alpha ?: 1f) * p.clip.opacityAt(local)).coerceIn(0f, 1f)
         if (alpha <= 0.001f || abs(sx) < 1e-4f || abs(sy) < 1e-4f) return
         // Where the picture lands, in output pixels, for choosing how much of the source to keep.
         val shownW = abs(bw * sx)

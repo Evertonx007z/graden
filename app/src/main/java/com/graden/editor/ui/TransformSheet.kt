@@ -81,8 +81,8 @@ import kotlinx.coroutines.launch
  * clip, each with a header saying what it is doing that folds its controls away, so only the section being edited
  * is open at a time. The sections are Motion (a drag pad plus exact position, scale, rotation and opacity, with
  * keyframe add/remove and jumps), Anchor Point (the fixed point the picture scales and turns about), Crop, Motion
- * Blur (from the keyframed movement) and, on an adjustment layer, Deep Glow, RGB Split and any Mirror effects a
- * preset brought; a text also links to its own editor. Curve (the timing between keyframes) and Presets (the saved
+ * Blur (from the keyframed movement), Deep Glow, RGB Split and Chromatic Zoom Blur on picture and adjustment
+ * clips alike, and any Mirror effects a preset brought an adjustment layer; a text also links to its own editor. Curve (the timing between keyframes) and Presets (the saved
  * and imported library in folders, including Premiere `.prfpset` import) are pages of their own within this one,
  * picked in the bar at the bottom. Move goes through the same path as dragging on the preview, so on a clip with
  * keyframes it sets the keyframe at the playhead; the anchor point is fixed for the whole clip and moving it
@@ -153,7 +153,7 @@ private fun TransformTabBar(tab: Int, onPick: (Int) -> Unit) {
 // ---- controls: everything on the clip, one collapsible section each -----------------------------------------------
 
 /** The sections of the Controls list. */
-private enum class Section { MOTION, ANCHOR, CROP, BLUR, GLOW, SPLIT, MIRROR }
+private enum class Section { MOTION, ANCHOR, CROP, BLUR, GLOW, SPLIT, CHROMATIC, MIRROR }
 
 /**
  * One section of the Controls list: what its header says, and the controls it folds away. [changed] lights the icon
@@ -240,7 +240,7 @@ private fun ControlsList(
             },
             body = { BlurBody(vm, c, !locked) },
         ))
-        if (c.isAdjustment) add(SectionHead(
+        if (!c.isCaption) add(SectionHead(
             Section.GLOW, Lucide.Sun, "Deep Glow", if (e.glow) "On" else "Off", changed = e.glow,
             onReset = {
                 vm.setEfx {
@@ -249,7 +249,9 @@ private fun ControlsList(
                 }
             },
             // The glow's own controls can differ from the defaults while it is off.
-            canReset = e.copy(glow = false) != Efx(glow = false),
+            canReset = e.copy(glow = false) != Efx(glow = false, split = e.split, angle = e.angle, splitOn = e.splitOn,
+                czOn = e.czOn, czCenterX = e.czCenterX, czCenterY = e.czCenterY, czStrength = e.czStrength,
+                czSampling = e.czSampling, czStyle = e.czStyle),
             switched = e.glow,
             onSwitch = {
                 vm.setEfx { it.copy(glow = !it.glow) }
@@ -257,7 +259,7 @@ private fun ControlsList(
             },
             body = { GlowBody(vm, e, !locked) },
         ))
-        if (c.isAdjustment) add(SectionHead(
+        if (!c.isCaption) add(SectionHead(
             Section.SPLIT, Lucide.RgbSplit, "RGB Split",
             if (splitOn) "%.2f · %+.0f°".format(e.split * 8f, e.angle) else "Off",
             changed = splitOn,
@@ -274,6 +276,20 @@ private fun ControlsList(
                 }
             },
             body = { SplitBody(vm, e, !locked) },
+        ))
+        if (!c.isCaption) add(SectionHead(
+            Section.CHROMATIC, Lucide.Aperture, "Chromatic Zoom Blur",
+            if (e.czOn) "%.2f · %s".format(e.czStrength, if (e.czSampling == 1) "Rays" else "Linear") else "Off",
+            changed = e.czOn && e.czStrength > 0f,
+            onReset = { vm.setEfx { it.copy(czOn = false, czCenterX = 0.5f, czCenterY = 0.5f, czStrength = 0.15f, czSampling = 0, czStyle = 1) } },
+            // The centre, strength and choices can differ from the defaults while it is switched off.
+            canReset = e.czOn || e.czCenterX != 0.5f || e.czCenterY != 0.5f || e.czStrength != 0.15f || e.czSampling != 0 || e.czStyle != 1,
+            switched = e.czOn,
+            onSwitch = {
+                vm.setEfx { it.copy(czOn = !it.czOn) }
+                if (!e.czOn) onOpen(Section.CHROMATIC)
+            },
+            body = { ChromaticBody(vm, e, !locked) },
         ))
         if (c.isAdjustment && c.mirrors.isNotEmpty()) add(SectionHead(
             Section.MIRROR, Lucide.Flip, "Mirror",
@@ -677,6 +693,42 @@ private fun SplitBody(vm: EditorViewModel, e: Efx, enabled: Boolean) {
         // In AbsentMotion's units: 1 moves red and blue an eighth of the picture.
         ValueSlider("RGB split", e.split * 8f, 0f, 2f, "%.2f", on, -8f, 8f) { v -> vm.setEfx { it.copy(split = v / 8f) } }
         ValueSlider("Angle", e.angle, -180f, 180f, "%+.0f°", on, -180f, 180f) { v -> vm.setEfx { it.copy(angle = v) } }
+    }
+}
+
+/** Chromatic Zoom Blur's controls, AbsentMotion's: centre, strength, sampling and style; dim until switched on. */
+@Composable
+private fun ChromaticBody(vm: EditorViewModel, e: Efx, enabled: Boolean) {
+    val on = enabled && e.czOn
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+        if (!e.czOn) Text(
+            "Off. Switch it on beside the name to see the zoom blur.",
+            color = Palette.TextDim, fontSize = 11.5.sp, lineHeight = 15.sp,
+        )
+        ValueSlider("Center X", e.czCenterX, 0f, 1f, "%.2f", on, 0f, 1f) { v -> vm.setEfx { it.copy(czCenterX = v) } }
+        ValueSlider("Center Y", e.czCenterY, 0f, 1f, "%.2f", on, 0f, 1f) { v -> vm.setEfx { it.copy(czCenterY = v) } }
+        ValueSlider("Strength", e.czStrength, 0f, 1.9f, "%.2f", on, 0f, 1.9f) { v -> vm.setEfx { it.copy(czStrength = v) } }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Sampling", color = Palette.Text, fontSize = 12.sp, modifier = Modifier.width(82.dp))
+            Box(Modifier.weight(1f).alpha(if (on) 1f else 0.45f)) {
+                KSegmented(listOf("Linear", "Rays"), e.czSampling, Modifier.fillMaxWidth()) { pick ->
+                    if (on) vm.setEfx { it.copy(czSampling = pick) }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Style", color = Palette.Text, fontSize = 12.sp, modifier = Modifier.width(82.dp))
+            Box(Modifier.weight(1f).alpha(if (on) 1f else 0.45f)) {
+                KSegmented(listOf("Classic", "Standard"), e.czStyle, Modifier.fillMaxWidth()) { pick ->
+                    if (on) vm.setEfx { it.copy(czStyle = pick) }
+                }
+            }
+        }
+        if (e.czStyle == 1) Text(
+            "Sampling only changes the Classic style.",
+            color = Palette.TextDim, fontSize = 11.sp, lineHeight = 14.sp,
+            modifier = Modifier.padding(top = 6.dp),
+        )
     }
 }
 

@@ -10,21 +10,32 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /*
- * The preview's Deep Glow and RGB Split, on the system's own Gaussian blur (the export does the same in GL).
+ * The preview's Deep Glow, RGB Split and Chromatic Zoom Blur (the export does the same in GL).
  * Based on AbsentMotion by the AbsentMotion authors (Apache 2.0).
  */
 @RequiresApi(33)
 internal class EfxPreview {
     private val glow = RuntimeShader(GLOW)
     private val split = RuntimeShader(SPLIT)
+    private val chromatic = RuntimeShader(CHROMATIC)
 
     private fun run(s: RuntimeShader) = RenderEffect.createRuntimeShaderEffect(s, "content")
-    private fun then(first: RenderEffect, next: RenderEffect) = RenderEffect.createChainEffect(next, first)
+    private fun then(first: RenderEffect?, next: RenderEffect) =
+        if (first == null) next else RenderEffect.createChainEffect(next, first)
 
+    /**
+     * [base] is what the effects go over (an adjustment clip's transform), or null for a picture clip, whose own
+     * picture is the content. [opacity] fades the effects themselves (an adjustment clip's opacity; a picture clip
+     * passes 1, its opacity fading the whole layer instead). [unitScale] is how much the layer is scaled on screen
+     * after this effect: the glow's reach and the split are divided by it, so they keep their canvas size, as in
+     * the export, instead of shrinking with a scaled-down clip. The chromatic zoom is a ratio and needs no such
+     * correction. Order: Glow, then RGB Split, then Chromatic Zoom Blur, as in the export.
+     */
     fun apply(
-        base: RenderEffect, e: Efx, opacity: Float, width: Float, height: Float,
-        reveal: Look? = null, aspect: Float = 16f / 9f,
-    ): RenderEffect {
+        base: RenderEffect?, e: Efx, opacity: Float, width: Float, height: Float,
+        reveal: Look? = null, aspect: Float = 16f / 9f, unitScale: Float = 1f,
+    ): RenderEffect? {
+        val unit = if (unitScale > 0.01f) unitScale else 1f
         var out = base
         if (e.glow) {
             // One shader, not a chain of blend effects: the chain's blur/blend stages came back
@@ -34,7 +45,7 @@ internal class EfxPreview {
             glow.setReveal(reveal, aspect)
             glow.setFloatUniform("uThreshold", e.threshold)
             glow.setFloatUniform("uKnee", e.softness)
-            glow.setFloatUniform("uRadius", e.radius * height)
+            glow.setFloatUniform("uRadius", e.radius * height / unit)
             glow.setFloatUniform("uFalloff", e.falloff)
             glow.setFloatUniform("uGain", e.glowOpacity * opacity * 2f.pow(e.exposure) * 5f)
             glow.setFloatUniform("uOriginal", (1f - (1f - e.original) * opacity).coerceIn(0f, 1f))
@@ -52,8 +63,17 @@ internal class EfxPreview {
             val a = Math.toRadians(e.angle.toDouble())
             split.setFloatUniform("uSize", width, height)
             split.setReveal(reveal, aspect)
-            split.setFloatUniform("uSplit", (cos(a) * s).toFloat(), (sin(a) * s).toFloat())
+            split.setFloatUniform("uSplit", (cos(a) * s / unit).toFloat(), (sin(a) * s / unit).toFloat())
             out = then(out, run(split))
+        }
+        if (e.czOn && e.czStrength > 0f) {
+            chromatic.setFloatUniform("uSize", width, height)
+            chromatic.setReveal(reveal, aspect)
+            chromatic.setFloatUniform("uCenter", e.czCenterX, e.czCenterY)
+            chromatic.setFloatUniform("uStrength", e.czStrength * opacity)
+            chromatic.setFloatUniform("uSampling", e.czSampling.toFloat())
+            chromatic.setFloatUniform("uStyle", e.czStyle.toFloat())
+            out = then(out, run(chromatic))
         }
         return out
     }
@@ -106,7 +126,83 @@ half4 main(float2 p) {
     g *= uGain * mix(uOutside, 1.0, here);
     float3 base = clamp(float3(orig.rgb), 0.0, 1.0) * uOriginal;
     float3 c = 1.0 - (1.0 - base) * (1.0 - clamp(g, 0.0, 1.0));
-    return mix(orig, half4(half3(c), orig.a), revealCover(p, uSize));
+    // The glow spills past the picture's edge: where there was no picture, the glow's own strength is the alpha,
+    // and the colour is premultiplied by it, as the export does. On a full frame orig.a is 1 and nothing changes.
+    float a = max(float(orig.a), clamp(max(g.r, max(g.g, g.b)), 0.0, 1.0));
+    return mix(orig, half4(half3(c * a), half(a)), revealCover(p, uSize));
+}
+"""
+        // AbsentMotion's Chromatic Zoom Blur shader, as sent: Standard bands red outwards and blue inwards;
+        // Classic zooms each channel by its own weight, sampled Linear or along Rays.
+        const val CHROMATIC = REVEAL_AGSL + """
+uniform shader content;
+uniform float2 uSize;
+uniform float2 uCenter;
+uniform float uStrength;
+uniform float uSampling;
+uniform float uStyle;
+float2 band(float2 c, float2 d, float lo, float hi, float slope, int ch) {
+    float sum = 0.0;
+    float alpha = 0.0;
+    float total = 0.0;
+    for (int i = 0; i < 24; ++i) {
+        float u = (float(i) + 0.5) / 24.0;
+        float w = max(1.0 + slope * (u - 0.5), 0.0);
+        half4 v = content.eval(clamp(c + d * (1.0 + lo + (hi - lo) * u), float2(0.5), uSize - float2(0.5)));
+        sum += (ch == 0 ? float(v.r) : ch == 1 ? float(v.g) : float(v.b)) * w;
+        alpha += float(v.a) * w;
+        total += w;
+    }
+    return float2(sum, alpha) / total;
+}
+half4 effected(float2 coord) {
+    if (uStyle > 0.5) {
+        float2 c = uCenter * uSize;
+        float2 d = coord - c;
+        float s = clamp(uStrength, 0.0, 1.9);
+        float2 r = band(c, d, 0.10 * s, 0.42 * s, -1.0, 0);
+        float2 g = band(c, d, -0.12 * s, 0.22 * s, 0.0, 1);
+        float2 b = band(c, d, -0.46 * s, 0.0, 1.5, 2);
+        float a = max(r.y, max(g.y, b.y));
+        float k = min(s / 0.1, 1.0);
+        return half4(half3(min(float3(r.x * (1.0 - 0.09 * k), g.x, b.x * (1.0 + 0.087 * k)), float3(a))), half(a));
+    }
+    if (uSampling > 0.5) {
+        float2 c = uCenter * uSize;
+        float2 d = coord - c;
+        float s = clamp(uStrength, 0.0, 1.9) * 4.54;
+        float3 shift = float3(0.38, 0.11, -0.215);
+        float3 zoom = exp(s * shift);
+        float3 sum = float3(0);
+        float coverage = 0.0;
+        for (int i = 0; i < 32; ++i) {
+            float t = float(i) / 31.0 - 0.5365;
+            float3 factor = zoom * (1.0 + s * (float3(t) + shift));
+            half4 r = content.eval(c + d * factor.r);
+            half4 g = content.eval(c + d * factor.g);
+            half4 b = content.eval(c + d * factor.b);
+            sum += float3(r.r, g.g, b.b);
+            coverage += (float(r.a) + float(g.a) + float(b.a)) / 3.0;
+        }
+        float a = coverage / 32.0;
+        return half4(half3(min(sum / 32.0, float3(a))), half(a));
+    }
+    float2 c = uCenter * uSize;
+    float2 d = coord - c;
+    float s = clamp(uStrength, 0.0, 1.9);
+    float4 sum = float4(0);
+    float4 weight = float4(0);
+    for (int i = 0; i < 48; ++i) {
+        float t = float(i) / 47.0;
+        float4 w = float4(t, 1.0 - abs(2.0 * t - 1.0), 1.0 - t, 1.0);
+        sum += float4(content.eval(c + d * (1.0 + s * (t - 0.5)))) * w;
+        weight += w;
+    }
+    float4 result = sum / weight;
+    return half4(half3(min(result.rgb, float3(result.a))), half(result.a));
+}
+half4 main(float2 p) {
+    return mix(content.eval(p), effected(p), revealCover(p, uSize));
 }
 """
         const val SPLIT = REVEAL_AGSL + """
