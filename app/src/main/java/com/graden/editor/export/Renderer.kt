@@ -1143,7 +1143,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
         val pivotY = cy + pivotDy
         val cr = cos(rot).toFloat()
         val sr = sin(rot).toFloat()
-        val k = com.graden.editor.skewFactor(tf.skew)
+        val shearK = com.graden.editor.skewFactor(tf.skew)
         val axis = Math.toRadians(tf.skewAxis.toDouble())
         val ca = cos(axis).toFloat()
         val sa = sin(axis).toFloat()
@@ -1154,18 +1154,18 @@ class Compositor(private val context: Context, private val project: ExportProjec
             val py = dy / bh
             val u = ca * px + sa * py
             val v = -sa * px + ca * py
-            val su = u + k * v
+            val su = u + shearK * v
             val qx = (ca * su - sa * v) / aspect * bw * sx
             val qy = (sa * su + ca * v) * bh * sy
             return (cr * qx - sr * qy) to (sr * qx + cr * qy)
         }
-        val ex = step(1f, 0f)
-        val ey = step(0f, 1f)
+        val basisX = step(1f, 0f)
+        val basisY = step(0f, 1f)
         val m = floatArrayOf(
-            ex.first, ex.second, 0f,
-            ey.first, ey.second, 0f,
-            cx + tx - (ex.first * pivotX + ey.first * pivotY),
-            cy + ty - (ex.second * pivotX + ey.second * pivotY), 1f,
+            basisX.first, basisX.second, 0f,
+            basisY.first, basisY.second, 0f,
+            cx + tx - (basisX.first * pivotX + basisY.first * pivotY),
+            cy + ty - (basisX.second * pivotX + basisY.second * pivotY), 1f,
         )
         GLES20.glViewport(canvas[0], outH - canvas[1] - canvas[3], canvas[2], canvas[3])
         val mb = p.clip.motionBlurUniforms(
