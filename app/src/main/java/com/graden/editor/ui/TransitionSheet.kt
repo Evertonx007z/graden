@@ -67,11 +67,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.graden.editor.AudioTransitions
 import com.graden.editor.EditorViewModel
 import com.graden.editor.EditorViewModel.FxSlot
 import com.graden.editor.Look
 import com.graden.editor.Transition
 import com.graden.editor.Transitions
+import com.graden.editor.audioTransitionGains
 import kotlin.math.hypot
 
 
@@ -89,8 +91,15 @@ internal fun ColumnScope.FxDock(vm: EditorViewModel) {
     val t = last ?: return
             val current = vm.fxOf(t)
             var group by remember { mutableStateOf("All") }
-            val label = current?.let { c -> Transitions.all.firstOrNull { it.id == c.type }?.name } ?: "None"
-            DockHeader(if (t.slot == FxSlot.TRANSITION) "Transition" else "Animation", label, onCancel = null, onDone = { vm.closeFx() }) {
+            // A cut on an audio lane gets the audio crossfades instead of the picture transitions.
+            val audio = vm.fxIsAudio(t)
+            val label = current?.let { c ->
+                if (audio) AudioTransitions.byId[c.type]?.name else Transitions.all.firstOrNull { it.id == c.type }?.name
+            } ?: "None"
+            DockHeader(
+                if (audio) "Audio Transition" else if (t.slot == FxSlot.TRANSITION) "Transition" else "Animation",
+                label, onCancel = null, onDone = { vm.closeFx() },
+            ) {
                 if (t.slot == FxSlot.TRANSITION) {
                     if (current != null) Text(
                         "Apply to all", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1,
@@ -101,7 +110,7 @@ internal fun ColumnScope.FxDock(vm: EditorViewModel) {
                     KSegmented(listOf("In", "Out"), if (t.slot == FxSlot.IN) 0 else 1) { vm.switchFxSlot(if (it == 0) FxSlot.IN else FxSlot.OUT) }
                 }
             }
-            Row(
+            if (!audio) Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -113,7 +122,9 @@ internal fun ColumnScope.FxDock(vm: EditorViewModel) {
             }
             val shown = if (group == "All") Transitions.all else Transitions.all.filter { it.group == group }
             LazyVerticalGrid(
-                GridCells.Adaptive(68.dp), Modifier.fillMaxWidth().weight(1f),
+                // The three crossfades get wide tiles, so their curves and names can be read.
+                if (audio) GridCells.Fixed(2) else GridCells.Adaptive(68.dp),
+                Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -124,14 +135,18 @@ internal fun ColumnScope.FxDock(vm: EditorViewModel) {
                         }
                     }
                 }
-                items(shown, key = { it.id }) { def ->
+                if (audio) items(AudioTransitions.all, key = { it.id }) { def ->
+                    Tile(def.name, current?.type == def.id, onClick = { vm.setFx(def.id) }) {
+                        AudioCurve(def.id)
+                    }
+                } else items(shown, key = { it.id }) { def ->
                     Tile(def.name, current?.type == def.id, onClick = { vm.setFx(def.id) }) {
                         Miniature(def, t.slot)
                     }
                 }
             }
             // Sound: on by default; untick it to keep the sound cutting at the edit.
-            if (t.slot == FxSlot.TRANSITION && current != null) Row(
+            if (!audio && t.slot == FxSlot.TRANSITION && current != null) Row(
                 Modifier.padding(start = 12.dp).clip(RoundedCornerShape(8.dp)).clickable { vm.setCrossfade(!current.crossfade) }
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -149,18 +164,24 @@ internal fun ColumnScope.FxDock(vm: EditorViewModel) {
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Duration", color = Palette.TextDim, fontSize = 12.sp)
                 val max = vm.fxMaxUs(t)
+                val min = vm.fxMinUs(t)
                 Slider(
-                    value = (current?.durationUs ?: 500_000L).toFloat().coerceIn(100_000f, max.toFloat()),
+                    value = (current?.durationUs ?: 500_000L).toFloat().coerceIn(min.toFloat(), max.toFloat()),
                     onValueChange = { vm.setFxDuration(it.toLong()) },
                     onValueChangeFinished = { vm.previewFx() },
-                    valueRange = 100_000f..max.toFloat().coerceAtLeast(100_001f),
+                    valueRange = min.toFloat()..max.toFloat().coerceAtLeast(min + 1f),
                     enabled = current != null,
                     colors = SliderDefaults.colors(thumbColor = Palette.Accent, activeTrackColor = Palette.Accent, inactiveTrackColor = Palette.Line),
                     modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
                 )
                 Text(
-                    if (current == null) "–" else "%.1fs".format(current.durationUs / 1e6), color = Palette.Text, fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace, textAlign = TextAlign.End, modifier = Modifier.width(36.dp),
+                    when {
+                        current == null -> "–"
+                        current.durationUs < 1_000_000L -> "${current.durationUs / 1000}ms"
+                        else -> "%.1fs".format(current.durationUs / 1e6)
+                    },
+                    color = Palette.Text, fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace, textAlign = TextAlign.End, modifier = Modifier.width(42.dp),
                 )
             }
 }
@@ -177,6 +198,35 @@ private fun Tile(name: String, selected: Boolean, onClick: () -> Unit, picture: 
             name, color = if (selected) Palette.Accent else Palette.TextDim, fontSize = 10.sp, maxLines = 1,
             overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
+    }
+}
+
+/** An audio crossfade's two gain curves, the leaving clip in grey and the arriving one in orange. */
+@Composable
+private fun AudioCurve(type: String) {
+    Canvas(Modifier.fillMaxWidth().aspectRatio(16f / 10f)) {
+        val padX = size.width * 0.08f
+        val padY = size.height * 0.14f
+        val w = size.width - padX * 2
+        val h = size.height - padY * 2
+        // The cut itself, in the middle.
+        drawLine(Palette.Line, Offset(size.width / 2, padY), Offset(size.width / 2, size.height - padY), 1f)
+        for (arriving in listOf(false, true)) {
+            val path = Path()
+            for (i in 0..40) {
+                val p = i / 40f
+                val gains = audioTransitionGains(type, p)
+                val gain = if (arriving) gains.second else gains.first
+                val x = padX + p * w
+                val y = padY + (1f - gain) * h
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(
+                path,
+                if (arriving) Palette.Accent else Color(0xFFC9CCD3),
+                style = Stroke(2.2f, cap = StrokeCap.Round),
+            )
+        }
     }
 }
 

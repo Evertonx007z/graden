@@ -109,6 +109,7 @@ import com.graden.editor.EditorViewModel.Companion.NEW_VIDEO
 import com.graden.editor.EditorViewModel.Companion.V0
 import com.graden.editor.Clip
 import com.graden.editor.Fx
+import com.graden.editor.isAudioTransition
 import com.graden.editor.MediaAsset
 import com.graden.editor.Track
 import com.graden.editor.WaveformCache
@@ -782,14 +783,15 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                         drawRoundRect(Color(0xFFE5484D), Offset(bx0, by), Size(bx1 - bx0, bh), CornerRadius(g.corner), style = Stroke(1.5f * g.dp))
                     }
                 }
-                // On every cut of a video lane: a "+" to add a transition, or the transition that is there.
-                if (track.video && moving == null) for (ci in ordered.firstEndingAfter(laneClips, tL) until laneClips.size) {
+                // On every cut: a "+" to add a transition, or the transition that is there. A video lane's
+                // is a picture transition, an audio lane's an audio crossfade.
+                if (moving == null) for (ci in ordered.firstEndingAfter(laneClips, tL) until laneClips.size) {
                     val clip = laneClips[ci]
                     if (clip.startUs > tR + 5_000_000L) break
-                    drawAnimMarks(g, clip, xOf(clip.startUs), xOf(clip.endUs) - 2.5f * g.dp, top + 3 * g.dp, h - 6 * g.dp, usPerPx)
+                    if (track.video) drawAnimMarks(g, clip, xOf(clip.startUs), xOf(clip.endUs) - 2.5f * g.dp, top + 3 * g.dp, h - 6 * g.dp, usPerPx)
                     val prev = laneClips.getOrNull(ci - 1)?.takeIf { it.endUs == clip.startUs } ?: continue
                     // A transition already there always shows; the bare "+" is put away while editing (see cutMarksHidden).
-                    val inherited = vm.inheritedTransition(clip)
+                    val inherited = if (track.video) vm.inheritedTransition(clip) else null
                     if (vm.cutMarksHidden && clip.transition == null && inherited == null && !clip.isAdjustment) continue
                     val shown = if (inherited != null) clip.copy(transition = inherited) else clip
                     val box = junctionBox(g, shown, prev, top, h, xOf(clip.startUs), usPerPx) ?: continue
@@ -1675,14 +1677,32 @@ private fun DrawScope.drawJunction(g: Geo, paints: Paints, box: Rect, tr: Fx?, i
         drawLine(ink, Offset(c.x, c.y - arm), Offset(c.x, c.y + arm), 1.8f * g.dp, cap = StrokeCap.Round)
         return
     }
-    // The transition itself: a grey bar across the cut, with two overlapping frames as its sign and its length.
+    // The transition itself: a grey bar across the cut, with its sign and its length. A picture
+    // transition's sign is two overlapping frames; an audio crossfade's is its two gain curves crossing.
     drawRoundRect(if (inherited) Color(0x8C8E2A6B) else Color(0xF26C707C), box.topLeft, box.size, r)
     drawRoundRect(Color.White.copy(alpha = 0.35f), box.topLeft, box.size, r, style = Stroke(g.dp))
     val showText = box.width > 52 * g.dp
     val ix = if (showText) box.left + 6 * g.dp else box.center.x - 5.5f * g.dp
     val iy = box.center.y - 4 * g.dp
-    drawRoundRect(Color.White.copy(alpha = 0.9f), Offset(ix, iy), Size(7 * g.dp, 6 * g.dp), CornerRadius(1.5f * g.dp), style = Stroke(1.2f * g.dp))
-    drawRoundRect(Color.White.copy(alpha = 0.9f), Offset(ix + 4 * g.dp, iy + 2.5f * g.dp), Size(7 * g.dp, 6 * g.dp), CornerRadius(1.5f * g.dp), style = Stroke(1.2f * g.dp))
+    if (tr.isAudioTransition) {
+        val w = 11 * g.dp
+        val hgt = 8.5f * g.dp
+        for (arriving in listOf(false, true)) {
+            val path = Path()
+            for (i in 0..16) {
+                val p = i / 16f
+                val gains = com.graden.editor.audioTransitionGains(tr.type, p)
+                val gain = if (arriving) gains.second else gains.first
+                val x = ix + p * w
+                val y = iy + (1f - gain) * hgt
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, if (arriving) Palette.Accent else Color.White.copy(alpha = 0.9f), style = Stroke(1.3f * g.dp, cap = StrokeCap.Round))
+        }
+    } else {
+        drawRoundRect(Color.White.copy(alpha = 0.9f), Offset(ix, iy), Size(7 * g.dp, 6 * g.dp), CornerRadius(1.5f * g.dp), style = Stroke(1.2f * g.dp))
+        drawRoundRect(Color.White.copy(alpha = 0.9f), Offset(ix + 4 * g.dp, iy + 2.5f * g.dp), Size(7 * g.dp, 6 * g.dp), CornerRadius(1.5f * g.dp), style = Stroke(1.2f * g.dp))
+    }
     if (showText) drawIntoCanvas {
         it.nativeCanvas.drawText(secondsLabel(tr.durationUs), box.center.x + 8 * g.dp, box.center.y + 3.2f * g.dp, paints.fx)
     }
@@ -1712,12 +1732,13 @@ private fun hitJunction(vm: EditorViewModel, g: Geo, lanes: List<Lane>, cx: Floa
     val usPerPx = 1e6 / vm.pxPerSec
     val slack = (if (tight) 2 else 7) * g.dp
     for (lane in lanes) {
-        if (!lane.video || lane.key in vm.lockedTracks || p.y < lane.top - slack || p.y > lane.bottom) continue
+        if (lane.key in vm.lockedTracks || p.y < lane.top - slack || p.y > lane.bottom) continue
         val track = vm.tracks.firstOrNull { it.id == lane.key } ?: continue
         for (c in track.clips) {
             val prev = track.clips.firstOrNull { it.endUs == c.startUs } ?: continue
-            if (vm.cutMarksHidden && c.transition == null && vm.inheritedTransition(c) == null && !c.isAdjustment) continue
-            val shown = vm.inheritedTransition(c)?.let { c.copy(transition = it) } ?: c
+            val inherited = if (track.video) vm.inheritedTransition(c) else null
+            if (vm.cutMarksHidden && c.transition == null && inherited == null && !c.isAdjustment) continue
+            val shown = inherited?.let { c.copy(transition = it) } ?: c
             val box = junctionBox(g, shown, prev, lane.top, lane.height, cx + ((c.startUs - vm.playheadUs) / usPerPx).toFloat(), usPerPx) ?: continue
             if (box.inflate(slack).contains(p)) return c.id
         }

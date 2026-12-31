@@ -16,6 +16,40 @@ data class Fx(
     val crossfade: Boolean = true,
 )
 
+/** One audio crossfade, as Premiere's Audio Transitions ▸ Crossfade: just a name; the curve is [audioTransitionGains]. */
+class AudioTransition(val id: String, val name: String)
+
+/**
+ * The audio transitions a cut on an audio lane can carry, in the order Premiere lists them. They live in the same
+ * [Clip.transition] as a picture transition (the cut into the clip), told apart by their type: [Fx.isAudioTransition].
+ */
+object AudioTransitions {
+    val all: List<AudioTransition> = listOf(
+        AudioTransition("constant_power", "Constant Power"),
+        AudioTransition("constant_gain", "Constant Gain"),
+        AudioTransition("exponential_fade", "Exponential Fade"),
+    )
+    val byId: Map<String, AudioTransition> = all.associateBy { it.id }
+}
+
+/** Whether this transition is one of the [AudioTransitions] (on an audio lane), not a picture transition. */
+val Fx.isAudioTransition: Boolean get() = type in AudioTransitions.byId
+
+/**
+ * The gains of an audio transition at progress [p] (0..1 across it), leaving clip first, arriving second.
+ * Constant Power keeps the summed power steady (cos/sin, both ≈0.7071 at the middle), Constant Gain the summed
+ * amplitude (a straight swap), and Exponential Fade swaps on a cubic: the arriving clip is most of the way up
+ * early, the leaving one most of the way down.
+ */
+fun audioTransitionGains(type: String, p: Float): Pair<Float, Float> {
+    val q = p.coerceIn(0f, 1f)
+    return when (type) {
+        "constant_gain" -> (1f - q) to q
+        "exponential_fade" -> (1f - q).pow(3) to (1f - (1f - q).pow(3))
+        else -> cos(q * (Math.PI / 2).toFloat()) to sin(q * (Math.PI / 2).toFloat())
+    }
+}
+
 /**
  * How one picture is shown at an instant of a transition. Offsets are fractions of the frame
  * (1 = one full frame width or height); the clip rectangle is in fractions too. [circle], when

@@ -15,6 +15,8 @@ import androidx.media3.common.util.UnstableApi
 import com.graden.editor.Clip
 import com.graden.editor.MediaAsset
 import com.graden.editor.Snd
+import com.graden.editor.audioTransitionGains
+import com.graden.editor.isAudioTransition
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -43,7 +45,11 @@ private class Segment(
     val endUs: Long,
     val fadeInFrom: Long?,
     val fadeOutFrom: Long?,
-    val xfadeUs: Long,
+    /** How long each crossfade lasts, and which curve it follows (null: a picture transition's straight swap). */
+    val xfadeInUs: Long,
+    val xfadeOutUs: Long,
+    val fadeInType: String?,
+    val fadeOutType: String?,
     val norm: Float,
     val duck: FloatArray?,
     val duckRate: Int,
@@ -55,8 +61,14 @@ private class Segment(
         var e = sn.volume * norm
         if (sn.fadeInUs > 0) e *= ((us - clip.startUs).toFloat() / sn.fadeInUs).coerceIn(0f, 1f)
         if (sn.fadeOutUs > 0) e *= ((clip.endUs - us).toFloat() / sn.fadeOutUs).coerceIn(0f, 1f)
-        fadeInFrom?.let { e *= ((us - it).toFloat() / xfadeUs).coerceIn(0f, 1f) }
-        fadeOutFrom?.let { e *= (1f - (us - it).toFloat() / xfadeUs).coerceIn(0f, 1f) }
+        fadeInFrom?.let {
+            val p = ((us - it).toFloat() / xfadeInUs).coerceIn(0f, 1f)
+            e *= fadeInType?.let { type -> audioTransitionGains(type, p).second } ?: p
+        }
+        fadeOutFrom?.let {
+            val p = ((us - it).toFloat() / xfadeOutUs).coerceIn(0f, 1f)
+            e *= fadeOutType?.let { type -> audioTransitionGains(type, p).first } ?: (1f - p)
+        }
         duck?.takeIf { it.isNotEmpty() }?.let { d ->
             val pos = (us - clip.startUs).toDouble() * duckRate / 1e6
             val i = pos.toInt().coerceIn(0, d.size - 1); val j = (i + 1).coerceAtMost(d.size - 1)
@@ -71,7 +83,7 @@ private class Segment(
         if (us <= startUs) return this
         val src = if (clip.ramp.isEmpty()) srcIn + ((us - startUs) * clip.speed.toDouble()).toLong()
         else clip.srcAt(us - clip.startUs).coerceIn(srcIn, srcOut)
-        return Segment(path, asset, clip, src, srcOut, us, endUs, fadeInFrom, fadeOutFrom, xfadeUs, norm, duck, duckRate)
+        return Segment(path, asset, clip, src, srcOut, us, endUs, fadeInFrom, fadeOutFrom, xfadeInUs, xfadeOutUs, fadeInType, fadeOutType, norm, duck, duckRate)
     }
 }
 
@@ -90,25 +102,37 @@ private fun segments(p: ExportProject): List<Segment> {
             var start = c.startUs
             var fadeInFrom: Long? = null
             var fadeOutFrom: Long? = null
-            var xf = 1L
-            if (t.video) {
-                val tIn = c.transition?.takeIf { tr -> tr.crossfade && clips.any { it.endUs == c.startUs } }
-                if (tIn != null) {
-                    val pre = minOf((tIn.durationUs / 2 * c.speed).toLong(), c.inUs)
-                    srcIn -= pre
-                    start -= (pre / c.speed).toLong()
-                    fadeInFrom = c.startUs - tIn.durationUs / 2
-                    xf = tIn.durationUs
-                }
-                val after = clips.firstOrNull { it.startUs == c.endUs && it.transition?.crossfade == true }
-                if (after != null) {
-                    srcOut = minOf(a.durationUs, srcOut + (after.transition!!.durationUs / 2 * c.speed).toLong())
-                    fadeOutFrom = c.endUs - after.transition.durationUs / 2
-                    xf = after.transition.durationUs
-                }
+            var xfIn = 1L
+            var xfOut = 1L
+            var fadeInType: String? = null
+            var fadeOutType: String? = null
+            // A picture transition crossfades its clips' sound too, unless that was turned off;
+            // an audio lane's cut crossfades on its own curve. Either way both sides play their
+            // handles through the window, half on each side of the cut.
+            fun blends(tr: com.graden.editor.Fx?) = tr != null &&
+                (if (t.video) tr.crossfade && !tr.isAudioTransition else tr.isAudioTransition)
+            val tIn = c.transition?.takeIf { tr -> blends(tr) && clips.any { it.endUs == c.startUs } }
+            if (tIn != null) {
+                val pre = minOf((tIn.durationUs / 2 * c.speed).toLong(), c.inUs)
+                srcIn -= pre
+                start -= (pre / c.speed).toLong()
+                fadeInFrom = c.startUs - tIn.durationUs / 2
+                xfIn = tIn.durationUs
+                fadeInType = tIn.type.takeIf { tIn.isAudioTransition }
+            }
+            val after = clips.firstOrNull { it.startUs == c.endUs && blends(it.transition) }
+            if (after != null) {
+                val tr = after.transition!!
+                srcOut = minOf(a.durationUs, srcOut + (tr.durationUs / 2 * c.speed).toLong())
+                fadeOutFrom = c.endUs - tr.durationUs / 2
+                xfOut = tr.durationUs
+                fadeOutType = tr.type.takeIf { tr.isAudioTransition }
             }
             val end = if (c.ramp.isEmpty()) start + ((srcOut - srcIn) / c.speed).toLong() else start + (c.localOfSrc(srcOut) - c.localOfSrc(srcIn))
-            out += Segment(path, a, c, srcIn, srcOut, start, end, fadeInFrom, fadeOutFrom, xf, p.normGain[c.id] ?: 1f, p.duck[c.id], p.duckRate)
+            out += Segment(
+                path, a, c, srcIn, srcOut, start, end, fadeInFrom, fadeOutFrom,
+                xfIn, xfOut, fadeInType, fadeOutType, p.normGain[c.id] ?: 1f, p.duck[c.id], p.duckRate,
+            )
         }
     }
     return out.sortedBy { it.startUs }
