@@ -4915,7 +4915,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { transformPresetFile.writeText(text) }
     }
 
-    /** Imports Premiere `.prfpset` files into the Transform preset library. */
+    /** Imports Premiere `.prfpset` and JSON animation files into the Transform preset library. */
     fun importTransformPresets(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val app = getApplication<Application>()
@@ -4940,7 +4940,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                                 out.toByteArray()
                             } ?: error("could not open the file")
-                            val parsed = PrFpset.parse(bytes)
+                            val parsed = if (JsonAnim.looksLikeJson(bytes)) JsonAnim.parse(bytes) else PrFpset.parse(bytes)
                             presets += parsed.presets
                             skipped += parsed.skipped
                             warnings += parsed.warnings
@@ -4957,7 +4957,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val parsed = result.getOrElse {
                 val detail = it.message?.takeIf { message -> message.isNotBlank() }
                 presetImportReport = "Couldn't import that file." + (detail?.let { message -> "\n$message" } ?: "")
-                tell("Couldn't import that .prfpset")
+                tell("Couldn't import that file")
                 return@launch
             }
             if (parsed.presets.isNotEmpty()) {
@@ -4978,6 +4978,24 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             presetImportReport = (listOf(head + if (counts.isEmpty()) "" else " · " + counts.joinToString(" · ")) + details)
                 .joinToString("\n")
             tell(if (parsed.presets.isEmpty()) "No supported presets in that file" else head)
+        }
+    }
+
+    /** Imports a JSON animation copied to the clipboard (from a chat or a text editor). */
+    fun pasteTransformAnimation() {
+        val app = getApplication<Application>()
+        val clipboard = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(app)?.toString()
+        if (text.isNullOrBlank()) { tell("Clipboard is empty"); return }
+        runCatching { JsonAnim.parse(text) }.onSuccess { parsed ->
+            val names = parsed.presets.map { it.name }.toSet()
+            storeTransformPresets(parsed.presets + transformPresets.filter { it.name !in names })
+            val head = if (parsed.presets.size == 1) "1 animation imported" else "${parsed.presets.size} animations imported"
+            presetImportReport = (listOf(head) + parsed.skipped.take(4)).joinToString("\n")
+            tell(head)
+        }.onFailure {
+            presetImportReport = "Couldn't read that JSON." + (it.message?.let { message -> "\n$message" } ?: "")
+            tell("Couldn't read that JSON")
         }
     }
 

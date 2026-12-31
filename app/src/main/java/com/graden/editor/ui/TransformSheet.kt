@@ -422,6 +422,13 @@ private fun PresetPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CompactField(query, { query = it }, "Search presets", Modifier.weight(1f))
             Text(
+                "Paste JSON", color = Palette.Accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Kit.RaisedFill)
+                    .border(1.dp, Kit.Rim, RoundedCornerShape(10.dp))
+                    .clickable { vm.pasteTransformAnimation() }
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+            )
+            Text(
                 "Import", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Palette.Accent)
                     .clickable { picker.launch(arrayOf("*/*")) }.padding(horizontal = 14.dp, vertical = 11.dp),
@@ -456,7 +463,7 @@ private fun PresetPanel(
         LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 6.dp)) {
             if (shown.isEmpty()) item {
                 Text(
-                    if (vm.transformPresets.isEmpty()) "No presets yet. Import a .prfpset or save the current clip."
+                    if (vm.transformPresets.isEmpty()) "No presets yet. Import a .prfpset or .json, paste a JSON, or save the current clip."
                     else "No preset matches the search.",
                     color = Palette.TextDim, fontSize = 12.5.sp,
                     modifier = Modifier.padding(vertical = 16.dp),
@@ -548,10 +555,12 @@ private fun CompactField(value: String, onValue: (String) -> Unit, placeholder: 
 @Composable
 private fun PresetRow(vm: EditorViewModel, p: TransformPreset, depth: Int, showPath: Boolean, onApply: () -> Unit) {
     val parts = p.name.split(" ▸ ")
-    val mode = when (p.anchorMode) {
-        TransformPreset.ANCHOR_IN -> "Anchor in"
-        TransformPreset.ANCHOR_OUT -> "Anchor out"
-        else -> if (p.durationUs > 0L) "Scale to clip" else "Saved"
+    val mode = when {
+        p.anim != null -> "JSON"
+        p.anchorMode == TransformPreset.ANCHOR_IN -> "Anchor in"
+        p.anchorMode == TransformPreset.ANCHOR_OUT -> "Anchor out"
+        p.durationUs > 0L -> "Scale to clip"
+        else -> "Saved"
     }
     val duration = if (p.durationUs > 0L) " · %.2fs".format(p.durationUs / 1_000_000.0) else ""
     val summary = p.summary.ifBlank { if (p.imported) "Imported" else "Transform" }

@@ -38,8 +38,11 @@ data class TransformPreset(
     /** Effects or parameters that were present but this build could not reproduce. */
     val ignored: List<String> = emptyList(),
     val imported: Boolean = false,
+    /** Animação em JSON ([JsonAnim]): as keyframes são geradas na hora de aplicar, para a duração do clipe. */
+    val anim: String? = null,
 ) {
     fun applyTo(c: Clip): Clip {
+        anim?.let { return JsonAnim.apply(it, c) }
         val presetLocal = localKeys(c)
         var outKeys: List<Key>
         var outOpacity = c.opacity
@@ -186,6 +189,7 @@ data class TransformPreset(
             if (summary.isNotEmpty()) put("sum", summary)
             if (ignored.isNotEmpty()) put("ign", JSONArray(ignored))
             if (imported) put("imp", true)
+            anim?.let { put("anim", it) }
         }
 
     companion object {
@@ -251,6 +255,7 @@ data class TransformPreset(
                 summary = o.optString("sum", ""),
                 ignored = if (ign == null) emptyList() else (0 until ign.length()).map { ign.optString(it) }.filter { it.isNotEmpty() },
                 imported = o.optBoolean("imp", false),
+                anim = o.optString("anim", "").ifEmpty { null },
             )
         }
     }
