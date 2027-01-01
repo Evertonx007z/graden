@@ -104,12 +104,18 @@ private fun EffectPanel(vm: EditorViewModel, clip: Clip, effect: LensEffect, kin
         }
     }
     if (kind.id == "dolly") DollyExtras(vm, clip, effect)
-    else if (kind.usesDepth) Text(
-        if (vm.lensHasDepth(clip)) "Depth-aware: using the depth map from this clip's Cinema DOF analysis."
-        else "2D approximation: no depth map. Analyse the clip in Cinema DOF for depth-aware focus.",
-        color = if (vm.lensHasDepth(clip)) Palette.Accent else Palette.TextDim, fontSize = 11.sp, lineHeight = 14.sp,
-        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 4.dp),
-    )
+    else if (kind.usesDepth) {
+        val scanned = vm.lensHasDepth(clip)
+        val progress = vm.cinemaProgress
+        Text(
+            if (progress != null) "Scanning the clip… ${(progress * 100).toInt()}%"
+            else if (scanned) "Scanned: depth map and AI subject tracking are ready. Choose what to focus on below."
+            else "Not scanned: focus uses a flat 2D area. Scan once for depth (Near / Far) and AI subject tracking.",
+            color = if (scanned) Palette.Accent else Palette.TextDim, fontSize = 11.sp, lineHeight = 14.sp,
+            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 4.dp),
+        )
+        if (!scanned && progress == null) Row(Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) { LChip("Scan clip") { vm.lensScanClip() } }
+    }
     for (spec in kind.specs) if (spec.showIf?.invoke(effect) != false) SpecRow(vm, clip, effect, spec, srcNow)
     LNote("The diamond sets a keyframe at the playhead. Once a control has keyframes, moving it sets one wherever the playhead is.")
 }

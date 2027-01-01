@@ -85,6 +85,23 @@ object LensLabEval {
         return floatArrayOf((qx / env.aspect + 0.5f).coerceIn(0f, 1f), (qy + 0.5f).coerceIn(0f, 1f))
     }
 
+    /** Where a lens focuses this frame: a point in the picture, and the depth there (null: no depth map). */
+    private class Focus(val x: Float, val y: Float, val d: Float?, val off: Boolean)
+
+    /** "Focus on": the chosen point, the nearest or farthest things in the scan, the AI's tracked subject, or nothing. */
+    private fun focusOf(e: LensEffect, us: Long, s: LensState, env: LensEnv, x: Float = e.v("fx", us), y: Float = e.v("fy", us)): Focus {
+        return when (e.v("focusMode", us).toInt()) {
+            LensScan.FOCUS_OFF -> Focus(x, y, null, true)
+            LensScan.FOCUS_NEAR -> Focus(x, y, env.depth?.level(0.93f) ?: depthAt(s, env, x, y), false)
+            LensScan.FOCUS_FAR -> Focus(x, y, env.depth?.level(0.08f) ?: depthAt(s, env, x, y), false)
+            LensScan.FOCUS_SUBJECT -> {
+                val sx = env.subjectX; val sy = env.subjectY
+                if (sx == null || sy == null) Focus(x, y, depthAt(s, env, x, y), false) else Focus(sx, sy, env.subjectD, false)
+            }
+            else -> Focus(x, y, depthAt(s, env, x, y), false)
+        }
+    }
+
     private fun depthAt(s: LensState, env: LensEnv, x: Float, y: Float): Float? {
         val d = env.depth ?: return null
         val p = toSource(s, env, x, y)
@@ -121,12 +138,13 @@ object LensLabEval {
         val ca = e.v("ca", us) * 0.014f * i
         if (ca > 0f) { s.ca = max(s.ca, ca); s.caLinear = true; s.caAx = 1f / env.aspect; s.caAy = 0f }
         s.zoom *= exp((0.5f - e.v("focus", us)) * 2f * 0.06f * e.v("breathing", us) * i)
-        val fx = e.v("fx", us); val fy = e.v("fy", us)
+        val ratio = floatArrayOf(0f, 2.39f, 2.55f, 2.0f, 1.85f)[e.v("crop", us).toInt().coerceIn(0, 4)]
+        if (ratio > env.aspect) s.bars = 1f + (env.aspect / ratio - 1f) * e.v("bars", us) * i
+        val f = focusOf(e, us, s, env)
         val bokeh = e.v("bokeh", us) * i
-        if (bokeh > 0f) {
-            val d = depthAt(s, env, fx, fy)
-            o.roundFocus(fx, fy, 0.2f, 0.2f, 0.8f)
-            if (d != null) o.depthFocus(d, 0.1f, 0.3f) else o.mode = 3
+        if (bokeh > 0f && !f.off) {
+            o.roundFocus(f.x, f.y, 0.2f, 0.2f, 0.8f)
+            if (f.d != null) o.depthFocus(f.d, 0.1f, 0.3f) else o.mode = 3
             o.blurMax = max(o.blurMax, bokeh * 0.032f); o.stretch = 1f + (sq - 1f) * 1.3f * i; o.boost = max(o.boost, 0.4f)
         }
         val streak = e.v("streak", us) * i
@@ -167,11 +185,10 @@ object LensLabEval {
         o.contrast = max(o.contrast, (0.1f + 0.25f * t[4] * e.v("veil", us)) * i)
         o.roll = max(o.roll, e.v("rolloff", us) * i)
         val bokeh = e.v("bokeh", us) * i
-        if (bokeh > 0f) {
-            val fx = e.v("fx", us); val fy = e.v("fy", us)
-            val d = depthAt(s, env, fx, fy)
-            o.roundFocus(fx, fy, 0.22f, 0.22f, 0.8f)
-            if (d != null) o.depthFocus(d, 0.1f, 0.3f) else o.mode = 3
+        val f = focusOf(e, us, s, env)
+        if (bokeh > 0f && !f.off) {
+            o.roundFocus(f.x, f.y, 0.22f, 0.22f, 0.8f)
+            if (f.d != null) o.depthFocus(f.d, 0.1f, 0.3f) else o.mode = 3
             o.blurMax = max(o.blurMax, bokeh * 0.028f); o.bubble = max(o.bubble, bokeh * t[6]); o.boost = max(o.boost, 0.3f)
         }
         if (o.edgeBlur > 0f) o.blurMax = max(o.blurMax, 0.012f)
@@ -198,16 +215,26 @@ object LensLabEval {
     private fun telephoto(e: LensEffect, us: Long, env: LensEnv, s: LensState, o: LensOptics) {
         val i = e.v("intensity", us)
         val fl = lerp(1f, e.v("focal", us), i)
-        magnify(s, env, 0.5f, 0.5f, fl)
-        val fx = e.v("fx", us); val fy = e.v("fy", us)
+        // The camera looks at the chosen point (or follows the AI's subject), never past the edge of the frame.
+        val follow = e.v("follow", us) >= 0.5f
+        val lookX = if (follow) env.subjectX ?: e.v("posX", us) else e.v("posX", us)
+        val lookY = if (follow) env.subjectY ?: e.v("posY", us) else e.v("posY", us)
+        if (fl > 1f) {
+            val room = 0.5f * (1f - 1f / fl)
+            val z = s.zoom * fl
+            s.tx = s.tx * fl - z * (lookX - 0.5f).coerceIn(-room, room) * env.aspect
+            s.ty = s.ty * fl - z * (lookY - 0.5f).coerceIn(-room, room)
+            s.zoom = z
+        }
+        val f = focusOf(e, us, s, env)
+        val fx = if (follow) f.x else e.v("fx", us); val fy = if (follow) f.y else e.v("fy", us)
         // Compression: as if the camera stood farther back and zoomed in, the subject keeping its size.
         perspective(s, env, e.v("compress", us) * i * 0.9f * (1f - 1f / fl), 1f + 6.3f / fl, fx, fy, 0f, 0.22f)
         s.zoom *= exp((0.5f - e.v("focus", us)) * 2f * 0.05f * e.v("breathing", us) * i)
         val dof = e.v("dof", us) * i
-        if (dof > 0f) {
-            val d = depthAt(s, env, fx, fy)
-            o.roundFocus(fx, fy, 0.2f, 0.2f, 0.7f)
-            if (d != null) o.depthFocus(d, 0.05f + 0.08f * (1f - dof), 0.22f) else o.mode = 3
+        if (dof > 0f && !f.off) {
+            o.roundFocus(f.x, f.y, 0.2f, 0.2f, 0.7f)
+            if (f.d != null) o.depthFocus(f.d, 0.05f + 0.08f * (1f - dof), 0.22f) else o.mode = 3
             o.blurMax = max(o.blurMax, dof * 0.03f * (fl.coerceAtMost(4f) / 2.5f)); o.boost = max(o.boost, 0.3f)
         }
         o.edgeBlur = max(o.edgeBlur, e.v("edge", us) * i)
@@ -218,13 +245,13 @@ object LensLabEval {
 
     private fun macro(e: LensEffect, us: Long, env: LensEnv, s: LensState, o: LensOptics) {
         val i = e.v("intensity", us)
-        val fx = e.v("fx", us); val fy = e.v("fy", us)
+        val f = focusOf(e, us, s, env)
+        val fx = f.x; val fy = f.y
         magnify(s, env, fx, fy, lerp(1f, e.v("mag", us), i))
         val band = e.v("band", us); val fall = lerp(0.04f, 0.35f, e.v("fall", us))
-        val d = depthAt(s, env, fx, fy)
         o.roundFocus(fx, fy, 0.08f + band * 0.6f, 0.08f + band * 0.6f, fall * 1.5f)
-        if (d != null) o.depthFocus(d + e.v("offset", us), band, fall) else o.mode = 3
-        o.blurMax = max(o.blurMax, e.v("blur", us) * i * 0.05f); o.curve = 0.8f; o.boost = max(o.boost, 0.4f)
+        if (f.d != null) o.depthFocus(f.d + e.v("offset", us), band, fall) else o.mode = 3
+        if (!f.off) o.blurMax = max(o.blurMax, e.v("blur", us) * i * 0.05f); o.curve = 0.8f; o.boost = max(o.boost, 0.4f)
         o.sharp = max(o.sharp, e.v("sharp", us) * i)
         o.edgeBlur = max(o.edgeBlur, e.v("edge", us) * i)
     }
@@ -256,13 +283,15 @@ object LensLabEval {
 
     private fun petzval(e: LensEffect, us: Long, env: LensEnv, s: LensState, o: LensOptics) {
         val i = e.v("intensity", us)
-        val cx = e.v("cx", us); val cy = e.v("cy", us); val sep = e.v("sep", us)
+        val f = focusOf(e, us, s, env, e.v("cx", us), e.v("cy", us))
+        val cx = f.x; val cy = f.y; val sep = e.v("sep", us)
         o.swirl = e.v("swirl", us) * i; o.swcx = cx; o.swcy = cy; o.swTan = 1f + o.swirl * 3.5f; o.swRadial = e.v("radial", us)
         val r = e.v("radius", us)
         o.mode = 3; o.rcx = cx; o.rcy = cy; o.rrx = r; o.rry = r; o.rFall = lerp(1.2f, 0.25f, sep); o.rScale = 1f
-        val d = depthAt(s, env, cx, cy)
+        val d = f.d
         if (d != null) { o.gate = true; o.gateD = d; o.gateBand = lerp(0.25f, 0.05f, sep); o.gateFall = 0.2f }
-        o.blurMax = max(o.blurMax, e.v("blur", us) * i * 0.045f); o.boost = max(o.boost, 0.35f); o.rim = 0.3f
+        if (!f.off) o.blurMax = max(o.blurMax, e.v("blur", us) * i * 0.045f)
+        o.boost = max(o.boost, 0.35f); o.rim = 0.3f
         s.k1 += e.v("edge", us) * 0.2f * i
         o.edgeBlur = max(o.edgeBlur, e.v("edge", us) * 0.4f * i)
         val soft = e.v("soft", us) * i
@@ -309,7 +338,8 @@ object LensLabEval {
 
     private fun probe(e: LensEffect, us: Long, env: LensEnv, s: LensState, o: LensOptics) {
         val i = e.v("intensity", us)
-        val fx = e.v("fx", us); val fy = e.v("fy", us)
+        val f0 = focusOf(e, us, s, env)
+        val fx = f0.x; val fy = f0.y
         val dist = e.v("dist", us)
         if (i > 0f) { s.fish = true; s.fishMode = 4; s.fishTh = lerp(0.2f, 1.25f, e.v("fov", us) * i) * (0.7f + 0.6f * dist) }
         s.k1 += e.v("barrel", us) * 0.7f * i
@@ -319,8 +349,8 @@ object LensLabEval {
         // Magnify by as much as the background shrinks, so it still fills the frame and the subject looms larger instead.
         if (s.dolly != 0 && s.du < 0f) magnify(s, env, fx, fy, (1f + s.du / s.dBgRel) / (1f + s.du))
         val dof = e.v("dof", us) * i
-        if (dof > 0f) {
-            val d = depthAt(s, env, fx, fy)
+        if (dof > 0f && !f0.off) {
+            val d = f0.d
             o.roundFocus(fx, fy, 0.2f, 0.2f, 0.7f)
             if (d != null) o.depthFocus(d, 0.05f + 0.1f * (1f - dof), lerp(0.1f, 0.5f, e.v("fall", us))) else o.mode = 3
             o.blurMax = max(o.blurMax, dof * 0.04f); o.boost = max(o.boost, 0.3f)

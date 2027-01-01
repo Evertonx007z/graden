@@ -127,6 +127,20 @@ object LensKinds {
             t("at", "Starts at"), f("duration", "Duration", 0.05f, 1.5f, 0.3f, 2, "s"), f("distance", "Distance", 0.2f, 3f, 1.3f, 2, " screens"),
             f("dir", "Direction", 0f, 360f, 0f, 0, "°"), c("phase", "Swing", listOf("In (arrives)", "Out (leaves)", "Out and back"), 2), f("blur", "Motion blur", 0f, 1f, 0.85f),
         )),
+        LensKind("push", "Slow push", GROUP_CAMERA, "A steady creep in toward a point (or out from it) over the time you choose.", listOf(
+            t("at", "Starts at"), f("duration", "Duration", 0.5f, 20f, 5f, 1, "s"), f("amount", "Zoom", 1.05f, 2f, 1.25f, 2, "×"),
+            c("dirZ", "Direction", listOf("In", "Out")), f("cx", "Toward X", 0f, 1f, 0.5f), f("cy", "Toward Y", 0f, 1f, 0.5f),
+        )),
+        LensKind("pan", "Pan and tilt", GROUP_CAMERA, "The camera glides from one point of the frame to another.", listOf(
+            t("at", "Starts at"), f("duration", "Duration", 0.3f, 20f, 3f, 1, "s"), f("zoom", "Zoom", 1.1f, 2.5f, 1.35f, 2, "×"),
+            f("x0", "From X", 0f, 1f, 0f), f("y0", "From Y", 0f, 1f, 0.5f), f("x1", "To X", 0f, 1f, 1f), f("y1", "To Y", 0f, 1f, 0.5f),
+        )),
+        LensKind("orbit", "Orbit sway", GROUP_CAMERA, "A circling motion with a little tilt, like a camera arcing round (a 2D imitation).", listOf(
+            f("intensity", "Intensity", 0f, 1f, 0.5f), f("speed", "Speed", 0.05f, 2f, 0.3f),
+        )),
+        LensKind("pulse", "Beat pulse", GROUP_CAMERA, "A quick zoom punch on every beat.", listOf(
+            t("at", "First beat"), f("bpm", "Beats per minute", 40f, 200f, 120f, 0), f("amount", "Punch", 0f, 0.3f, 0.08f),
+        )),
         LensKind("dutch", "Dutch angle", GROUP_CAMERA, "Tilts the horizon. Animate Angle for a rolling camera.", listOf(
             f("angle", "Angle", -45f, 45f, 12f, 1, "°"), c("edges", "Edges", EDGES),
         )),
@@ -181,6 +195,8 @@ data class LensEffect(val kind: String, val on: Boolean = true, val p: Map<Strin
 
 /** The camera and lens effects on a clip. Each kind appears once. */
 data class Lens(val fx: List<LensEffect> = emptyList(), val on: Boolean = true) {
+    /** The clip's media, so its scan can be found; set when handed to the preview, not saved. */
+    var uri: String? = null
     val active: Boolean get() = on && fx.any { it.on }
     fun get(kind: String): LensEffect? = fx.firstOrNull { it.kind == kind }
     fun put(e: LensEffect): Lens = if (get(e.kind) == null) copy(fx = fx + e) else copy(fx = fx.map { if (it.kind == e.kind) e else it })
@@ -216,10 +232,21 @@ class LensDepth(val values: FloatArray, val w: Int, val h: Int) {
         }
         return if (n == 0) 0.5f else sum / n
     }
+
+    /** The depth that [share] of the picture is farther than (0.93: the near things; 0.08: the far ones). */
+    fun level(share: Float): Float {
+        val step = max(1, values.size / 2000)
+        val v = FloatArray((values.size + step - 1) / step) { values[it * step] }
+        v.sort()
+        return v[((v.size - 1) * share).toInt().coerceIn(0, v.size - 1)]
+    }
 }
 
 /** What the evaluation needs to know about the clip and the frame. */
-class LensEnv(val aspect: Float, val depth: LensDepth?, val maxTapsScale: Float = 1f)
+class LensEnv(
+    val aspect: Float, val depth: LensDepth?, val maxTapsScale: Float = 1f,
+    val subjectX: Float? = null, val subjectY: Float? = null, val subjectD: Float? = null,
+)
 
 /** Everything the lens pass needs for one moment, in the units the shader uses (picture height = 1; y runs down). */
 class LensState {
@@ -250,9 +277,11 @@ class LensState {
     /** Horizontal stretch (an anamorphic squeeze), and what the optics pass draws (null: nothing). */
     @JvmField var sx = 1f
     @JvmField var optics: LensOptics? = null
+    /** Share of the height left visible between cinema bars (1: no bars). */
+    @JvmField var bars = 1f
 
     /** True when the picture would come out exactly as it went in. */
-    val identity: Boolean get() = geoIdentity && optics == null
+    val identity: Boolean get() = geoIdentity && optics == null && bars == 1f
 
     /** True when the geometry pass would leave the picture as it is. */
     val geoIdentity: Boolean get() = sx == 1f && zoom == 1f && roll == 0f && tx == 0f && ty == 0f && persX == 0f && persY == 0f && k1 == 0f && !fish && rsx == 0f && rsy == 0f &&
@@ -355,6 +384,32 @@ object LensEval {
                 "whip" -> whip(e, us, aspect, o)
                 "crash" -> crash(e, us, o)
                 "dutch" -> o.roll += rad(e.v("angle", us))
+                "push" -> {
+                    val p = smooth(((us / 1e6 - e.v("at", us)) / e.v("duration", us).coerceAtLeast(0.1f)).toFloat())
+                    val from = if (e.v("dirZ", us) < 0.5f) p else 1f - p
+                    val z = 1f + (e.v("amount", us) - 1f) * from
+                    o.lnz += ln(z)
+                    o.dx += (e.v("cx", us) - 0.5f) * aspect * (1f - z); o.dy += (e.v("cy", us) - 0.5f) * (1f - z)
+                }
+                "pan" -> {
+                    val p = smooth(((us / 1e6 - e.v("at", us)) / e.v("duration", us).coerceAtLeast(0.1f)).toFloat())
+                    val z = e.v("zoom", us).coerceAtLeast(1f)
+                    val x = e.v("x0", us) + (e.v("x1", us) - e.v("x0", us)) * p
+                    val y = e.v("y0", us) + (e.v("y1", us) - e.v("y0", us)) * p
+                    val room = 0.5f * (1f - 1f / z)
+                    o.lnz += ln(z)
+                    o.dx -= z * ((x - 0.5f) * 2f * room) * aspect; o.dy -= z * ((y - 0.5f) * 2f * room)
+                }
+                "orbit" -> {
+                    val a = (us / 1e6 * e.v("speed", us) * 6.283185307).toFloat()
+                    val k = e.v("intensity", us)
+                    o.dx += cos(a) * 0.05f * k; o.dy += sin(a) * 0.02f * k; o.roll += sin(a) * 0.035f * k
+                    o.lnz += ln(1f + 0.18f * k)
+                }
+                "pulse" -> {
+                    val beats = (us / 1e6 - e.v("at", us)) * e.v("bpm", us) / 60.0
+                    if (beats >= 0) o.lnz += ln(1f + e.v("amount", us) * (1f - (beats - floor(beats)).toFloat()).pow(4))
+                }
                 "breathing" -> o.lnz += (0.5f - e.v("focus", us)) * 2f * 0.10f * e.v("amount", us)
             }
         }

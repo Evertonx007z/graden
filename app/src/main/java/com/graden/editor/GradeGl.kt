@@ -455,10 +455,10 @@ private class GlCore(name: String) {
             CinemaGl.redraw = { v.redraw() }
             CinemaGl.settle = { v.removeCallbacks(v.dofSettle); v.postDelayed(v.dofSettle, 200L) }
             val base = if (lensed != 0) lensed else if (still != 0) still else frameCopy(tex, texM, cw, ch)
-            val cg = if (cine != null) cinemaGl else null
+            val scan = if (still != 0) null else LensScan.frame(v.context, lensFx.uri, lensFx, us, false) { v.post { v.redraw() } }
             val r = runCatching {
                 (lensGl ?: LensGl(v.context.applicationContext).also { lensGl = it })
-                    .render(base, cw, ch, still != 0, lensFx, us, false, false, cg?.depthTexture ?: 0, cg?.depthMap())
+                    .render(base, cw, ch, still != 0, lensFx, us, false, false, scan)
             }.onFailure { android.util.Log.w("Lens", "frame not drawn", it) }.getOrDefault(base)
             if (r != base || still == 0) lensed = r
         }

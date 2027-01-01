@@ -28,7 +28,7 @@ class LensOpticsGl(private val context: Context) {
     /** True once the shader has failed to build on this phone; the lenses then draw their geometry only. */
     val unavailable: Boolean get() = failed
 
-    fun render(src: Int, w: Int, h: Int, top: Boolean, o: LensOptics, aspect: Float, depthInAlpha: Boolean, export: Boolean, deep: Boolean, moving: Boolean): Int {
+    fun render(src: Int, w: Int, h: Int, top: Boolean, o: LensOptics, aspect: Float, depthInAlpha: Boolean, export: Boolean, deep: Boolean, moving: Boolean, bars: Float = 1f): Int {
         val p = program()
         if (failed) return src
         val lite = light
@@ -91,6 +91,7 @@ class LensOpticsGl(private val context: Context) {
         // Sample counts: fewer on a weak phone and while things move; the export always gets all of them.
         val taps = if (export) 24 else if (lite || moving) 14 else 20
         GLES20.glUniform1i(u("uTaps"), taps)
+        GLES20.glUniform1f(u("uBars"), bars)
 
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, outFbo)
         GLES20.glViewport(0, 0, w, h)
@@ -261,6 +262,7 @@ uniform vec4 uSo;
 uniform vec4 uTn;
 uniform vec2 uMini;
 uniform int uTaps;
+uniform float uBars;
 
 const vec3 LW = vec3(0.299, 0.587, 0.114);
 
@@ -418,6 +420,7 @@ void main() {
         rgb = mix(vec3(l), rgb, uMini.x);
         rgb = (rgb - 0.5) * uMini.y + 0.5;
     }
+    if (abs(pp.y - 0.5) > 0.5 * uBars) rgb = vec3(0.0);
     frag = vec4(max(rgb, 0.0), 1.0);
 }
 """

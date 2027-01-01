@@ -1047,7 +1047,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
             val lensUs = if (a.isImage) p.played.srcAt(us - p.played.startUs) else srcAt(p, us)
             if (size == null) src0 else lensGl.render(
                 src0, size[0], size[1], true, lensFx, lensUs, true, tenBit || p.clip.id in project.deep,
-                if (cine != null) cinemaGl.depthTexture else 0, if (cine != null) cinemaGl.depthMap() else null,
+                if (a.isImage) null else com.graden.editor.LensScan.frame(context, a.uri, lensFx, lensUs, true) {},
             )
         }
 

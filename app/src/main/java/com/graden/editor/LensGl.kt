@@ -35,26 +35,27 @@ class LensGl(private val context: Context) {
      */
     fun render(
         src: Int, sw: Int, sh: Int, top: Boolean, lens: Lens, us: Long,
-        export: Boolean, deep: Boolean, depthTex: Int, depth: LensDepth?,
+        export: Boolean, deep: Boolean, frame: LensFrame?,
     ): Int {
         val p = program()
         if (failed) return src
         val lite = light
         val settled = export || us == lastUs
         lastUs = us
-        val state = LensEval.state(lens, us, LensEnv(sw.toFloat() / sh.coerceAtLeast(1), depth, if (settled && !lite) 1f else 0.7f))
+        val state = LensEval.state(lens, us, LensEnv(sw.toFloat() / sh.coerceAtLeast(1), frame?.depth, if (settled && !lite) 1f else 0.7f, frame?.x, frame?.y, frame?.d))
         if (state.identity) return src
         val k = if (settled) 1f else min(1f, (if (lite) 720f else 960f) / max(sw, sh))
         val w = max((sw * k).toInt(), 8); val h = max((sh * k).toInt(), 8)
         // The optics pass follows depth only when the clip has a depth map; this pass then carries it along in alpha.
         val opt = state.optics?.takeIf { !optics.unavailable }
+        val depthTex = frame?.let { upload(it.depth) } ?: 0
         val depthAlpha = opt != null && opt.wantsDepth && depthTex != 0
         // A blur reads from the frame's mip chain, so this pass makes its own copy with one.
         val mips = opt != null && opt.blurMax > 0f
-        if (state.geoIdentity && !depthAlpha && !mips) {
+        if (state.geoIdentity && !depthAlpha && !mips && (opt != null || state.bars == 1f)) {
             if (opt == null) return src
             if (!settled) CinemaGl.settle?.invoke()
-            return optics.render(src, w, h, top, opt, state.aspect, false, export, deep, !settled)
+            return optics.render(src, w, h, top, opt, state.aspect, false, export, deep, !settled, state.bars)
         }
 
         val fb = IntArray(1).also { GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, it, 0) }[0]
@@ -91,6 +92,7 @@ class LensGl(private val context: Context) {
         GLES20.glUniform1i(u("uTop"), if (top) 1 else 0)
         GLES20.glUniform1i(u("uMirror"), if (state.mirror) 1 else 0)
         GLES20.glUniform1f(u("uSX"), state.sx)
+        GLES20.glUniform1f(u("uBars"), if (opt == null) state.bars else 1f)
         GLES20.glUniform1i(u("uDepthOut"), if (depthAlpha) 1 else 0)
         GLES20.glUniform2f(u("uSize"), w.toFloat(), h.toFloat())
         GLES20.glUniform1f(u("uAspect"), state.aspect)
@@ -153,7 +155,28 @@ class LensGl(private val context: Context) {
         if (scissor) GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
         // A frame that stops moving is drawn again at full size.
         if (!settled) CinemaGl.settle?.invoke()
-        return if (opt != null) optics.render(outTex, w, h, top, opt, state.aspect, depthAlpha, export, deep, !settled) else outTex
+        return if (opt != null) optics.render(outTex, w, h, top, opt, state.aspect, depthAlpha, export, deep, !settled, state.bars) else outTex
+    }
+
+    private var depthOwn = 0
+
+    /** The scan's depth map as a texture (rows top to bottom, like the picture). */
+    private fun upload(d: LensDepth): Int {
+        if (depthOwn == 0) {
+            val t = IntArray(1); GLES20.glGenTextures(1, t, 0); depthOwn = t[0]
+        }
+        val bytes = ByteBuffer.allocateDirect(d.w * d.h * 4).order(ByteOrder.nativeOrder())
+        for (j in 0 until d.w * d.h) { val v = (d.values[j] * 255f + 0.5f).toInt().coerceIn(0, 255).toByte(); bytes.put(v).put(v).put(v).put(-1) }
+        bytes.position(0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthOwn)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, d.w, d.h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, bytes)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        return depthOwn
     }
 
     private fun program(): Int {
@@ -180,6 +203,7 @@ class LensGl(private val context: Context) {
 
     fun release() {
         optics.release()
+        if (depthOwn != 0) { GLES20.glDeleteTextures(1, intArrayOf(depthOwn), 0); depthOwn = 0 }
         if (outTex != 0) { GLES20.glDeleteTextures(1, intArrayOf(outTex), 0); GLES20.glDeleteFramebuffers(1, intArrayOf(outFbo), 0) }
         outTex = 0; outFbo = 0; outW = 0; outH = 0
     }
@@ -200,6 +224,7 @@ uniform sampler2D uDepth;
 uniform int uTop;
 uniform int uMirror;
 uniform float uSX;
+uniform float uBars;
 uniform int uDepthOut;
 uniform vec2 uSize;
 uniform float uAspect;
@@ -389,6 +414,7 @@ void main() {
             vg = 1.0 - uVig.x * m;
         }
     }
+    if (abs(pp.y - 0.5) > 0.5 * uBars) vg = 0.0;
     frag = vec4(rgb * vg * gMask, uDepthOut == 1 ? depthAt(uvS) : 1.0);
 }
 """

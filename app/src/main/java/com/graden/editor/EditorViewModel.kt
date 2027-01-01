@@ -3909,13 +3909,19 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The effects to draw for [c] (null: none, all switched off, or comparing with the original). */
-    fun lensFor(c: Clip?): Lens? = c?.lens?.takeIf { it.active && !lensCompare }
+    fun lensFor(c: Clip?): Lens? = c?.lens?.takeIf { it.active && !lensCompare }?.also { it.uri = assets[c.assetId]?.uri }
 
     /** The source time shown at the playhead, which is what keyframes and the effects run on. */
     fun lensSrcNow(c: Clip): Long = srcShown(c)
 
     /** True when the clip has a depth map from Cinema DOF, so lenses can focus and scale by depth. */
-    fun lensHasDepth(c: Clip): Boolean = cinemaFor(c) != null
+    fun lensHasDepth(c: Clip): Boolean {
+        cinemaProgress // read, so the panel updates when a scan finishes
+        return assets[c.assetId]?.uri?.let { LensScan.scanned(getApplication(), it) } == true
+    }
+
+    /** Depth map and AI subject tracking for the clip, using Cinema's analysis without switching Cinema DOF on. */
+    fun lensScanClip() { lensClip()?.let { analyseCinema(it.id) } }
 
     // ---- blend ----------------------------------------------------------------------------------------------------
 
@@ -5258,8 +5264,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Sets up the engine if needed, then measures the open clip's file, once. */
-    fun analyseCinema() {
-        val l = cinemaTarget ?: return
+    fun analyseCinema(forLens: Long? = null) {
+        val l = (if (forLens != null) locate(forLens) else cinemaTarget) ?: return
         val a = assets[l.clip.assetId] ?: return
         if (cinemaProgress != null) return
         val stop = java.util.concurrent.atomic.AtomicBoolean(false); cinemaStop = stop
@@ -5291,6 +5297,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 if (jobAssetId == -1) ProxyService.stop(app)
                 cinemaProgress = null
                 if (failure != null) { if (!stop.get()) cinemaError = failure.message ?: "Couldn't analyse this clip"; android.util.Log.w("Cinema", "analysis", failure) }
+                else if (forLens != null) { LensScan.clear(); say("Scan done") }
                 else locate(l.clip.id)?.clip?.let { c ->
                     if (c.cinema == null) tracks = withClip(c.id) { listOf(it.copy(cinema = Cinema())) }
                     resolveCinema(locate(c.id)?.clip ?: c)
