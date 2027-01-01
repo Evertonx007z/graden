@@ -39,6 +39,7 @@ import com.graden.editor.lookAt
 import com.graden.editor.withLook
 import com.graden.editor.adjustmentTransitionAt
 import com.graden.editor.adjustmentAnimationAt
+import com.graden.editor.shaken
 import com.graden.editor.adjustmentLookAt
 import com.graden.editor.stackedWith
 import java.nio.ByteBuffer
@@ -133,7 +134,8 @@ fun lanePictures(p: ExportProject, t: Track, us: Long): Pair<Int?, List<Pic>> {
     fun pic(c: Clip, look: Look?, z: Float): Pic? {
         val a = p.assets[c.assetId] ?: return null
         if (a.isAudio) return null
-        return Pic(c, p.extended[c.id] ?: c, a, look, z)
+        val moved = p.tracks.shaken(p.tracks.indexOfFirst { it.id == t.id }, c, us, p.hidden, look)
+        return Pic(c, p.extended[c.id] ?: c, a, moved, z)
     }
     // The IN/OUT of an adjustment layer above this lane, laid over whatever the lane shows.
     val adj = p.tracks.adjustmentAnimationAt(p.tracks.indexOfFirst { it.id == t.id }, us, p.hidden)

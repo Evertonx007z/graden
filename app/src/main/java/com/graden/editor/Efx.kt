@@ -44,6 +44,8 @@ data class Efx(
     val czStrength: Float = 0.15f,
     val czSampling: Int = 0,
     val czStyle: Int = 1,
+    /** Camera shake; moves the picture, so it is not part of [active] (the pixel effects). */
+    val shake: Shake = Shake(),
 ) {
     val active: Boolean get() = glow || (splitOn && split != 0f) || (czOn && czStrength > 0f)
 
@@ -54,6 +56,7 @@ data class Efx(
         .put("so", splitOn)
         .put("cz", czOn).put("czx", czCenterX.toDouble()).put("czy", czCenterY.toDouble())
         .put("czs", czStrength.toDouble()).put("czm", czSampling).put("czt", czStyle)
+        .put("sh", shake.toJson())
 
     companion object {
         fun fromJson(j: JSONObject?): Efx {
@@ -70,6 +73,7 @@ data class Efx(
                 czOn = j.optBoolean("cz", false), czCenterX = f("czx", 0.5f), czCenterY = f("czy", 0.5f),
                 czStrength = f("czs", 0.15f), czSampling = j.optInt("czm", 0).coerceIn(0, 1),
                 czStyle = j.optInt("czt", 1).coerceIn(0, 1),
+                shake = Shake.fromJson(j.optJSONObject("sh")),
             )
         }
     }

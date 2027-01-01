@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.graden.editor.Clip
 import com.graden.editor.Efx
+import com.graden.editor.Shake
 import com.graden.editor.EditorViewModel
 import com.graden.editor.Tf
 import com.graden.editor.TransformPreset
@@ -153,7 +154,7 @@ private fun TransformTabBar(tab: Int, onPick: (Int) -> Unit) {
 // ---- controls: everything on the clip, one collapsible section each -----------------------------------------------
 
 /** The sections of the Controls list. */
-private enum class Section { MOTION, ANCHOR, CROP, BLUR, GLOW, SPLIT, CHROMATIC, MIRROR }
+private enum class Section { MOTION, ANCHOR, CROP, BLUR, GLOW, SPLIT, CHROMATIC, SHAKE, MIRROR }
 
 /**
  * One section of the Controls list: what its header says, and the controls it folds away. [changed] lights the icon
@@ -251,7 +252,7 @@ private fun ControlsList(
             // The glow's own controls can differ from the defaults while it is off.
             canReset = e.copy(glow = false) != Efx(glow = false, split = e.split, angle = e.angle, splitOn = e.splitOn,
                 czOn = e.czOn, czCenterX = e.czCenterX, czCenterY = e.czCenterY, czStrength = e.czStrength,
-                czSampling = e.czSampling, czStyle = e.czStyle),
+                czSampling = e.czSampling, czStyle = e.czStyle, shake = e.shake),
             switched = e.glow,
             onSwitch = {
                 vm.setEfx { it.copy(glow = !it.glow) }
@@ -290,6 +291,19 @@ private fun ControlsList(
                 if (!e.czOn) onOpen(Section.CHROMATIC)
             },
             body = { ChromaticBody(vm, e, !locked) },
+        ))
+        if (!c.isCaption) add(SectionHead(
+            Section.SHAKE, Lucide.Gyro, "Shake",
+            if (e.shake.on) listOf("Normal", "Twitchy", "Jumpy")[e.shake.mode] else "Off",
+            changed = e.shake.active,
+            onReset = { vm.setEfx { it.copy(shake = Shake()) } },
+            canReset = e.shake != Shake(),
+            switched = e.shake.on,
+            onSwitch = {
+                vm.setEfx { it.copy(shake = it.shake.copy(on = !it.shake.on)) }
+                if (!e.shake.on) onOpen(Section.SHAKE)
+            },
+            body = { ShakeBody(vm, e.shake, !locked) },
         ))
         if (c.isAdjustment && c.mirrors.isNotEmpty()) add(SectionHead(
             Section.MIRROR, Lucide.Flip, "Mirror",
@@ -693,6 +707,34 @@ private fun SplitBody(vm: EditorViewModel, e: Efx, enabled: Boolean) {
         // In AbsentMotion's units: 1 moves red and blue an eighth of the picture.
         ValueSlider("RGB split", e.split * 8f, 0f, 2f, "%.2f", on, -8f, 8f) { v -> vm.setEfx { it.copy(split = v / 8f) } }
         ValueSlider("Angle", e.angle, -180f, 180f, "%+.0f°", on, -180f, 180f) { v -> vm.setEfx { it.copy(angle = v) } }
+    }
+}
+
+/** Shake's controls; dim until switched on. */
+@Composable
+private fun ShakeBody(vm: EditorViewModel, s: Shake, enabled: Boolean) {
+    val on = enabled && s.on
+    fun set(change: (Shake) -> Shake) = vm.setEfx { it.copy(shake = change(it.shake)) }
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+        Box(Modifier.fillMaxWidth().alpha(if (on) 1f else 0.45f)) {
+            KSegmented(listOf("Normal", "Twitchy", "Jumpy"), s.mode, Modifier.fillMaxWidth()) { pick ->
+                if (on) set { it.copy(mode = pick) }
+            }
+        }
+        ValueSlider("Amplitude", s.amp, 0f, 3f, "%.2f", on, 0f, 5f) { v -> set { it.copy(amp = v) } }
+        ValueSlider("Speed", s.speed, 1f, 30f, "%.1f", on, 0f, 60f) { v -> set { it.copy(speed = v) } }
+        ValueSlider("Horizontal", s.x * 100f, 0f, 20f, "%.1f%%", on, 0f, 50f) { v -> set { it.copy(x = v / 100f) } }
+        ValueSlider("Vertical", s.y * 100f, 0f, 20f, "%.1f%%", on, 0f, 50f) { v -> set { it.copy(y = v / 100f) } }
+        ValueSlider("Zoom", s.zoom * 100f, 0f, 30f, "%.0f%%", on, 0f, 100f) { v -> set { it.copy(zoom = v / 100f) } }
+        ValueSlider("Tilt", s.tilt, 0f, 15f, "%.1f°", on, 0f, 45f) { v -> set { it.copy(tilt = v) } }
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Edges", color = Palette.Text, fontSize = 12.sp, modifier = Modifier.width(82.dp))
+            Box(Modifier.weight(1f).alpha(if (on) 1f else 0.45f)) {
+                KSegmented(listOf("Hide", "Show"), if (s.hideEdges) 0 else 1, Modifier.fillMaxWidth()) { pick ->
+                    if (on) set { it.copy(hideEdges = pick == 0) }
+                }
+            }
+        }
     }
 }
 

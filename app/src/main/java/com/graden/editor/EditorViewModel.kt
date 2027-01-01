@@ -4282,6 +4282,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val all = playTracks()
         // An adjustment layer's IN/OUT animates the lane too.
         if (all.adjustmentAnimationAt(all.indexOfFirst { it.id == t.id }, us, hiddenTracks) != null) return true
+        // So does a shake, on the clip or on an adjustment layer above.
+        if (all.shaken(all.indexOfFirst { it.id == t.id }, t.clipAt(us), us, hiddenTracks, null) != null) return true
         return t.clips.any { c ->
             val tr = c.transition ?: return@any false
             us >= c.startUs - tr.durationUs / 2 && us < c.startUs + tr.durationUs / 2 && t.clips.any { it.endUs == c.startUs }
@@ -4314,6 +4316,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val shown = arrayOfNulls<Clip>(2)
             shown[leaving] = t.clips.firstOrNull { it.endUs == c.startUs }
             shown[1 - leaving] = c
+            val lane = all.indexOfFirst { it.id == t.id }
+            for (i in 0..1) looks[i] = all.shaken(lane, shown[i], ph, hiddenTracks, looks[i])
             return LaneFx(looks, def.backdrop, shown)
         }
         val c = t.clipAt(ph) ?: return null
@@ -4329,7 +4333,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             if (def != null && left < fx.durationUs) look = (look ?: Look()).also { def.out(it, 1f - left.toFloat() / fx.durationUs) }
         }
         val own = look
-        val only = (if (own == null) adj else if (adj == null) own else own.stackedWith(adj)) ?: return null
+        val animated = if (own == null) adj else if (adj == null) own else own.stackedWith(adj)
+        val only = all.shaken(all.indexOfFirst { it.id == t.id }, c, ph, hiddenTracks, animated) ?: return null
         return LaneFx(arrayOfNulls<Look>(2).also { it[active] = only }, null)
     }
 
