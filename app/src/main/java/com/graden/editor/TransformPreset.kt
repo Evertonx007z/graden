@@ -207,7 +207,12 @@ data class TransformPreset(
 
         private const val SPAN = 1_000_000.0
 
-        fun of(name: String, c: Clip): TransformPreset {
+        /**
+         * A saved preset carries effects and blend only when they differ from the default, so a
+         * plain transform preset leaves the target clip's effects alone, like an imported one.
+         * Copy style passes [wholeStyle]: pasting a clean clip's style clears the target's.
+         */
+        fun of(name: String, c: Clip, wholeStyle: Boolean = false): TransformPreset {
             val len = (c.outUs - c.inUs).coerceAtLeast(1L).toDouble()
             val keys = c.keys.map {
                 it.copy(
@@ -233,8 +238,8 @@ data class TransformPreset(
                     "Effects".takeIf { c.efx != Efx() },
                     "Blend".takeIf { c.blend != Blend.NORMAL },
                 ).joinToString(" · "),
-                efx = c.efx,
-                blend = c.blend,
+                efx = c.efx.takeIf { wholeStyle || it != Efx() },
+                blend = c.blend.takeIf { wholeStyle || it != Blend.NORMAL },
             )
         }
 

@@ -2740,7 +2740,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun copyStyle() {
         if (!selectedHasStyle) return
         val c = motionClip() ?: return
-        val style = TransformPreset.of("Style", c)
+        val style = TransformPreset.of("Style", c, wholeStyle = true)
         copiedStyle = style
         val f = styleFile
         viewModelScope.launch(saver) { runCatching { f.writeText(style.toJson().toString()) } }
