@@ -401,10 +401,17 @@ class ExportEngine(
             // A hardware encoder that is set up and then refuses at once (it is shut down, or stops on its first
             // frames) is beyond what it can do at this size and rate, whatever it declared. Android's own words for it
             // ("Invalid to call at Released state") say nothing useful, so it is said plainly.
-            val codecFail = e is IllegalStateException || e is MediaCodec.CodecException
+            // Only the codec's own state failures count: a shader or render failure in the first
+            // frames is an IllegalStateException too, and must keep its own message.
+            val codecFail = e is MediaCodec.CodecException ||
+                (e is IllegalStateException && e.message?.let { m ->
+                    listOf("Released state", "Executing state", "Configured state", "Uninitialized state")
+                        .any { m.contains(it) }
+                } == true)
             val msg = if (inPicture && framesIn < 5 && codecFail && !enc.soft)
                 "This phone's ${enc.label} encoder stopped right away at ${s.width}×${s.height}, ${project.meta.fpsLabel} fps. " +
-                    "It can't encode this size at this frame rate: try a lower resolution, or a project at 30 fps or less."
+                    "It can't encode this size at this frame rate: try a lower resolution" +
+                    (if (project.meta.fps > 30f) ", or a project at 30 fps or less." else ".")
             else e.message ?: e.javaClass.simpleName
             ui {
                 ExportJob.error = msg

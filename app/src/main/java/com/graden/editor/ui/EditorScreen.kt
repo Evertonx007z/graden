@@ -1550,11 +1550,15 @@ private fun adjEffect(
     shader.setFloatUniform("uFlip", if (tf.flipH) -1f else 1f, if (tf.flipV) -1f else 1f)
     shader.setFloatUniform("uCrop", tf.cropL, tf.cropT, tf.cropR, tf.cropB)
     shader.setFloatUniform("uOpacity", opacity)
-    // With a blend mode the shader hands back the effected composition alone (premultiplied, its
-    // alpha the opacity where the layer covers), and the blend below mixes it with what is under
-    // the layer, as the export's blend pass does. Normal mixes inside the shader, as before.
+    // With a blend mode, or with Glow / RGB Split / Chromatic Zoom Blur on, the shader hands back
+    // the effected composition alone (premultiplied, its alpha the opacity where the layer
+    // covers): the effects then run on it alone, staying inside the layer's scaled/cropped area
+    // instead of leaking over the unadjusted composition around it, and the composite below lays
+    // it over what is under the layer — mixed by the blend mode, or plainly for Normal — as the
+    // export does. Plain Normal with no effects mixes inside the shader, as before.
     val blendMode = com.graden.editor.Blend.android(c.blend)
-    shader.setFloatUniform("uLayerOut", if (blendMode != null && backdrop != null) 1f else 0f)
+    val composite = blendMode ?: if (c.efx.active) android.graphics.BlendMode.SRC_OVER else null
+    shader.setFloatUniform("uLayerOut", if (composite != null && backdrop != null) 1f else 0f)
     shader.setReveal(look, vm.meta.aspect)
     shader.setIntUniform("uTapCount", (taps?.size ?: 0) / 6)
     for (i in 0 until 16) {
@@ -1581,11 +1585,11 @@ private fun adjEffect(
     if (efxPreview != null && c.efx.active) {
         effect = efxPreview.apply(effect, c.efx, opacity, w, h, look, vm.meta.aspect) ?: effect
     }
-    if (blendMode != null && backdrop != null) {
+    if (composite != null && backdrop != null) {
         // The backdrop is the composition under the layer over the black canvas, opaque, as in the
         // export; without that, empty areas would blend against transparency instead of black.
         val under = android.graphics.RenderEffect.createRuntimeShaderEffect(backdrop, "content")
-        effect = android.graphics.RenderEffect.createBlendModeEffect(under, effect, blendMode)
+        effect = android.graphics.RenderEffect.createBlendModeEffect(under, effect, composite)
     }
     return effect
 }

@@ -354,8 +354,8 @@ vec4 at(vec2 uv) {
     vec3 rgb = pow(max(y, 0.0), vec3(1.0 / 2.2));
     // The glow spills past the picture's edge: where there was no picture, the glow's own strength is the
     // alpha and the colour is premultiplied by it, as in the preview. On a full frame src.a is 1 throughout.
-    float a = max(src.a, clamp(max(g.r, max(g.g, g.b)), 0.0, 1.0));
-    return vec4(rgb * a, a);
+    float alpha = max(src.a, clamp(max(g.r, max(g.g, g.b)), 0.0, 1.0));
+    return vec4(rgb * alpha, alpha);
 }
 void main() {
     vec2 uv = (vec2(vUv.x, 1.0 - vUv.y) - uRect.xy) / uRect.zw;

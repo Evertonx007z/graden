@@ -1056,9 +1056,11 @@ void main() { gl_FragColor = texture2D(uSrc, vUv) * uAlphaScale; }
     // ---- adjustment layers --------------------------------------------------------------------------------------
     // An adjustment clip transforms everything composited below it: the frame so far is copied, then
     // drawn back through the clip's transform, Mirror folds, crop, opacity and Motion Blur. With a
-    // blend mode the effected composition is drawn alone instead (premultiplied, its alpha the
-    // opacity where the layer covers), the effects run on it, and the blend pass mixes it with the
-    // composition as it was, as a picture clip's layer is mixed.
+    // blend mode, or with Glow / RGB Split / Chromatic Zoom Blur on, the effected composition is
+    // drawn alone instead (premultiplied, its alpha the opacity where the layer covers), the
+    // effects run on it alone — so they stay inside the layer's scaled/cropped area instead of
+    // leaking over the unadjusted composition around it — and it is then laid over the composition
+    // as it was, plainly or mixed by the blend pass, as a picture clip's layer is.
     private var adjTex = 0
     private var adjFbo = 0
     private var adjProg = 0
@@ -1090,23 +1092,24 @@ void main() { gl_FragColor = texture2D(uSrc, vUv) * uAlphaScale; }
         val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
         if (opacity <= 0.001f || abs(tf.scale) < 1e-4f) return
         val blended = c.blend != com.graden.editor.Blend.NORMAL
+        val layered = blended || c.efx.active
         adjBuffers()
-        if (blended) blendBuffers()
+        if (layered) blendBuffers()
         val main = drawFbo
         // Copy the composition so far (the blit resolves the multisampled buffer, as for blend).
-        // Blended, the copy is the blend's backdrop and the adjustment shader reads it from there,
+        // Layered, the copy is the backdrop and the adjustment shader reads it from there,
         // writing the effected composition alone into the layer buffer.
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
-        blit(main, if (blended) backFbo else adjFbo)
-        if (!blended) GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, if (blended) layerFbo else main)
+        blit(main, if (layered) backFbo else adjFbo)
+        if (!layered) GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, if (layered) layerFbo else main)
         GLES20.glViewport(0, 0, outW, outH)
         val wasBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glUseProgram(adjProg)
         fun u(n: String) = GLES20.glGetUniformLocation(adjProg, n)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (blended) backTex else adjTex)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (layered) backTex else adjTex)
         GLES20.glUniform1i(u("uSrc"), 0)
         GLES20.glUniform4f(u("uRect"), canvas[0].toFloat() / outW, canvas[1].toFloat() / outH,
             canvas[2].toFloat() / outW, canvas[3].toFloat() / outH)
@@ -1117,7 +1120,7 @@ void main() { gl_FragColor = texture2D(uSrc, vUv) * uAlphaScale; }
         GLES20.glUniform2f(u("uFlip"), if (tf.flipH) -1f else 1f, if (tf.flipV) -1f else 1f)
         GLES20.glUniform4f(u("uCrop"), tf.cropL, tf.cropT, tf.cropR, tf.cropB)
         GLES20.glUniform1f(u("uOpacity"), opacity)
-        GLES20.glUniform1f(u("uLayerOut"), if (blended) 1f else 0f)
+        GLES20.glUniform1f(u("uLayerOut"), if (layered) 1f else 0f)
         val taps = c.shutterTaps(local, (1_000_000f / project.meta.fps.coerceAtLeast(1f)).toLong())
         GLES20.glUniform1i(u("uTapCount"), (taps?.size ?: 0) / 6)
         val packedTaps = FloatArray(64)
@@ -1141,14 +1144,13 @@ void main() { gl_FragColor = texture2D(uSrc, vUv) * uAlphaScale; }
         GLES20.glUniform1i(u("uMirrorOut"), mirrors.count { !it.imageSpace })
         setRevealUniforms(adjProg, look, canvas)
         drawQuad(adjProg)
-        if (!blended) {
-            if (c.efx.active) drawEfx(c.efx, opacity, main, look)
+        if (!layered) {
             if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
             return
         }
-        // The effects run on the effected layer, then the blend pass mixes it with the backdrop.
-        // The scissor stays off throughout: outside the canvas the layer is transparent, so the
-        // backdrop is written back as it was.
+        // The effects run on the effected layer, then it is laid over the backdrop: mixed by the
+        // blend pass, or plainly by its alpha. The scissor stays off throughout: outside the
+        // canvas the layer is transparent, so the backdrop is written back as it was.
         var layer = layerTex
         if (c.efx.active) {
             efxPass.draw(c.efx, opacity, layerTex, adjFbo, canvas, outW, outH, look)
@@ -1156,6 +1158,19 @@ void main() { gl_FragColor = texture2D(uSrc, vUv) * uAlphaScale; }
         }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, main)
         GLES20.glViewport(0, 0, outW, outH)
+        if (!blended) {
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glUseProgram(compositeProg)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, layer)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProg, "uSrc"), 0)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProg, "uAlphaScale"), 1f)
+            drawQuad(compositeProg)
+            GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+            if (!wasBlend) GLES20.glDisable(GLES20.GL_BLEND)
+            return
+        }
         GLES20.glUseProgram(blendProg)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, backTex)
@@ -1169,14 +1184,6 @@ void main() { gl_FragColor = texture2D(uSrc, vUv) * uAlphaScale; }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
         if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
-    }
-
-    /** Glow, RGB split and Chromatic Zoom Blur: a second pass over a copy of what the adjustment clip has just drawn. */
-    private fun drawEfx(e: Efx, opacity: Float, main: Int, look: Look?) {
-        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
-        blit(main, adjFbo)
-        efxPass.draw(e, opacity, adjTex, main, canvas, outW, outH, look)
-        GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
     }
 
     /** [forceAlpha]: draw at full alpha (the layered path scales the finished layer by the clip's opacity). */
