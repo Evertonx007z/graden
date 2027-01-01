@@ -731,7 +731,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     // An adjustment layer: a magenta bar with its length in frames.
                     if (clip.isAdjustment) {
                         if (clip.id == moving && !vm.isGlued(track.id)) continue
-                        drawAdjustmentBlock(g, vm.framesOf(clip), xOf(clip.startUs) + push, xOf(clip.endUs) - 2.5f * g.dp + push, top + 3 * g.dp, h - 6 * g.dp, clip.id == moving)
+                        drawAdjustmentBlock(g, vm.framesOf(clip), clip.blend, xOf(clip.startUs) + push, xOf(clip.endUs) - 2.5f * g.dp + push, top + 3 * g.dp, h - 6 * g.dp, clip.id == moving)
                         continue
                     }
                     // A text: its words on a coloured bar (caption, lyrics and music, or a text added by hand).
@@ -1031,7 +1031,7 @@ fun TimelineView(vm: EditorViewModel, modifier: Modifier = Modifier, lean: Boole
                     else centerX - w / 2
                     val bx1 = bx0 + w - 2.5f * g.dp
                     val cap = pc.caption
-                    if (pc.isAdjustment) drawAdjustmentBlock(g, vm.framesOf(pc), bx0, bx1, by, bh, false)
+                    if (pc.isAdjustment) drawAdjustmentBlock(g, vm.framesOf(pc), pc.blend, bx0, bx1, by, bh, false)
                     else if (cap != null) drawCaptionBlock(g, cap, bx0, bx1, by, bh, false)
                     else {
                         val pa = assets[pc.assetId]
@@ -1576,8 +1576,8 @@ private fun DrawScope.drawCaptionBlock(g: Geo, cap: com.graden.editor.Caption, x
     }
 }
 
-/** An adjustment clip: a magenta bar labelled with its length in project frames. */
-private fun DrawScope.drawAdjustmentBlock(g: Geo, frames: Long, x0: Float, x1: Float, top: Float, h: Float, lifted: Boolean) {
+/** An adjustment clip: a magenta bar labelled with its length in project frames, and its blend mode when it has one. */
+private fun DrawScope.drawAdjustmentBlock(g: Geo, frames: Long, blend: Int, x0: Float, x1: Float, top: Float, h: Float, lifted: Boolean) {
     if (x1 - x0 < 1f) return
     val base = Color(0xFF8E2A6B)
     drawRoundRect(if (lifted) base.copy(alpha = 0.7f) else base, Offset(x0, top), Size(x1 - x0, h), CornerRadius(5 * g.dp))
@@ -1589,7 +1589,7 @@ private fun DrawScope.drawAdjustmentBlock(g: Geo, frames: Long, x0: Float, x1: F
         captionText.textSize = ts
         nc.save()
         nc.clipRect(x0 + 5 * g.dp, top, x1 - 4 * g.dp, top + h)
-        nc.drawText("Adjustment · ${frames}f", x0 + 6 * g.dp, top + h / 2 + ts * 0.35f, captionText)
+        nc.drawText("Adjustment · ${frames}f" + if (blend != com.graden.editor.Blend.NORMAL) " · " + com.graden.editor.Blend.name(blend) else "", x0 + 6 * g.dp, top + h / 2 + ts * 0.35f, captionText)
         nc.restore()
     }
 }
