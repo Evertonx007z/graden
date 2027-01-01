@@ -40,6 +40,10 @@ data class TransformPreset(
     val imported: Boolean = false,
     /** Animação em JSON ([JsonAnim]): as keyframes são geradas na hora de aplicar, para a duração do clipe. */
     val anim: String? = null,
+    /** The Effects page settings (Deep Glow, RGB Split, Chromatic Zoom Blur, Shake); null in older or imported presets, which leave them alone. */
+    val efx: Efx? = null,
+    /** The Opacity blend mode; null likewise. */
+    val blend: Int? = null,
 ) {
     fun applyTo(c: Clip): Clip {
         anim?.let { return JsonAnim.apply(it, c) }
@@ -136,6 +140,8 @@ data class TransformPreset(
             opacity = outOpacity,
             motionBlur = if (hasBlur) blur else c.motionBlur,
             mirrors = if (hasMirror) mirrors else c.mirrors,
+            efx = efx ?: c.efx,
+            blend = blend ?: c.blend,
         )
     }
 
@@ -190,6 +196,8 @@ data class TransformPreset(
             if (ignored.isNotEmpty()) put("ign", JSONArray(ignored))
             if (imported) put("imp", true)
             anim?.let { put("anim", it) }
+            efx?.let { put("efx", it.toJson()) }
+            blend?.let { put("bl", it) }
         }
 
     companion object {
@@ -219,7 +227,14 @@ data class TransformPreset(
                 hasBlur = true,
                 mirrors = c.mirrors,
                 hasMirror = true,
-                summary = if (c.mirrors.isEmpty()) "Transform · Crop · Opacity" else "Transform · Crop · Opacity · Mirror",
+                summary = listOfNotNull(
+                    "Transform", "Crop", "Opacity",
+                    "Mirror".takeIf { c.mirrors.isNotEmpty() },
+                    "Effects".takeIf { c.efx != Efx() },
+                    "Blend".takeIf { c.blend != Blend.NORMAL },
+                ).joinToString(" · "),
+                efx = c.efx,
+                blend = c.blend,
             )
         }
 
@@ -256,6 +271,8 @@ data class TransformPreset(
                 ignored = if (ign == null) emptyList() else (0 until ign.length()).map { ign.optString(it) }.filter { it.isNotEmpty() },
                 imported = o.optBoolean("imp", false),
                 anim = o.optString("anim", "").ifEmpty { null },
+                efx = o.optJSONObject("efx")?.let { Efx.fromJson(it) },
+                blend = if (o.has("bl")) o.optInt("bl", Blend.NORMAL) else null,
             )
         }
     }

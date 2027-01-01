@@ -212,8 +212,10 @@ internal fun BoxScope.MultiSelUi(vm: EditorViewModel, marquee: State<Offset>) {
     val idle = marquee.value == Offset.Unspecified && vm.dock == null && vm.movingClipId == null && vm.drop == null && !vm.groupMoving
     val n = vm.multiSel.size
     val pasteChip = vm.hasClipboard && n == 0 && vm.selection == EditorViewModel.Selection.NONE && idle
+    val styleChip = vm.hasStyleClipboard && n == 0 && idle &&
+        vm.selection != EditorViewModel.Selection.NONE && vm.selection != EditorViewModel.Selection.AUDIO
     AnimatedVisibility(
-        (n > 1 && idle) || pasteChip,
+        (n > 1 && idle) || pasteChip || styleChip,
         Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
         enter = scaleIn(spring(0.7f, 620f), 0.85f) + fadeIn(tween(110)),
         exit = scaleOut(tween(120), 0.9f) + fadeOut(tween(110)),
@@ -240,6 +242,10 @@ internal fun BoxScope.MultiSelUi(vm: EditorViewModel, marquee: State<Offset>) {
                 if (anyLinked) Action(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
                 Seam()
                 Action(Lucide.Trash, "Delete", ink = Color(0xFFFF7B74)) { vm.deleteMulti() }
+            } else if (styleChip) {
+                Action(Lucide.Sparkles, "Paste style") { vm.pasteStyle() }
+                Seam()
+                Action(Lucide.X, "Clear") { vm.clearStyleClipboard() }
             } else {
                 Action(Lucide.ClipboardPaste, "Paste") { vm.pasteClip() }
                 Seam()

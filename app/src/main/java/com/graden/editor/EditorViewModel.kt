@@ -705,6 +705,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val black = withContext(Dispatchers.IO) { runCatching { blackUri() }.getOrNull() }
             val loaded = withContext(Dispatchers.IO) { st.load() } ?: return@launch
             if (copied == null) copied = withContext(Dispatchers.IO) { runCatching { ProjectStore(clipboardDir).load() }.getOrNull() }
+            if (copiedStyle == null) copiedStyle = withContext(Dispatchers.IO) {
+                runCatching { TransformPreset.fromJson(org.json.JSONObject(styleFile.readText())) }.getOrNull()
+            }
             store = st
             meta = loaded.meta
             // Nothing carries over from the previous project.
@@ -2709,6 +2712,42 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(saver) { runCatching { dir.deleteRecursively() } }
     }
 
+    /**
+     * The copied style: a preset of the clip it came from (transform, keyframes, crop, opacity,
+     * Motion Blur, Mirror, Effects and Blend), keyframe times as a share of the clip, so pasting it
+     * stretches them to the new clip. Also written to disk, like the clip clipboard.
+     */
+    private var copiedStyle by mutableStateOf<TransformPreset?>(null)
+
+    private val styleFile get() = File(getApplication<Application>().filesDir, "style-clipboard.json")
+
+    val hasStyleClipboard: Boolean get() = copiedStyle != null
+
+    fun clearStyleClipboard() {
+        copiedStyle = null
+        val f = styleFile
+        viewModelScope.launch(saver) { runCatching { f.delete() } }
+    }
+
+    /** Copies the selected picture, adjustment or text clip's style. */
+    fun copyStyle() {
+        val c = motionClip() ?: return
+        val style = TransformPreset.of("Style", c)
+        copiedStyle = style
+        val f = styleFile
+        viewModelScope.launch(saver) { runCatching { f.writeText(style.toJson().toString()) } }
+        say("Style copied")
+    }
+
+    /** Puts the copied style on the selected clip, as one undo step. */
+    fun pasteStyle() {
+        val style = copiedStyle ?: return
+        val c = motionClip() ?: return
+        if (locate(c.id)?.trackId in lockedTracks) { say("This layer is locked"); return }
+        commit(withClip(c.id) { listOf(style.applyTo(it)) })
+        say("Style pasted")
+    }
+
     /** Copia a seleção múltipla (marquee) ou, se não há, o clipe selecionado. */
     fun copySelected() {
         val ids = when {
@@ -4588,7 +4627,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    /** Drags the picked-up keyframe by [deltaUs] of timeline time, between its neighbours. */
+    /** Drags the picked-up keyframe by [deltaUs] of timeline time, over its neighbours if it goes that far. */
     fun keyMoveDrag(deltaUs: Long) {
         val (clipId, origSrc, origLocal) = keyMoveOrig ?: return
         val c = locate(clipId)?.clip ?: return
@@ -4596,12 +4635,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val i = sorted.indexOfFirst { it.srcUs == origSrc }
         val kf = sorted.getOrNull(i) ?: return
         val frame = (1_000_000f / fps.coerceAtLeast(1f)).toLong().coerceAtLeast(1L)
-        val lo = maxOf(c.inUs, (sorted.getOrNull(i - 1)?.srcUs ?: Long.MIN_VALUE) + frame)
-        val hi = minOf(c.outUs - 1, (sorted.getOrNull(i + 1)?.srcUs ?: Long.MAX_VALUE) - frame)
-        if (hi < lo) return
         val wantLocal = origLocal + deltaUs
         val wantSrc = c.srcAt(wantLocal.coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L)))
-        val newSrc = wantSrc.coerceIn(lo, hi)
+        var newSrc = wantSrc.coerceIn(c.inUs, c.outUs - 1)
+        // Crossing a neighbour is fine; landing exactly on one is not (keyframes are told apart by
+        // their time), so step one frame past it in the direction of the drag.
+        if (sorted.any { it.srcUs == newSrc && it.srcUs != kf.srcUs }) {
+            newSrc = (newSrc + if (wantSrc >= kf.srcUs) frame else -frame).coerceIn(c.inUs, c.outUs - 1)
+            if (sorted.any { it.srcUs == newSrc && it.srcUs != kf.srcUs }) return
+        }
         if (newSrc == kf.srcUs) return
         liveTracks(withClip(clipId) { cl ->
             listOf(cl.copy(keys = cl.keys.map { if (it.srcUs == kf.srcUs) it.copy(srcUs = newSrc) else it }.sortedBy { it.srcUs }))

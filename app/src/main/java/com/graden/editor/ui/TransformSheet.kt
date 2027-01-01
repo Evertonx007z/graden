@@ -295,7 +295,7 @@ private fun ControlsList(
         if (!c.isCaption) add(SectionHead(
             Section.SHAKE, Lucide.Gyro, "Shake",
             if (e.shake.on) listOf("Normal", "Twitchy", "Jumpy")[e.shake.mode] else "Off",
-            changed = e.shake.active,
+            changed = e.shake.active || (e.shake.on && e.shake.amp > 0f && e.shake.rgb > 0f),
             onReset = { vm.setEfx { it.copy(shake = Shake()) } },
             canReset = e.shake != Shake(),
             switched = e.shake.on,

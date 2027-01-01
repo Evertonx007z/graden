@@ -2755,6 +2755,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         Tool(Lucide.Trash, "Delete", color = Palette.Danger) { vm.deleteSelected() }
         Tool(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
         Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
+        Tool(Lucide.Sparkles, "Copy style", width = 64.dp) { vm.copyStyle() }
         Tool(Lucide.Scissors, "Cut clip", width = 60.dp) { vm.cutSelected() }
         if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
         if (vm.selectedLinked) Tool(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
@@ -2774,6 +2775,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         Tool(Lucide.Trash, "Delete", color = Palette.Danger) { vm.deleteSelected() }
         Tool(Lucide.Copy, "Duplicate") { vm.duplicateSelected() }
         Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
+        Tool(Lucide.Sparkles, "Copy style", width = 64.dp) { vm.copyStyle() }
         Tool(Lucide.Scissors, "Cut clip", width = 60.dp) { vm.cutSelected() }
         if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
         return
@@ -2785,6 +2787,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
     CutTools(vm, canSplit)
     Tool(Lucide.Trash, "Delete", color = Palette.Danger) { vm.deleteSelected() }
     Tool(Lucide.Copy, "Copy clip", width = 60.dp) { vm.copySelected() }
+    if (picture) Tool(Lucide.Sparkles, "Copy style", width = 64.dp) { vm.copyStyle() }
     Tool(Lucide.Scissors, "Cut clip", width = 60.dp) { vm.cutSelected() }
     if (vm.hasClipboard) Tool(Lucide.ClipboardPaste, "Paste clip", width = 60.dp) { vm.pasteClip() }
     if (vm.selectedLinked) Tool(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
