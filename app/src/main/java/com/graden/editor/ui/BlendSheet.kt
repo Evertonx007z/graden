@@ -73,10 +73,12 @@ import kotlin.math.roundToInt
 private val Warm = Brush.verticalGradient(listOf(Color(0xFF3A2918), Color(0xFF261A10)))
 
 /**
- * Blend: how the selected picture mixes with the lanes under it. The mode in use and what it is for at the top, its
- * opacity (a keyframe's, when the clip has keyframes), then every mode in its family, each tile showing this clip's
- * own frame mixed that way over what is really under it. A tap shows it on the preview at once; ✕ takes it all back,
- * ✓ (or pulling the panel away) keeps it as one undo step. It sits in the editor's dock, the timeline in view beside it.
+ * Blend: how the selected picture — or an adjustment layer's effected composition — mixes with the lanes under it.
+ * The mode in use and what it is for at the top, its opacity (a keyframe's, when the clip has keyframes), then every
+ * mode in its family, each tile showing this clip's own frame mixed that way over what is really under it (an
+ * adjustment layer's tile mixes the frame under it with itself, the preview showing the real result). A tap shows it
+ * on the preview at once; ✕ takes it all back, ✓ (or pulling the panel away) keeps it as one undo step. It sits in
+ * the editor's dock, the timeline in view beside it.
  */
 @Composable
 internal fun ColumnScope.BlendDock(vm: EditorViewModel) {
@@ -120,8 +122,10 @@ private fun Opacity(vm: EditorViewModel, c: Clip) {
 private fun Modes(vm: EditorViewModel, c: Clip, modifier: Modifier) {
     vm.thumbs.version // new frames arriving redraw the tiles
     val below = vm.blendBelow()
-    val top = vm.assets[c.assetId]?.let { a -> vm.thumbs.get(a, vm.srcShown(c), vm.proxies[a.id]) }
     val under = below?.let { b -> vm.assets[b.assetId]?.let { a -> vm.thumbs.get(a, vm.srcShown(b), vm.proxies[a.id]) } }
+    // An adjustment layer has no frame of its own: its tile mixes the frame under it with itself.
+    val top = if (c.isAdjustment) under
+        else vm.assets[c.assetId]?.let { a -> vm.thumbs.get(a, vm.srcShown(c), vm.proxies[a.id]) }
     val opacity = vm.shownOpacity(c)
     BoxWithConstraints(modifier.fillMaxWidth()) {
         // Tiles about 84 dp wide: 4 across a phone, more on a tablet or the side panel; never cramped.
@@ -133,7 +137,7 @@ private fun Modes(vm: EditorViewModel, c: Clip, modifier: Modifier) {
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            if (below == null) item(span = { GridItemSpan(maxLineSpan) }) { NothingUnder() }
+            if (below == null) item(span = { GridItemSpan(maxLineSpan) }) { NothingUnder(c.isAdjustment) }
             for ((family, modes) in Blend.FAMILIES) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(family.uppercase(), color = Palette.TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
@@ -146,7 +150,7 @@ private fun Modes(vm: EditorViewModel, c: Clip, modifier: Modifier) {
 }
 
 @Composable
-private fun NothingUnder() {
+private fun NothingUnder(adjustment: Boolean) {
     Row(
         Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(10.dp)).background(Palette.Accent.copy(alpha = 0.10f))
             .border(1.dp, Palette.Accent.copy(alpha = 0.3f), RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 9.dp),
@@ -154,7 +158,8 @@ private fun NothingUnder() {
     ) {
         Icon(Lucide.Blend, null, tint = Palette.Accent, modifier = Modifier.size(16.dp))
         Text(
-            "Nothing is under this clip here, only the black canvas. Put it on a lane above another clip to mix the two.",
+            if (adjustment) "Nothing is under this layer here, only the black canvas."
+            else "Nothing is under this clip here, only the black canvas. Put it on a lane above another clip to mix the two.",
             color = Palette.Text, fontSize = 11.5.sp, lineHeight = 15.sp, modifier = Modifier.padding(start = 10.dp),
         )
     }

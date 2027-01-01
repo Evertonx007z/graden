@@ -1,7 +1,8 @@
 package com.graden.editor
 
 /**
- * How a picture mixes with what is under it (the lanes below, as composited so far). The list and its families are
+ * How a picture mixes with what is under it (the lanes below, as composited so far); on an adjustment
+ * layer, how its effected composition mixes with the composition under the layer. The list and its families are
  * AbsentMotion's Opacity panel (without its Mask modes), and the maths are the standard ones (W3C Compositing and
  * Blending for the modes Android has; AbsentMotion's own formulas for the rest). The export runs every formula in
  * [GLSL]; the preview has Android draw each lane with its mode, and the nine modes Android has no mode for are

@@ -133,7 +133,8 @@ data class Clip(
      * one speed, [speed], for the whole clip. With a ramp, [speed] is kept as its average.
      */
     val ramp: List<Float> = emptyList(),
-    /** How the picture mixes with the lanes under it ([Blend]); Normal covers them. */
+    /** How the picture mixes with the lanes under it ([Blend]); on an adjustment clip, how its effected
+     *  composition mixes with the composition under it. Normal covers them. */
     val blend: Int = Blend.NORMAL,
     /** Beats marked in its sound, by source time in order, so they stay on the music through any trim, move or speed. */
     val beats: List<Long> = emptyList(),

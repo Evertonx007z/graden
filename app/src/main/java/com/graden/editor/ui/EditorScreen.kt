@@ -1533,8 +1533,8 @@ private fun PreviewStack(vm: EditorViewModel, endExclusive: Int, topLane: Int, a
 /** One adjustment clip as a render effect over the composition below it. */
 @androidx.annotation.RequiresApi(33)
 private fun adjEffect(
-    shader: android.graphics.RuntimeShader, efxPreview: EfxPreview?, vm: EditorViewModel,
-    c: com.graden.editor.Clip, look: com.graden.editor.Look?, w: Float, h: Float,
+    shader: android.graphics.RuntimeShader, backdrop: android.graphics.RuntimeShader?, efxPreview: EfxPreview?,
+    vm: EditorViewModel, c: com.graden.editor.Clip, look: com.graden.editor.Look?, w: Float, h: Float,
 ): android.graphics.RenderEffect {
     val local = (vm.playheadUs - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
     // The transition's look does not move the picture (see adjustmentLookAt): its alpha scales the
@@ -1550,6 +1550,11 @@ private fun adjEffect(
     shader.setFloatUniform("uFlip", if (tf.flipH) -1f else 1f, if (tf.flipV) -1f else 1f)
     shader.setFloatUniform("uCrop", tf.cropL, tf.cropT, tf.cropR, tf.cropB)
     shader.setFloatUniform("uOpacity", opacity)
+    // With a blend mode the shader hands back the effected composition alone (premultiplied, its
+    // alpha the opacity where the layer covers), and the blend below mixes it with what is under
+    // the layer, as the export's blend pass does. Normal mixes inside the shader, as before.
+    val blendMode = com.graden.editor.Blend.android(c.blend)
+    shader.setFloatUniform("uLayerOut", if (blendMode != null && backdrop != null) 1f else 0f)
     shader.setReveal(look, vm.meta.aspect)
     shader.setIntUniform("uTapCount", (taps?.size ?: 0) / 6)
     for (i in 0 until 16) {
@@ -1576,8 +1581,22 @@ private fun adjEffect(
     if (efxPreview != null && c.efx.active) {
         effect = efxPreview.apply(effect, c.efx, opacity, w, h, look, vm.meta.aspect) ?: effect
     }
+    if (blendMode != null && backdrop != null) {
+        // The backdrop is the composition under the layer over the black canvas, opaque, as in the
+        // export; without that, empty areas would blend against transparency instead of black.
+        val under = android.graphics.RenderEffect.createRuntimeShaderEffect(backdrop, "content")
+        effect = android.graphics.RenderEffect.createBlendModeEffect(under, effect, blendMode)
+    }
     return effect
 }
+
+/** The composition as an opaque backdrop: its premultiplied colour over the black canvas. */
+private const val BACKDROP_AGSL = """
+uniform shader content;
+half4 main(float2 coord) {
+    return half4(content.eval(coord).rgb, 1.0);
+}
+"""
 
 @Composable
 private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, content: @Composable () -> Unit) {
@@ -1603,6 +1622,12 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
     val efxPreview2 = remember(adjClip?.id, shaderWanted) {
         if (shaderWanted && Build.VERSION.SDK_INT >= 33) runCatching { EfxPreview() }.getOrNull() else null
     }
+    val backdrop = remember(adjClip?.id, shaderWanted) {
+        if (shaderWanted) runCatching { android.graphics.RuntimeShader(BACKDROP_AGSL) }.getOrNull() else null
+    }
+    val backdrop2 = remember(adjClip?.id, shaderWanted) {
+        if (shaderWanted) runCatching { android.graphics.RuntimeShader(BACKDROP_AGSL) }.getOrNull() else null
+    }
     Box(
         Modifier.fillMaxSize().graphicsLayer {
             alpha = 1f
@@ -1625,9 +1650,9 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
             val tf = c.tfAt(local).withLook(look)
             val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
             if (shader != null && c.id == adjClip?.id) {
-                var effect = adjEffect(shader, efxPreview, vm, c, look, size.width.toFloat(), size.height.toFloat())
+                var effect = adjEffect(shader, backdrop, efxPreview, vm, c, look, size.width.toFloat(), size.height.toFloat())
                 if (adjTrans != null && shader2 != null) {
-                    val first = adjEffect(shader2, efxPreview2, vm, adjTrans.first, adjTrans.third.first, size.width.toFloat(), size.height.toFloat())
+                    val first = adjEffect(shader2, backdrop2, efxPreview2, vm, adjTrans.first, adjTrans.third.first, size.width.toFloat(), size.height.toFloat())
                     effect = android.graphics.RenderEffect.createChainEffect(effect, first)
                 }
                 renderEffect = effect.asComposeRenderEffect()
@@ -1665,6 +1690,7 @@ uniform float2 uSkew;
 uniform float2 uFlip;
 uniform float4 uCrop;
 uniform float uOpacity;
+uniform float uLayerOut;
 uniform int uTapCount;
 uniform float4 uTap0;
 uniform float4 uTap1;
@@ -1781,7 +1807,11 @@ half4 main(float2 coord) {
         accCover += cov;
     }
     half4 effected = accCover > 0.00001 ? acc / accCover : half4(0.0);
-    return mix(orig, effected, uOpacity * accCover / n * revealCover(coord, uSize));
+    float amt = uOpacity * accCover / n * revealCover(coord, uSize);
+    // Layer out (a blend mode is on): the effected composition alone, premultiplied, for the blend
+    // effect after this shader to mix with the composition as it was.
+    if (uLayerOut > 0.5) return half4(half3(effected.rgb * amt), half(amt));
+    return mix(orig, effected, amt);
 }
 """
 
@@ -1872,7 +1902,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize().zIndex(fx?.z?.get(k) ?: 0f).graphicsLayer {
                         // A blended picture mixes with the lanes under it as it is drawn: no buffer of its own in between.
-                        if ((shownClip?.blend ?: 0) != com.graden.editor.Blend.NORMAL) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                        if (shownClip?.let { !it.isAdjustment && !it.isCaption && it.blend != com.graden.editor.Blend.NORMAL } == true) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                         // The transition's progress is read here, in the layer, so it moves every frame without
                         // recomposing the preview.
                         val look = if (looking) vm.laneFx(t)?.looks?.get(k) else null
@@ -1912,7 +1942,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                             // At rest the original's frame covers this one; a blended or see-through picture under it would be
                             // mixed in twice, so it steps aside while that frame is up.
                             val restCovers = vm.restReady[t.id] != null && here?.id != null && here?.id == shownClip?.id &&
-                                ((shownClip?.blend ?: 0) != com.graden.editor.Blend.NORMAL || opacity < 0.999f || shownClip?.efx?.active == true)
+                                ((shownClip?.let { !it.isAdjustment && !it.isCaption && it.blend != com.graden.editor.Blend.NORMAL } == true) || opacity < 0.999f || shownClip?.efx?.active == true)
                             alpha = if (visible && !restCovers) opacity.coerceAtLeast(0.004f) else 0.004f
                             // A hidden player's picture is shrunk to a few pixels as well: it keeps taking frames (so
                             // it is ready the instant a cut shows it), but the GPU no longer composites a full-size
@@ -1940,7 +1970,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                         it.skew = skewNow
                         // A photo is drawn from its own file, whatever the player is up to.
                         it.setPhoto(asset?.takeIf { a -> a.isImage }?.uri)
-                        it.setBlend(shownClip?.blend ?: com.graden.editor.Blend.NORMAL)
+                        it.setBlend(shownClip?.takeIf { c -> !c.isAdjustment && !c.isCaption }?.blend ?: com.graden.editor.Blend.NORMAL)
                         // Playback runs from the proxy: as much detail as it has.
                         it.setDetail(zoomOf(shownClip, centreK), vm.proxyWidthOf(shownClip), shownFracOf(pictureAspect, (vm.meta.width.toFloat() / vm.meta.height.coerceAtLeast(1)), vm.meta.scaling == "Fill"))
                         // Playing: the exact frame on screen, from the player's record of what it released with that stamp.
@@ -1965,7 +1995,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
             }
             AndroidView(
                 modifier = Modifier.fillMaxSize().zIndex(2f).graphicsLayer {
-                    if ((here?.blend ?: 0) != com.graden.editor.Blend.NORMAL) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                    if (here?.let { !it.isAdjustment && !it.isCaption && it.blend != com.graden.editor.Blend.NORMAL } == true) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                     val restTf = here?.let { c -> if (c.keys.isEmpty()) c.tf else c.tfAt(vm.playheadUs - c.startUs) } ?: restTf
                     val s = centre * restTf.scale
                     scaleX = s * (if (restTf.flipH) -1f else 1f)
@@ -1996,7 +2026,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                     it.setLook(vm.gradeFor(here), restAspect, vm.meta.scaling == "Fill", vm.cmFor(here, native = true), vm.layersFor(here))
                     it.motionBlur = restMbNow
                     it.skew = restSkewNow
-                    it.setBlend(here?.blend ?: com.graden.editor.Blend.NORMAL)
+                    it.setBlend(here?.takeIf { c -> !c.isAdjustment && !c.isCaption }?.blend ?: com.graden.editor.Blend.NORMAL)
                     // At rest the original's own frame: its full resolution is there to show.
                     it.setDetail(zoomOf(here, centre), restAsset?.width ?: 0, shownFracOf(restAspect, (vm.meta.width.toFloat() / vm.meta.height.coerceAtLeast(1)), vm.meta.scaling == "Fill"))
                     it.setStab(vm.stabFor(here)) { _ -> vm.stabStillUs(here) }
@@ -2674,6 +2704,7 @@ private fun ToolItems(vm: EditorViewModel, soon: (String) -> Unit) {
         // Its length in frames is set in Effects; its edges trim on the timeline.
         Tool(Lucide.Sparkles, "Effects", width = 64.dp, tinted = true) { vm.openTransform() }
         Tool(Lucide.AnimIn, "Animation", width = 64.dp) { vm.selectedClipId?.let { vm.openFx(it, EditorViewModel.FxSlot.IN) } }
+        Tool(Lucide.Blend, "Blend", tinted = true) { vm.openBlend() }
         val canSplit by remember { derivedStateOf { vm.canSplit } }
         Tool(Lucide.Split, "Split", enabled = canSplit) { vm.split() }
         CutTools(vm, canSplit)

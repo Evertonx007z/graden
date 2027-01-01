@@ -5151,7 +5151,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     fun openBlend() {
-        val c = motionClip() ?: return
+        // A picture or an adjustment layer; text has no blend.
+        val c = motionClip()?.takeIf { !it.isCaption } ?: return
         canvasEditEnd()
         pause()
         if (playheadUs < c.startUs || playheadUs >= c.endUs) seek(c.startUs + c.durationUs / 2)
@@ -5186,8 +5187,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val i = tracks.indexOfFirst { it.id == l.trackId }
         for (j in i - 1 downTo 0) {
             val t = tracks[j]
-            if (!t.pictures || t.id in hiddenTracks) continue
-            t.clipAt(at)?.takeIf { !it.isCaption }?.let { return it }
+            if (!t.video || t.id in hiddenTracks) continue
+            t.clipAt(at)?.takeIf { !it.isCaption && !it.isAdjustment }?.let { return it }
         }
         return null
     }
