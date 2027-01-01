@@ -26,19 +26,22 @@ data class Shake(
 ) {
     val active: Boolean get() = on && amp > 0f && (x > 0f || y > 0f || zoom > 0f || tilt > 0f)
 
-    /** The shake at [us] on the timeline, as a look (so a cut inside a shaken clip does not restart it). */
-    fun look(us: Long): Look {
+    /**
+     * The shake at [us] on the timeline, as a look (so a cut inside a shaken clip does not restart it).
+     * [amount] fades the whole movement in or out, for an adjustment layer's opacity and transitions.
+     */
+    fun look(us: Long, amount: Float = 1f): Look {
         val t = us / 1_000_000.0 * speed
         val l = Look()
-        l.tx = wave(t, 1) * x * amp
-        l.ty = wave(t, 2) * y * amp
-        l.rot = wave(t, 4) * tilt * amp
+        l.tx = wave(t, 1) * x * amp * amount
+        l.ty = wave(t, 2) * y * amp * amount
+        l.rot = wave(t, 4) * tilt * amp * amount
         var s = 1f + (wave(t, 3) * 0.5f + 0.5f) * zoom * amp
         if (hideEdges) {
             val a = (abs(tilt * amp) * PI / 180.0).toFloat().coerceAtMost(1.5f)
             s *= cos(a) + 1.78f * sin(a) + 2f * maxOf(abs(x), abs(y)) * amp
         }
-        l.scale = s
+        l.scale = 1f + (s - 1f) * amount
         return l
     }
 
@@ -81,22 +84,13 @@ data class Shake(
 }
 
 /**
- * [look] with the shake at [us] over it: [clip]'s own, and that of the adjustment clips on the lanes
- * above lane [laneIndex]. Returns [look] untouched when nothing shakes.
+ * [look] with [clip]'s own shake at [us] over it. An adjustment clip's shake is not here: it moves
+ * the whole composition under the layer, effected result and all, after the layer has run (the
+ * preview's AdjustmentGroup and the export's drawAdjustment), so the effect shakes with the picture
+ * instead of staying still over it. Returns [look] untouched when the clip does not shake.
  */
-fun List<Track>.shaken(laneIndex: Int, clip: Clip?, us: Long, hidden: Set<Int>, look: Look?): Look? {
-    var out = look
-    fun add(s: Shake) {
-        if (!s.active) return
-        val l = s.look(us)
-        out = out?.stackedWith(l) ?: l
-    }
-    if (clip != null && !clip.isAdjustment) add(clip.efx.shake)
-    if (laneIndex >= 0) for (j in laneIndex + 1 until size) {
-        val t = this[j]
-        if (t.id in hidden) continue
-        val a = t.clipAt(us)?.takeIf { it.isAdjustment } ?: continue
-        add(a.efx.shake)
-    }
-    return out
+fun shaken(clip: Clip?, us: Long, look: Look?): Look? {
+    if (clip == null || clip.isAdjustment || !clip.efx.shake.active) return look
+    val l = clip.efx.shake.look(us)
+    return look?.stackedWith(l) ?: l
 }

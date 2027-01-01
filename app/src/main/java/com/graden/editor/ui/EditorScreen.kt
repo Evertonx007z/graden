@@ -1533,7 +1533,8 @@ private fun PreviewStack(vm: EditorViewModel, endExclusive: Int, topLane: Int, a
 /** One adjustment clip as a render effect over the composition below it. */
 @androidx.annotation.RequiresApi(33)
 private fun adjEffect(
-    shader: android.graphics.RuntimeShader, backdrop: android.graphics.RuntimeShader?, efxPreview: EfxPreview?,
+    shader: android.graphics.RuntimeShader, backdrop: android.graphics.RuntimeShader?,
+    shakeShader: android.graphics.RuntimeShader?, efxPreview: EfxPreview?,
     vm: EditorViewModel, c: com.graden.editor.Clip, look: com.graden.editor.Look?, w: Float, h: Float,
 ): android.graphics.RenderEffect {
     val local = (vm.playheadUs - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
@@ -1591,8 +1592,39 @@ private fun adjEffect(
         val under = android.graphics.RenderEffect.createRuntimeShaderEffect(backdrop, "content")
         effect = android.graphics.RenderEffect.createBlendModeEffect(under, effect, composite)
     }
+    // The layer's shake moves the whole result — picture and effect together — as the export's
+    // shake pass does, its amplitude following the layer's opacity and transition.
+    if (shakeShader != null && c.efx.shake.active && opacity > 0.001f) {
+        val sh = c.efx.shake.look(vm.playheadUs, opacity)
+        shakeShader.setFloatUniform("uSize", w, h)
+        shakeShader.setFloatUniform("uAspect", vm.meta.aspect)
+        shakeShader.setFloatUniform("uShake", sh.tx, sh.ty, sh.sx, Math.toRadians(sh.rot.toDouble()).toFloat())
+        effect = android.graphics.RenderEffect.createChainEffect(
+            android.graphics.RenderEffect.createRuntimeShaderEffect(shakeShader, "content"), effect,
+        )
+    }
     return effect
 }
+
+/**
+ * An adjustment layer's shake over the whole composition under it: the finished picture, effect and
+ * all, moved, scaled and turned about the canvas centre, as a picture clip's shake look moves it.
+ * The inverse mapping, in aspect-corrected space, so the turn is true.
+ */
+private const val SHAKE_AGSL = """
+uniform shader content;
+uniform float2 uSize;
+uniform float uAspect;
+uniform float4 uShake;
+half4 main(float2 coord) {
+    float2 d = (coord - uSize * 0.5) / uSize.y;
+    d -= float2(uShake.x * uAspect, uShake.y);
+    float ca = cos(uShake.w);
+    float sa = sin(uShake.w);
+    float2 r = float2(ca * d.x + sa * d.y, -sa * d.x + ca * d.y) / uShake.z;
+    return content.eval(uSize * 0.5 + r * uSize.y);
+}
+"""
 
 /** The composition as an opaque backdrop: its premultiplied colour over the black canvas. */
 private const val BACKDROP_AGSL = """
@@ -1632,6 +1664,12 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
     val backdrop2 = remember(adjClip?.id, shaderWanted) {
         if (shaderWanted) runCatching { android.graphics.RuntimeShader(BACKDROP_AGSL) }.getOrNull() else null
     }
+    val shakeShader = remember(adjClip?.id, shaderWanted) {
+        if (shaderWanted) runCatching { android.graphics.RuntimeShader(SHAKE_AGSL) }.getOrNull() else null
+    }
+    val shakeShader2 = remember(adjClip?.id, shaderWanted) {
+        if (shaderWanted) runCatching { android.graphics.RuntimeShader(SHAKE_AGSL) }.getOrNull() else null
+    }
     Box(
         Modifier.fillMaxSize().graphicsLayer {
             alpha = 1f
@@ -1654,9 +1692,9 @@ private fun AdjustmentGroup(vm: EditorViewModel, t: com.graden.editor.Track, con
             val tf = c.tfAt(local).withLook(look)
             val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
             if (shader != null && c.id == adjClip?.id) {
-                var effect = adjEffect(shader, backdrop, efxPreview, vm, c, look, size.width.toFloat(), size.height.toFloat())
+                var effect = adjEffect(shader, backdrop, shakeShader, efxPreview, vm, c, look, size.width.toFloat(), size.height.toFloat())
                 if (adjTrans != null && shader2 != null) {
-                    val first = adjEffect(shader2, backdrop2, efxPreview2, vm, adjTrans.first, adjTrans.third.first, size.width.toFloat(), size.height.toFloat())
+                    val first = adjEffect(shader2, backdrop2, shakeShader2, efxPreview2, vm, adjTrans.first, adjTrans.third.first, size.width.toFloat(), size.height.toFloat())
                     effect = android.graphics.RenderEffect.createChainEffect(effect, first)
                 }
                 renderEffect = effect.asComposeRenderEffect()

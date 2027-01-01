@@ -134,7 +134,7 @@ fun lanePictures(p: ExportProject, t: Track, us: Long): Pair<Int?, List<Pic>> {
     fun pic(c: Clip, look: Look?, z: Float): Pic? {
         val a = p.assets[c.assetId] ?: return null
         if (a.isAudio) return null
-        val moved = p.tracks.shaken(p.tracks.indexOfFirst { it.id == t.id }, c, us, p.hidden, look)
+        val moved = shaken(c, us, look)
         return Pic(c, p.extended[c.id] ?: c, a, moved, z)
     }
     // The IN/OUT of an adjustment layer above this lane, laid over whatever the lane shows.
@@ -944,6 +944,7 @@ class Compositor(private val context: Context, private val project: ExportProjec
     private var backFbo = 0
     private var blendProg = 0
     private var compositeProg = 0
+    private var shakeProg = 0
 
     private fun blendBuffers() {
         if (layerFbo != 0) return
@@ -1083,9 +1084,44 @@ void main() { gl_FragColor = texture2D(uSrc, vUv) * uAlphaScale; }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, adjFbo)
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, adjTex, 0)
         adjProg = link(COPY_VERTEX, ADJ_FRAGMENT)
+        shakeProg = link(COPY_VERTEX, SHAKE_FRAGMENT)
     }
 
     private fun drawAdjustment(c: Clip, us: Long, junctionLook: Look? = null) {
+        drawAdjustmentLayer(c, us, junctionLook)
+        // The layer's shake moves the whole composition under it — picture and effect together, as
+        // the preview's shake shader does — its amplitude following the layer's opacity and
+        // transition. The pictures below do not shake separately.
+        if (!c.efx.shake.active) return
+        val local = (us - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
+        val look = junctionLook ?: c.adjustmentLookAt(local)
+        val opacity = (c.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
+        if (opacity <= 0.001f) return
+        val sh = c.efx.shake.look(us, opacity)
+        adjBuffers()
+        blendBuffers()
+        val main = drawFbo
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+        blit(main, backFbo)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, main)
+        GLES20.glViewport(0, 0, outW, outH)
+        val wasBlend = GLES20.glIsEnabled(GLES20.GL_BLEND)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glUseProgram(shakeProg)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, backTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(shakeProg, "uSrc"), 0)
+        GLES20.glUniform4f(GLES20.glGetUniformLocation(shakeProg, "uRect"), canvas[0].toFloat() / outW,
+            canvas[1].toFloat() / outH, canvas[2].toFloat() / outW, canvas[3].toFloat() / outH)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(shakeProg, "uAspect"), project.meta.aspect)
+        GLES20.glUniform4f(GLES20.glGetUniformLocation(shakeProg, "uShake"), sh.tx, sh.ty, sh.sx,
+            Math.toRadians(sh.rot.toDouble()).toFloat())
+        drawQuad(shakeProg)
+        GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+        if (wasBlend) GLES20.glEnable(GLES20.GL_BLEND)
+    }
+
+    private fun drawAdjustmentLayer(c: Clip, us: Long, junctionLook: Look? = null) {
         val local = (us - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
         // The transition's look does not move the picture (see adjustmentLookAt): its alpha scales the
         // effect and its reveal area is applied to the whole result.
@@ -1646,6 +1682,35 @@ void main() {
     // pass to mix with the composition as it was.
     if (uLayerOut > 0.5) { gl_FragColor = vec4(effected * mixAmt, mixAmt); return; }
     gl_FragColor = vec4(mix(orig.rgb, effected, mixAmt), 1.0);
+}
+"""
+
+        /**
+         * An adjustment layer's shake over the whole composition under it: the finished picture,
+         * effect and all, moved, scaled and turned about the canvas centre, as a picture clip's
+         * shake look moves it. The inverse mapping, in aspect-corrected space, so the turn is true;
+         * outside the canvas, and where the shake uncovers an edge, black.
+         */
+        const val SHAKE_FRAGMENT = """
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D uSrc;
+uniform vec4 uRect;
+uniform float uAspect;
+uniform vec4 uShake;
+void main() {
+    vec2 outUv = vec2(vUv.x, 1.0 - vUv.y);
+    vec2 uv = (outUv - uRect.xy) / uRect.zw;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    vec2 d = vec2((uv.x - 0.5) * uAspect, uv.y - 0.5);
+    d -= vec2(uShake.x * uAspect, uShake.y);
+    float ca = cos(uShake.w);
+    float sa = sin(uShake.w);
+    vec2 r = vec2(ca * d.x + sa * d.y, -sa * d.x + ca * d.y) / uShake.z;
+    vec2 at = vec2(0.5 + r.x / uAspect, 0.5 + r.y);
+    if (at.x < 0.0 || at.x > 1.0 || at.y < 0.0 || at.y > 1.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    vec2 o = uRect.xy + at * uRect.zw;
+    gl_FragColor = vec4(texture2D(uSrc, vec2(o.x, 1.0 - o.y)).rgb, 1.0);
 }
 """
 
