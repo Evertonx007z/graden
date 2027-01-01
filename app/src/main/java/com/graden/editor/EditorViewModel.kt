@@ -2910,7 +2910,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** Soltou o dedo: se pegou um clipe só, vira a seleção normal dele (com a barra de ferramentas). */
     fun marqueeEnd() {
         val ids = multiSel
-        if (ids.size == 1) { multiSel = emptySet(); selectedClip(ids.first()) }
+        if (ids.size == 1) { multiSel = emptySet(); selectedClip(ids.first()); retargetTransform() }
     }
 
     /** Apaga os clipes marcados (as faixas travadas ficam como estão); na V0 colada as outras faixas acompanham. */
@@ -7373,6 +7373,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         movingClipId = clipId
         selectedClipId = clipId
         multiSel = emptySet()
+        retargetTransform()
         updateStill()
         return true
     }
