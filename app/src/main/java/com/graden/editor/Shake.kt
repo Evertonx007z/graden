@@ -123,16 +123,29 @@ fun Clip.withShakeRgb(us: Long): Clip {
 
 /**
  * [own] (the clip's Motion Blur uniforms, or null) with the blur of every shake that moves [clip] added:
- * its own and that of the adjustment clips above lane [laneIndex]. Same layout as motionBlurUniforms.
+ * its own and that of the adjustment clips above lane [laneIndex], an adjustment layer's at the strength
+ * its opacity and transition give its shake, as the movement itself is. Same layout as motionBlurUniforms.
  */
 fun List<Track>.shakeBlur(
     laneIndex: Int, clip: Clip, us: Long, frameUs: Long, hidden: Set<Int>, own: FloatArray?,
     canvasAspect: Float, pictureAspect: Float, fill: Boolean, centreScale: Float,
 ): FloatArray? {
-    val shakes = mutableListOf(clip.efx.shake)
+    val shakes = mutableListOf(clip.efx.shake to 1f)
     if (laneIndex >= 0) for (j in laneIndex + 1 until size) {
         val t = this[j]
-        if (t.id !in hidden) t.clipAt(us)?.takeIf { it.isAdjustment }?.let { shakes.add(it.efx.shake) }
+        if (t.id in hidden) continue
+        // Both sides of a junction transition shake the pictures below, each at its transition alpha.
+        val junction = t.adjustmentTransitionAt(us)
+        val sides = if (junction != null) listOf(
+            junction.first to junction.third.first, junction.second to junction.third.second,
+        ) else t.clipAt(us)?.takeIf { it.isAdjustment }?.let { a ->
+            listOf(a to a.adjustmentLookAt((us - a.startUs).coerceIn(0L, (a.durationUs - 1).coerceAtLeast(0L))))
+        }.orEmpty()
+        for ((a, look) in sides) {
+            val local = (us - a.startUs).coerceIn(0L, (a.durationUs - 1).coerceAtLeast(0L))
+            val amount = (a.opacityAt(local) * (look?.alpha ?: 1f)).coerceIn(0f, 1f)
+            if (amount > 0.001f) shakes.add(a.efx.shake to amount)
+        }
     }
     val tf = clip.tfAt((us - clip.startUs).coerceIn(0L, (clip.durationUs - 1).coerceAtLeast(0L)))
     var dx = 0f
@@ -142,15 +155,15 @@ fun List<Track>.shakeBlur(
     var scale = centreScale * tf.scale
     var rot = tf.rot
     var shutter = 0f
-    for (s in shakes) {
+    for ((s, amount) in shakes) {
         if (!s.active) continue
-        val now = s.look(us)
+        val now = s.look(us, amount)
         scale *= now.sx
         rot += now.rot
         if (s.blur <= 0f) continue
         val half = (frameUs * s.blur / 2f).toLong().coerceAtLeast(1L)
-        val a = s.look(us - half)
-        val b = s.look(us + half)
+        val a = s.look(us - half, amount)
+        val b = s.look(us + half, amount)
         dx += (b.tx - a.tx) * canvasAspect
         dy += b.ty - a.ty
         zoom += ln(b.sx / a.sx)
