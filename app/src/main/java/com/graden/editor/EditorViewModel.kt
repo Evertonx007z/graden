@@ -4902,6 +4902,20 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The shader's Motion Blur uniforms for [c] at the playhead, or null when off or still. */
     fun motionBlurFor(c: Clip?): FloatArray? {
+        if (c == null) return null
+        if (c.isAdjustment || c.isCaption) return ownMotionBlurFor(c)
+        val all = playTracks()
+        val lane = all.indexOfFirst { t -> t.clips.any { it.id == c.id } }
+        val clip = all.getOrNull(lane)?.clips?.firstOrNull { it.id == c.id } ?: c
+        val a = assets[clip.assetId] ?: return null
+        val aspect = if (a.width > 0 && a.height > 0) a.width.toFloat() / a.height else 16f / 9f
+        return all.shakeBlur(
+            lane, clip, playheadUs, (1_000_000f / fps.coerceAtLeast(1f)).toLong(), hiddenTracks, ownMotionBlurFor(clip),
+            meta.aspect, aspect, meta.scaling == "Fill", centreScaleOf(clip),
+        )
+    }
+
+    private fun ownMotionBlurFor(c: Clip?): FloatArray? {
         if (c == null || !c.motionBlur.on) return null
         if (c.isAdjustment) return c.motionBlurUniforms(
             playheadUs - c.startUs, (1_000_000f / fps.coerceAtLeast(1f)).toLong(),

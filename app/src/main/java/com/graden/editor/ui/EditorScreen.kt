@@ -115,6 +115,7 @@ import androidx.media3.ui.PlayerView
 import com.graden.editor.CanvasGeoMath
 import com.graden.editor.DeviceProfiler
 import com.graden.editor.EditorViewModel
+import com.graden.editor.withShakeRgb
 import com.graden.editor.opacityAt
 import com.graden.editor.tfAt
 import com.graden.editor.lookAt
@@ -1252,7 +1253,7 @@ private fun PreviewArea(vm: EditorViewModel, area: Modifier, areaAspect: Float, 
                         shape = CropShape(aspect, vm.meta.scaling == "Fill", tf)
                     }
                     // The scrub frame stands in for its clip, effects and all.
-                    val efxClip = vm.scrubClip ?: vm.shownTopClip
+                    val efxClip = (vm.scrubClip ?: vm.shownTopClip)?.withShakeRgb(vm.playheadUs)
                     renderEffect = if (scrubEfxPreview != null && efxClip != null && efxClip.efx.active) {
                         scrubEfxPreview.apply(
                             null, efxClip.efx, 1f, size.width.toFloat(), size.height.toFloat(),
@@ -1535,8 +1536,9 @@ private fun PreviewStack(vm: EditorViewModel, endExclusive: Int, topLane: Int, a
 private fun adjEffect(
     shader: android.graphics.RuntimeShader, backdrop: android.graphics.RuntimeShader?,
     shakeShader: android.graphics.RuntimeShader?, efxPreview: EfxPreview?,
-    vm: EditorViewModel, c: com.graden.editor.Clip, look: com.graden.editor.Look?, w: Float, h: Float,
+    vm: EditorViewModel, source: com.graden.editor.Clip, look: com.graden.editor.Look?, w: Float, h: Float,
 ): android.graphics.RenderEffect {
+    val c = source.withShakeRgb(vm.playheadUs)
     val local = (vm.playheadUs - c.startUs).coerceIn(0L, (c.durationUs - 1).coerceAtLeast(0L))
     // The transition's look does not move the picture (see adjustmentLookAt): its alpha scales the
     // effect and its reveal area is applied to the whole result, below.
@@ -1970,7 +1972,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                         // Deep Glow / RGB Split / Chromatic Zoom Blur on the picture itself (Android 13+, as on an
                         // adjustment layer). The clip is read fresh here, so editing the effect shows at once; the
                         // layer's own alpha fades picture and effect together, as the export composites it.
-                        val efxClip = vm.tracks.firstOrNull { it.id == t.id }?.clips?.firstOrNull { it.id == shownClip?.id } ?: shownClip
+                        val efxClip = (vm.tracks.firstOrNull { it.id == t.id }?.clips?.firstOrNull { it.id == shownClip?.id } ?: shownClip)?.withShakeRgb(vm.playheadUs)
                         renderEffect = if (efxPreview != null && efxClip != null && efxClip.efx.active) {
                             efxPreview.apply(
                                 null, efxClip.efx, 1f, size.width.toFloat(), size.height.toFloat(),
@@ -1984,7 +1986,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                             // At rest the original's frame covers this one; a blended or see-through picture under it would be
                             // mixed in twice, so it steps aside while that frame is up.
                             val restCovers = vm.restReady[t.id] != null && here?.id != null && here?.id == shownClip?.id &&
-                                ((shownClip?.let { !it.isAdjustment && !it.isCaption && it.blend != com.graden.editor.Blend.NORMAL } == true) || opacity < 0.999f || shownClip?.efx?.active == true)
+                                ((shownClip?.let { !it.isAdjustment && !it.isCaption && it.blend != com.graden.editor.Blend.NORMAL } == true) || opacity < 0.999f || efxClip?.efx?.active == true)
                             alpha = if (visible && !restCovers) opacity.coerceAtLeast(0.004f) else 0.004f
                             // A hidden player's picture is shrunk to a few pixels as well: it keeps taking frames (so
                             // it is ready the instant a cut shows it), but the GPU no longer composites a full-size
@@ -2050,7 +2052,7 @@ private fun LaneLayers(vm: EditorViewModel, t: com.graden.editor.Track) {
                         clip = true
                         shape = CropShape(restAspect, vm.meta.scaling == "Fill", restTf)
                     }
-                    val efxClip = vm.tracks.firstOrNull { it.id == t.id }?.clips?.firstOrNull { it.id == here?.id } ?: here
+                    val efxClip = (vm.tracks.firstOrNull { it.id == t.id }?.clips?.firstOrNull { it.id == here?.id } ?: here)?.withShakeRgb(vm.playheadUs)
                     renderEffect = if (restEfxPreview != null && efxClip != null && efxClip.efx.active) {
                         restEfxPreview.apply(
                             null, efxClip.efx, 1f, size.width.toFloat(), size.height.toFloat(),

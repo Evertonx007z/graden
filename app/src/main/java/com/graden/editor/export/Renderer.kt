@@ -40,6 +40,8 @@ import com.graden.editor.withLook
 import com.graden.editor.adjustmentTransitionAt
 import com.graden.editor.adjustmentAnimationAt
 import com.graden.editor.shaken
+import com.graden.editor.shakeBlur
+import com.graden.editor.withShakeRgb
 import com.graden.editor.adjustmentLookAt
 import com.graden.editor.stackedWith
 import java.nio.ByteBuffer
@@ -135,7 +137,7 @@ fun lanePictures(p: ExportProject, t: Track, us: Long): Pair<Int?, List<Pic>> {
         val a = p.assets[c.assetId] ?: return null
         if (a.isAudio) return null
         val moved = shaken(c, us, look)
-        return Pic(c, p.extended[c.id] ?: c, a, moved, z)
+        return Pic(c.withShakeRgb(us), p.extended[c.id] ?: c, a, moved, z)
     }
     // The IN/OUT of an adjustment layer above this lane, laid over whatever the lane shows.
     val adj = p.tracks.adjustmentAnimationAt(p.tracks.indexOfFirst { it.id == t.id }, us, p.hidden)
@@ -1087,7 +1089,8 @@ void main() { gl_FragColor = texture2D(uSrc, vUv) * uAlphaScale; }
         shakeProg = link(COPY_VERTEX, SHAKE_FRAGMENT)
     }
 
-    private fun drawAdjustment(c: Clip, us: Long, junctionLook: Look? = null) {
+    private fun drawAdjustment(source: Clip, us: Long, junctionLook: Look? = null) {
+        val c = source.withShakeRgb(us)
         drawAdjustmentLayer(c, us, junctionLook)
         // The layer's shake moves the whole composition under it — picture and effect together, as
         // the preview's shake shader does — its amplitude following the layer's opacity and
@@ -1290,8 +1293,10 @@ void main() { gl_FragColor = texture2D(uSrc, vUv) * uAlphaScale; }
             cy + ty - (basisX.second * pivotX + basisY.second * pivotY), 1f,
         )
         GLES20.glViewport(canvas[0], outH - canvas[1] - canvas[3], canvas[2], canvas[3])
-        val mb = p.clip.motionBlurUniforms(
-            local, (1_000_000f / project.meta.fps.coerceAtLeast(1f)).toLong(),
+        val frameUs = (1_000_000f / project.meta.fps.coerceAtLeast(1f)).toLong()
+        val mb = project.tracks.shakeBlur(
+            project.tracks.indexOfFirst { t -> t.clips.any { it.id == p.clip.id } }, p.clip, us, frameUs, project.hidden,
+            p.clip.motionBlurUniforms(local, frameUs, project.meta.aspect, aspect, fillMode, project.centreScale(p.clip)),
             project.meta.aspect, aspect, fillMode, project.centreScale(p.clip),
         )
         // Atalho: clipe sem efeito nenhum é só desenhado, sem o shader de cor

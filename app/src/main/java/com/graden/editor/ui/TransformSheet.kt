@@ -727,6 +727,8 @@ private fun ShakeBody(vm: EditorViewModel, s: Shake, enabled: Boolean) {
         ValueSlider("Vertical", s.y * 100f, 0f, 20f, "%.1f%%", on, 0f, 50f) { v -> set { it.copy(y = v / 100f) } }
         ValueSlider("Zoom", s.zoom * 100f, 0f, 30f, "%.0f%%", on, 0f, 100f) { v -> set { it.copy(zoom = v / 100f) } }
         ValueSlider("Tilt", s.tilt, 0f, 15f, "%.1f°", on, 0f, 45f) { v -> set { it.copy(tilt = v) } }
+        ValueSlider("Motion blur", s.blur, 0f, 2f, "%.2f", on, 0f, 4f) { v -> set { it.copy(blur = v) } }
+        ValueSlider("RGB split", s.rgb * 100f, 0f, 5f, "%.1f%%", on, 0f, 15f) { v -> set { it.copy(rgb = v / 100f) } }
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Edges", color = Palette.Text, fontSize = 12.sp, modifier = Modifier.width(82.dp))
             Box(Modifier.weight(1f).alpha(if (on) 1f else 0.45f)) {
