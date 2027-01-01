@@ -2729,8 +2729,16 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(saver) { runCatching { f.delete() } }
     }
 
+    /** Whether the selected clip has any style worth copying. */
+    val selectedHasStyle: Boolean
+        get() = motionClip()?.let { c ->
+            !c.tf.isIdentity || c.keys.isNotEmpty() || c.opacity != 1f || c.motionBlur.on ||
+                c.mirrors.isNotEmpty() || c.efx != Efx() || c.blend != Blend.NORMAL
+        } == true
+
     /** Copies the selected picture, adjustment or text clip's style. */
     fun copyStyle() {
+        if (!selectedHasStyle) return
         val c = motionClip() ?: return
         val style = TransformPreset.of("Style", c)
         copiedStyle = style

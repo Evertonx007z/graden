@@ -14,6 +14,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.drawBehind
@@ -214,6 +215,10 @@ internal fun BoxScope.MultiSelUi(vm: EditorViewModel, marquee: State<Offset>) {
     val pasteChip = vm.hasClipboard && n == 0 && vm.selection == EditorViewModel.Selection.NONE && idle
     val styleChip = vm.hasStyleClipboard && n == 0 && idle &&
         vm.selection != EditorViewModel.Selection.NONE && vm.selection != EditorViewModel.Selection.AUDIO
+    // Which chip was last up, kept through the closing animation: clearing the style would
+    // otherwise flip the content to the clip Paste chip for the frames it takes to shrink away.
+    var shownStyle by remember { mutableStateOf(false) }
+    if (styleChip) shownStyle = true else if (pasteChip) shownStyle = false
     AnimatedVisibility(
         (n > 1 && idle) || pasteChip || styleChip,
         Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
@@ -242,8 +247,8 @@ internal fun BoxScope.MultiSelUi(vm: EditorViewModel, marquee: State<Offset>) {
                 if (anyLinked) Action(Lucide.Unlink, "Unlink") { vm.unlinkSelected() }
                 Seam()
                 Action(Lucide.Trash, "Delete", ink = Color(0xFFFF7B74)) { vm.deleteMulti() }
-            } else if (styleChip) {
-                Action(Lucide.Sparkles, "Paste style") { vm.pasteStyle() }
+            } else if (shownStyle) {
+                Action(Lucide.Sparkles, "Paste") { vm.pasteStyle() }
                 Seam()
                 Action(Lucide.X, "Clear") { vm.clearStyleClipboard() }
             } else {
