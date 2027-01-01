@@ -279,7 +279,7 @@ internal object RangePreview {
                     val o = encoder.dequeueOutputBuffer(info, if (end) 10_000L else 0L)
                     if (o == MediaCodec.INFO_TRY_AGAIN_LATER) {
                         if (!end) return
-                        if (++idle > 1000) throw IllegalStateException("O encoder parou de responder")
+                        if (++idle > 1000) throw IllegalStateException("The encoder stopped responding")
                         continue
                     }
                     if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -478,11 +478,11 @@ internal fun RangeProgress(vm: EditorViewModel) {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(if (error == null) "Pré-renderizando" else "Não deu certo", color = Kit.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    Text("Trecho de %.1f s".format(RangePreview.frames / vm.fps), color = Kit.Dim, fontSize = 13.sp)
+                    Text(if (error == null) "Pre-rendering" else "It didn't work", color = Kit.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("%.1f s range".format(RangePreview.frames / vm.fps), color = Kit.Dim, fontSize = 13.sp)
                 }
                 Icon(
-                    Lucide.X, "Cancelar", tint = Palette.TextDim,
+                    Lucide.X, "Cancel", tint = Palette.TextDim,
                     modifier = Modifier.size(40.dp).clip(CircleShape).background(Kit.Raised).clickable { leave() }.padding(10.dp),
                 )
             }
@@ -503,7 +503,7 @@ internal fun RangeProgress(vm: EditorViewModel) {
                     Box(Modifier.fillMaxWidth(progress).height(8.dp).clip(CircleShape).background(Kit.Primary))
                 }
                 Spacer(Modifier.height(10.dp))
-                Text("Mantenha o Graden aberto enquanto o trecho fica pronto.", color = Kit.Dim, fontSize = 12.sp)
+                Text("Keep Graden open while the range renders.", color = Kit.Dim, fontSize = 12.sp)
             }
         }
     }
@@ -596,11 +596,11 @@ internal fun RangePlayer(vm: EditorViewModel) {
             Box(Modifier.fillMaxSize()) {
                 val play: @Composable () -> Unit = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        DeckButton(Lucide.FrameBack, "Voltar um quadro", k) { goTo(frame - 1) }
+                        DeckButton(Lucide.FrameBack, "One frame back", k) { goTo(frame - 1) }
                         Spacer(Modifier.width(10.dp))
                         PlayKey(playing, 56.dp) { toggle() }
                         Spacer(Modifier.width(10.dp))
-                        DeckButton(Lucide.FrameForward, "Avançar um quadro", k) { goTo(frame + 1) }
+                        DeckButton(Lucide.FrameForward, "One frame forward", k) { goTo(frame + 1) }
                     }
                 }
                 val saveButton: @Composable () -> Unit = {
@@ -610,22 +610,22 @@ internal fun RangePlayer(vm: EditorViewModel) {
                     ) {
                         Icon(if (savedIn != null) Lucide.Check else Lucide.Download, null, tint = Color.White, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (saving) "Salvando…" else if (savedIn != null) "Salvo" else "Salvar", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                        Text(if (saving) "Saving…" else if (savedIn != null) "Saved" else "Save", color = Color.White, fontSize = 12.sp, maxLines = 1)
                     }
                 }
                 val exit: @Composable () -> Unit = {
                     Box(
                         Modifier.size(42.dp).raised(RoundedCornerShape(13.dp)).clickable { RangePreview.close(vm) },
                         contentAlignment = Alignment.Center,
-                    ) { Icon(Lucide.Minimize, "Voltar ao editor", tint = Color.White, modifier = Modifier.size(18.dp)) }
+                    ) { Icon(Lucide.Minimize, "Back to the editor", tint = Color.White, modifier = Modifier.size(18.dp)) }
                 }
                 Column(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xC0000000))))
                         .padding(horizontal = 20.dp).padding(top = 40.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    savedIn?.let { Text("Salvo em $it", color = Color.White, fontSize = 12.sp) }
-                    saveError?.let { Text("Não deu para salvar: $it", color = Kit.Bad, fontSize = 12.sp) }
+                    savedIn?.let { Text("Saved to $it", color = Color.White, fontSize = 12.sp) }
+                    saveError?.let { Text("Couldn't save: $it", color = Kit.Bad, fontSize = 12.sp) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DeckTime(Palette.Accent, 15f, k) { vm.tc(grid.us(RangePreview.firstFrame + frame)) }
                         Text(
@@ -633,13 +633,13 @@ internal fun RangePlayer(vm: EditorViewModel) {
                             color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1,
                         )
                         Spacer(Modifier.weight(1f))
-                        RangeChip(if (slow) "1×" else "0,25×", Color(0xFF34353E)) {
+                        RangeChip(if (slow) "1×" else "0.25×", Color(0xFF34353E)) {
                             slow = !slow
                             player.setPlaybackSpeed(if (slow) 0.25f else 1f)
                             poke++
                         }
                         Spacer(Modifier.width(6.dp))
-                        RangeChip("Ver na timeline", Color(0xFF34353E)) {
+                        RangeChip("Show on timeline", Color(0xFF34353E)) {
                             val at = grid.us(RangePreview.firstFrame + frame)
                             player.pause()
                             RangePreview.close(vm)
@@ -708,7 +708,7 @@ private fun saveToPhone(context: Context, source: File): String {
         put(MediaStore.Video.Media.IS_PENDING, 1)
     }
     val uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
-        ?: throw IllegalStateException("Não foi possível criar o arquivo em Movies/Graden")
+        ?: throw IllegalStateException("Couldn't create the file in Movies/Graden")
     try {
         write(uri)
         values.clear()

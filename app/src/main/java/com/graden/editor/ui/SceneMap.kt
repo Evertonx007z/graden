@@ -62,7 +62,7 @@ fun SceneMap(
     onDrag: (Offset) -> Unit,
     onDragEnd: () -> Unit,
 ) {
-    if (vm.page != Page.EDIT || vm.fullscreen || vm.transformClipId != null) return
+    if (vm.page != Page.EDIT || vm.fullscreen || vm.transformClipId != null || RangePreview.file != null || RangePreview.busy) return
     var open by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
 

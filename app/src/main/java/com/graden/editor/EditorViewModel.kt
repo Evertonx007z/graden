@@ -4001,6 +4001,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             multiSel = if (clipId == null) emptySet() else linkedIds(clipId).takeIf { it.size >= 2 } ?: emptySet()
         }
         cutMarksHidden = false
+        retargetTransform()
     }
 
     /**
@@ -4500,6 +4501,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectOnCanvas(clipId: Long?) {
         selectedClipId = clipId
+        retargetTransform()
     }
 
     /** Tocar numa cena do mapa: seleciona como o toque na timeline (limpa marquee/gap, grupo ligado junto). */
@@ -4509,6 +4511,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         actionClipId = null
         multiSel = linkedIds(clipId).takeIf { it.size >= 2 } ?: emptySet()
         cutMarksHidden = false
+        retargetTransform()
     }
 
     /** Arrastar uma cena do mapa sobre a timeline: o destino é para uma cópia daquele corte. */
@@ -4838,6 +4841,23 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         pause()
         if (playheadUs < c.startUs || playheadUs >= c.endUs) seek(c.startUs)
         transformClipId = c.id
+    }
+
+    /**
+     * Picking another picture, adjustment or text clip while Effects is open moves the page to
+     * it, so there is no need to close, select and reopen. The visit so far is kept as one undo
+     * step, like closing with ✓; picking audio or empty space leaves the page where it is.
+     */
+    private fun retargetTransform() {
+        val current = transformClipId ?: return
+        val c = motionClip() ?: return
+        if (c.id == current) return
+        canvasEditEnd()
+        pause()
+        if (playheadUs < c.startUs || playheadUs >= c.endUs) seek(c.startUs)
+        transformClipId = c.id
+        curveKeySrc = null
+        curveProp = CurveProp.ALL
     }
 
     /** Shuts the sheet: [keep] makes the changes one undo step, else they are all taken back. */
